@@ -1,0 +1,187 @@
+"""Configuration loading with platform-independent paths and safe defaults.
+
+Precedence (lowest to highest): built-in defaults, ``config.yaml`` in the
+AIDO config directory, ``AIDO_*`` environment variables.
+
+Loading is side-effect free: no directories or files are created here.
+"""
+
+from __future__ import annotations
+
+import ipaddress
+import os
+import re
+import sys
+from collections.abc import Mapping
+from pathlib import Path
+from typing import Any
+
+import yaml
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    StrictBool,
+    ValidationError,
+    field_validator,
+)
+
+APP_DIR_NAME = "AIDO"
+CONFIG_FILE_NAME = "config.yaml"
+DEFAULT_HOST = "127.0.0.1"
+DEFAULT_PORT = 8000
+
+ENV_HOME = "AIDO_HOME"
+ENV_HOST = "AIDO_HOST"
+ENV_PORT = "AIDO_PORT"
+
+
+class ConfigError(Exception):
+    """Raised when the configuration file or environment is invalid."""
+
+
+class _StrictBoolLoader(yaml.SafeLoader):
+    """SafeLoader that resolves only ``true``/``false`` as booleans (YAML 1.2 style).
+
+    PyYAML follows YAML 1.1, where ``yes``/``no``/``on``/``off`` silently become
+    booleans. Here they stay strings, so strict validation rejects them.
+    """
+
+
+_StrictBoolLoader.yaml_implicit_resolvers = {
+    first: [(tag, regexp) for tag, regexp in resolvers if tag != "tag:yaml.org,2002:bool"]
+    for first, resolvers in yaml.SafeLoader.yaml_implicit_resolvers.items()
+}
+_StrictBoolLoader.add_implicit_resolver(
+    "tag:yaml.org,2002:bool",
+    re.compile(r"^(?:true|True|TRUE|false|False|FALSE)$"),
+    list("tTfF"),
+)
+
+
+class AidoPaths(BaseModel):
+    """Per-user locations for AIDO configuration and runtime data."""
+
+    model_config = ConfigDict(frozen=True)
+
+    config_dir: Path
+    data_dir: Path
+
+    @property
+    def config_file(self) -> Path:
+        return self.config_dir / CONFIG_FILE_NAME
+
+
+class AidoConfig(BaseModel):
+    """Validated AIDO settings."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    host: str = DEFAULT_HOST
+    port: int = Field(default=DEFAULT_PORT, ge=1, le=65535)
+    # Real Claude/Codex calls stay disabled unless the user opts in explicitly.
+    allow_real_agent_calls: StrictBool = False
+
+    @field_validator("host")
+    @classmethod
+    def _host_must_be_loopback(cls, value: str) -> str:
+        if not is_loopback_host(value):
+            raise ValueError(
+                f"host {value!r} is not a loopback address; network exposure "
+                "requires a separate security design and authentication"
+            )
+        return value
+
+
+def is_loopback_host(host: str) -> bool:
+    """Return True for ``localhost`` and loopback IPv4/IPv6 literals."""
+    if host.strip().lower() == "localhost":
+        return True
+    try:
+        return ipaddress.ip_address(host.strip()).is_loopback
+    except ValueError:
+        return False
+
+
+def default_paths(
+    platform: str | None = None,
+    env: Mapping[str, str] | None = None,
+    home: Path | None = None,
+) -> AidoPaths:
+    """Resolve per-user AIDO directories for the given platform.
+
+    ``AIDO_HOME`` overrides everything and places config and data in one
+    directory. Otherwise the platform convention is used:
+
+    * Windows: ``%APPDATA%\\AIDO`` (config) and ``%LOCALAPPDATA%\\AIDO`` (data)
+    * macOS: ``~/Library/Application Support/AIDO`` for both
+    * other: ``$XDG_CONFIG_HOME/aido`` and ``$XDG_DATA_HOME/aido``
+    """
+    platform = sys.platform if platform is None else platform
+    env = os.environ if env is None else env
+    home = Path.home() if home is None else home
+
+    if override := env.get(ENV_HOME):
+        base = Path(override).expanduser()
+        return AidoPaths(config_dir=base, data_dir=base)
+
+    if platform.startswith("win"):
+        roaming = Path(env.get("APPDATA") or home / "AppData" / "Roaming")
+        local = Path(env.get("LOCALAPPDATA") or home / "AppData" / "Local")
+        return AidoPaths(config_dir=roaming / APP_DIR_NAME, data_dir=local / APP_DIR_NAME)
+
+    if platform == "darwin":
+        base = home / "Library" / "Application Support" / APP_DIR_NAME
+        return AidoPaths(config_dir=base, data_dir=base)
+
+    config_home = Path(env.get("XDG_CONFIG_HOME") or home / ".config")
+    data_home = Path(env.get("XDG_DATA_HOME") or home / ".local" / "share")
+    return AidoPaths(config_dir=config_home / "aido", data_dir=data_home / "aido")
+
+
+def load_config(
+    config_file: Path | None = None,
+    env: Mapping[str, str] | None = None,
+) -> AidoConfig:
+    """Load settings from defaults, an optional YAML file and the environment.
+
+    A missing config file is not an error; the safe defaults apply.
+    """
+    env = os.environ if env is None else env
+    if config_file is None:
+        config_file = default_paths(env=env).config_file
+
+    values: dict[str, Any] = _read_config_file(config_file)
+    values.update(_read_env_overrides(env))
+
+    try:
+        return AidoConfig.model_validate(values)
+    except ValidationError as exc:
+        problems = "; ".join(
+            f"{'.'.join(str(part) for part in err['loc']) or 'config'}: {err['msg']}"
+            for err in exc.errors()
+        )
+        raise ConfigError(f"invalid configuration: {problems}") from exc
+
+
+def _read_config_file(path: Path) -> dict[str, Any]:
+    if not path.is_file():
+        return {}
+    try:
+        data = yaml.load(path.read_text(encoding="utf-8"), Loader=_StrictBoolLoader)  # noqa: S506 - SafeLoader subclass
+    except (OSError, UnicodeDecodeError, yaml.YAMLError) as exc:
+        raise ConfigError(f"cannot read config file {path}: {exc}") from exc
+    if data is None:
+        return {}
+    if not isinstance(data, dict):
+        raise ConfigError(f"config file {path} must contain a mapping at the top level")
+    return data
+
+
+def _read_env_overrides(env: Mapping[str, str]) -> dict[str, Any]:
+    overrides: dict[str, Any] = {}
+    if host := env.get(ENV_HOST):
+        overrides["host"] = host
+    if port := env.get(ENV_PORT):
+        overrides["port"] = port
+    return overrides
