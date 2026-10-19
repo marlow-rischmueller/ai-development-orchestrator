@@ -182,3 +182,18 @@ def test_allow_real_agent_calls_rejects_non_booleans(tmp_path: Path, raw: str) -
 def test_allow_real_agent_calls_model_is_strict(value: object) -> None:
     with pytest.raises(ValidationError):
         AidoConfig.model_validate({"allow_real_agent_calls": value})
+
+
+@pytest.mark.parametrize("value", ["aido-home", "./aido", "../aido", "relative/dir"])
+def test_relative_aido_home_is_rejected(value: str) -> None:
+    with pytest.raises(ConfigError, match="AIDO_HOME must be an absolute path"):
+        default_paths(env={"AIDO_HOME": value}, home=HOME)
+    with pytest.raises(ConfigError, match="AIDO_HOME must be an absolute path"):
+        load_config(env={"AIDO_HOME": value})
+
+
+def test_aido_home_with_tilde_is_expanded(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("USERPROFILE", str(tmp_path))
+    paths = default_paths(env={"AIDO_HOME": "~/aido"}, home=HOME)
+    assert paths.data_dir == tmp_path / "aido"

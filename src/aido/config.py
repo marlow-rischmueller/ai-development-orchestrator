@@ -111,7 +111,9 @@ def default_paths(
     """Resolve per-user AIDO directories for the given platform.
 
     ``AIDO_HOME`` overrides everything and places config and data in one
-    directory. Otherwise the platform convention is used:
+    directory; it must be an absolute path (``~`` is expanded) and is never
+    resolved against the current working directory. Otherwise the platform
+    convention is used:
 
     * Windows: ``%APPDATA%\\AIDO`` (config) and ``%LOCALAPPDATA%\\AIDO`` (data)
     * macOS: ``~/Library/Application Support/AIDO`` for both
@@ -122,7 +124,12 @@ def default_paths(
     home = Path.home() if home is None else home
 
     if override := env.get(ENV_HOME):
-        base = Path(override).expanduser()
+        try:
+            base = Path(override).expanduser()
+        except RuntimeError as exc:
+            raise ConfigError(f"{ENV_HOME} cannot be expanded: {override!r}") from exc
+        if not base.is_absolute():
+            raise ConfigError(f"{ENV_HOME} must be an absolute path, got {override!r}")
         return AidoPaths(config_dir=base, data_dir=base)
 
     if platform.startswith("win"):

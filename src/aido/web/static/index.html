@@ -1,0 +1,60 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>AIDO Dashboard</title>
+  <link rel="stylesheet" href="/static/app.css">
+  <script src="/static/app.js" defer></script>
+</head>
+<body>
+  <header class="topbar">
+    <h1>AIDO <span class="subtitle">AI Development Orchestrator</span></h1>
+    <span id="system-status" class="pill pill-unknown">checking…</span>
+  </header>
+
+  <main>
+    <section class="card" aria-labelledby="status-heading">
+      <div class="card-head">
+        <h2 id="status-heading">System status</h2>
+        <button type="button" id="refresh-doctor">Re-run checks</button>
+      </div>
+      <p id="status-summary" class="muted">Loading…</p>
+      <table class="checks">
+        <thead><tr><th>Check</th><th>Status</th><th>Version</th><th>Details</th></tr></thead>
+        <tbody id="checks-body"></tbody>
+      </table>
+      <p class="muted small">Checks only run <code>--version</code> queries. No model calls are made.</p>
+    </section>
+
+    <section class="card" aria-labelledby="config-heading">
+      <h2 id="config-heading">Active configuration</h2>
+      <dl id="config-list" class="kv"><dt>Status</dt><dd class="muted">Loading…</dd></dl>
+    </section>
+
+    <section class="card" aria-labelledby="projects-heading">
+      <h2 id="projects-heading">Projects</h2>
+      <div id="projects-list"><p class="muted">Loading…</p></div>
+      <form id="project-form" class="project-form" autocomplete="off">
+        <h3>Register an existing Git repository</h3>
+        <label>Absolute path to the working-tree root
+          <input type="text" name="path" required maxlength="4096" placeholder="/Users/you/code/my-repo">
+        </label>
+        <label>Display name (optional)
+          <input type="text" name="name" maxlength="100">
+        </label>
+        <button type="submit">Register project</button>
+        <p class="muted small">Registration only stores the path in the local AIDO database. The repository is not modified.</p>
+        <p id="project-message" class="message" role="status" aria-live="polite"></p>
+      </form>
+    </section>
+
+    <section class="card" aria-labelledby="tasks-heading">
+      <h2 id="tasks-heading">Tasks</h2>
+      <p class="empty">No tasks yet. Task management is not available in this version.</p>
+    </section>
+  </main>
+
+  <footer class="muted small">AIDO <span id="aido-version"></span> &middot; local only</footer>
+</body>
+</html>
