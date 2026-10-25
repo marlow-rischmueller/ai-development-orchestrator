@@ -1,0 +1,301 @@
+// Einstellungen: roles and models, security level, tests, correction rounds, Git completion.
+
+import { api, patch, post } from "./api.js";
+import { button, chip, clear, confirmDialog, dateTime, el, help, toast } from "./dom.js";
+import { emitRefresh, state } from "./state.js";
+
+let root = null;
+let model = null; // {version, settings}
+let catalog = null;
+let commands = [];
+let profiles = {};
+let sandbox = null;
+let dirty = false;
+
+const ROLE_INFO = {
+  worker: ["Worker (setzt um)", "Schreibt den Code und die Tests einer Aufgabe – nur in deren eigenem Arbeitsverzeichnis."],
+  reviewer: ["Reviewer (prüft)", "Prüft den fertigen Commit unabhängig, nur lesend, in einer frischen Sitzung. Findet er Probleme, folgt eine gesammelte Korrektur."],
+  planner: ["Planer (plant)", "Wird nur auf Wunsch unter „Planen“ aufgerufen und schlägt Aufgaben vor."],
+};
+
+export function render(view) {
+  root = { body: el("div") };
+  dirty = false;
+  clear(view, el("div", { class: "toolbar" }, el("h1", { text: "Einstellungen" })), root.body);
+  return load();
+}
+
+export function leave() {
+  root = null;
+}
+
+export async function refresh() {
+  // Settings are not polled; reloading would discard unsaved edits.
+}
+
+async function load() {
+  if (!state.projectId) {
+    clear(root.body, el("p", { text: "Bitte zuerst ein Projekt wählen." }));
+    return;
+  }
+  [model, catalog, { commands }, { profiles }, sandbox] = await Promise.all([
+    api(`/api/projects/${state.projectId}/settings`),
+    api("/api/catalog"),
+    api("/api/test-commands"),
+    api("/api/profiles"),
+    api("/api/sandbox"),
+  ]);
+  if (!root) return;
+  state.catalog = catalog;
+  draw();
+}
+
+function s() {
+  return model.settings;
+}
+
+function set(key, value) {
+  s()[key] = value;
+  dirty = true;
+}
+
+function draw() {
+  if (!root) return;
+  const saveBar = el("div", { class: "save-bar" },
+    button("Speichern", save, "primary"),
+    el("span", { class: "muted small", text: `Gespeicherter Stand: Version ${model.version}. Änderungen gelten für den nächsten Run.` }),
+    el("p", { id: "settings-errors", class: "error", role: "alert" }));
+  clear(root.body,
+    profileCard(),
+    modeCard(),
+    el("section", { class: "card" }, el("h2", { text: "Rollen und Modelle" }),
+      el("p", { class: "muted small", text: "Jede Rolle kann von Claude Code oder Codex übernommen werden. Auswählbar sind nur Modelle, die die installierte CLI für Ihr Konto meldet oder die AIDO erfolgreich getestet hat; Effort-Stufen passend zum Modell." }),
+      el("div", { class: "roles" }, ...["worker", "reviewer", "planner"].map(roleCard)),
+      independenceNote()),
+    securityCard(),
+    workflowCard(),
+    gitCard(),
+    saveBar);
+}
+
+function profileCard() {
+  const buttons = Object.entries(profiles).map(([id, profile]) => el("article", { class: "profile" },
+    el("h3", { text: profile.label }), el("p", { class: "small", text: profile.explain }),
+    button("Übernehmen", () => {
+      for (const [key, value] of Object.entries(profile.settings)) {
+        if (key.endsWith("_effort")) {
+          const role = key.split("_")[0];
+          const allowed = effortsFor(s()[`${role}_harness`], s()[`${role}_model`]);
+          s()[key] = allowed.includes(value) ? value : allowed[allowed.length - 1] || s()[key];
+        } else if (key === "worker_model" && s().worker_harness !== "claude-code") {
+          continue;
+        } else {
+          s()[key] = value;
+        }
+      }
+      dirty = true;
+      draw();
+      toast(`Profil „${profile.label}“ übernommen – bitte speichern.`, "info");
+    }, "small")));
+  return el("section", { class: "card" }, el("h2", { text: "Verbrauchsprofil" }),
+    el("p", { class: "muted small", text: "Ein Profil setzt Modell, Effort und Korrekturrunden auf sinnvolle Werte. Sie können danach alles einzeln anpassen." }),
+    el("div", { class: "profiles" }, ...buttons));
+}
+
+function modeCard() {
+  const select = el("select", { on: { change: (e) => { set("agent_mode", e.target.value); draw(); } } },
+    el("option", { value: "mock", selected: s().agent_mode === "mock" || undefined }, "Mock – Ablauf testen, kein Kontingent"),
+    el("option", { value: "real", selected: s().agent_mode === "real" || undefined }, "Echte Agenten – Claude Code / Codex mit Ihren Abo-Anmeldungen"));
+  return el("section", { class: "card" }, el("h2", { text: "Agentenmodus" }), el("label", {}, "Modus", select),
+    help("Im Mock-Modus arbeiten nachgebaute Agenten ohne KI – ideal, um Abläufe und Oberfläche ohne Verbrauch auszuprobieren. Echte Agenten nutzen ausschließlich Ihre bestehenden Claude-Pro- und ChatGPT-Plus-Anmeldungen; ist ein API-Schlüssel gesetzt, sperrt AIDO echte Runs."));
+}
+
+function harnessInfo(harness) {
+  return (catalog.harnesses || []).find((h) => h.harness === harness);
+}
+
+function modelsFor(harness) {
+  return harnessInfo(harness)?.models || [];
+}
+
+function effortsFor(harness, modelId) {
+  const option = modelsFor(harness).find((m) => m.id === modelId);
+  if (option) return option.efforts;
+  return harness === "codex-cli" ? ["minimal", "low", "medium", "high", "xhigh"] : ["low", "medium", "high", "xhigh", "max"];
+}
+
+function roleCard(role) {
+  const [title, explain] = ROLE_INFO[role];
+  const harness = s()[`${role}_harness`];
+  const harnessSelect = el("select", { "aria-label": `${title}: Anbieter`, on: { change: (e) => {
+    set(`${role}_harness`, e.target.value);
+    const first = modelsFor(e.target.value).find((m) => m.runnable) || modelsFor(e.target.value)[0];
+    if (first) set(`${role}_model`, first.id);
+    const efforts = effortsFor(e.target.value, s()[`${role}_model`]);
+    if (!efforts.includes(s()[`${role}_effort`])) set(`${role}_effort`, efforts.includes("high") ? "high" : efforts[efforts.length - 1]);
+    draw();
+  } } });
+  for (const id of ["claude-code", "codex-cli"]) {
+    const info = harnessInfo(id);
+    const label = { "claude-code": "Claude Code", "codex-cli": "Codex CLI" }[id];
+    harnessSelect.append(el("option", { value: id, selected: harness === id || undefined, disabled: (info && !info.installed) || undefined }, info && !info.installed ? `${label} (nicht installiert)` : label));
+  }
+  const models = modelsFor(harness);
+  const current = s()[`${role}_model`];
+  const modelSelect = el("select", { "aria-label": `${title}: Modell`, on: { change: (e) => {
+    set(`${role}_model`, e.target.value);
+    const efforts = effortsFor(harness, e.target.value);
+    if (!efforts.includes(s()[`${role}_effort`])) set(`${role}_effort`, efforts.includes("high") ? "high" : efforts[efforts.length - 1]);
+    draw();
+  } } });
+  if (!models.some((m) => m.id === current)) modelSelect.append(el("option", { value: current, selected: true }, `${current} (unbekannt – bitte wählen)`));
+  for (const option of models) {
+    modelSelect.append(el("option", { value: option.id, selected: option.id === current || undefined },
+      `${option.label}${option.runnable ? "" : " – " + option.status_label}`));
+  }
+  const selected = models.find((m) => m.id === current);
+  const effortSelect = el("select", { "aria-label": `${title}: Effort`, on: { change: (e) => set(`${role}_effort`, e.target.value) } });
+  for (const effort of effortsFor(harness, current)) {
+    effortSelect.append(el("option", { value: effort, selected: effort === s()[`${role}_effort`] || undefined }, effortLabel(effort)));
+  }
+  const status = selected
+    ? chip(selected.status_label, selected.runnable ? (selected.status === "verified" ? "success" : "neutral") : selected.status === "failed" ? "error" : "warning", selected.source + (selected.note ? " · " + selected.note : ""))
+    : chip("unbekanntes Modell", "error");
+  const check = button("Verfügbarkeit testen", () => checkModel(harness, current, s()[`${role}_effort`]), "small ghost",
+    { title: "Macht einen sehr kleinen echten Aufruf (wenige Tokens Ihres Kontingents)." });
+  return el("article", { class: "role" }, el("h3", { text: title }), el("p", { class: "muted small", text: explain }),
+    el("label", {}, "Anbieter", harnessSelect), el("label", {}, "Modell", modelSelect), el("p", { class: "small" }, status),
+    el("label", {}, "Effort", effortSelect),
+    el("p", { class: "muted small", text: harnessInfo(harness)?.note || "" }),
+    s().agent_mode === "real" ? check : null);
+}
+
+function effortLabel(effort) {
+  return { minimal: "minimal", low: "niedrig (low)", medium: "mittel (medium)", high: "hoch (high)", xhigh: "sehr hoch (xhigh)", max: "maximal (max)" }[effort] || effort;
+}
+
+async function checkModel(harness, modelId, effort) {
+  const ok = await confirmDialog({ title: `${modelId} testen?`, body: ["AIDO schickt eine Ein-Wort-Anfrage an das Modell. Das verbraucht einen sehr kleinen Teil Ihres Abo-Kontingents (keine API-Kosten)."], confirm: "Testen" });
+  if (!ok) return;
+  try {
+    toast("Test läuft …", "info");
+    const result = await post("/api/catalog/check", { harness, model: modelId, effort });
+    toast(result.result.ok ? `${modelId} ist verfügbar${result.result.observed ? " (" + result.result.observed + ")" : ""}.` : `${modelId}: ${result.result.detail}`, result.result.ok ? "success" : "error");
+    catalog = await api("/api/catalog");
+    draw();
+  } catch (error) {
+    toast(error.message, "error");
+  }
+}
+
+function independenceNote() {
+  if (s().agent_mode !== "real") return null;
+  if (s().worker_harness === s().reviewer_harness) {
+    return el("p", { class: "warn", text: "Worker und Reviewer nutzen denselben Anbieter. Das Review läuft in einer eigenen, frischen Sitzung ohne Zugriff auf die Worker-Unterhaltung – die Unabhängigkeit ist aber geringer als mit zwei Anbietern und wird im Bericht so ausgewiesen." });
+  }
+  return el("p", { class: "ok small", text: "Worker und Reviewer stammen von verschiedenen Anbietern – höchste Unabhängigkeit." });
+}
+
+function securityCard() {
+  const isolation = s().isolation;
+  const radio = (value, label, explain) => el("label", { class: "radio" },
+    el("input", { type: "radio", name: "isolation", value, checked: isolation === value || undefined, on: { change: () => { set("isolation", value); draw(); } } }),
+    el("span", {}, el("strong", { text: label }), el("span", { class: "muted small", text: " " + explain })));
+  const trusted = el("label", { class: "checkbox" }, el("input", { type: "checkbox", checked: s().trusted_local_code || undefined, on: { change: (e) => set("trusted_local_code", e.target.checked) } }),
+    "Ich vertraue diesem Projekt: agentengeschriebener Code darf ohne Schutz auf diesem Rechner laufen.");
+  const latest = sandbox?.latest;
+  const checks = latest?.details?.checks || [];
+  const status = !sandbox?.available ? el("p", { class: "error", text: "Keine Sandbox verfügbar." })
+    : !latest ? el("p", { class: "warn", text: "Noch nicht geprüft – vor dem ersten isolierten Run wird automatisch geprüft." })
+      : el("p", { class: latest.ok ? "ok" : "error", text: `${latest.ok ? "Nachgewiesen" : "Nicht nachgewiesen"} am ${dateTime(latest.checked_at)}: ${latest.summary}` });
+  const table = checks.length ? el("table", { class: "table small" }, el("thead", {}, el("tr", {}, ...["Prüfung", "Erwartet", "Ergebnis"].map((h) => el("th", { text: h })))),
+    el("tbody", {}, ...checks.map((c) => el("tr", {}, el("td", { text: c.label }), el("td", { text: c.expected === "blocked" ? "gesperrt" : "erlaubt" }),
+      el("td", {}, chip(c.observed === "blocked" ? "gesperrt" : c.observed === "allowed" ? "erlaubt" : "unklar", c.ok ? "success" : c.conclusive ? "error" : "neutral")))))) : null;
+  return el("section", { class: "card" }, el("h2", { text: "Sicherheit beim Ausführen von Code" }),
+    radio("sandbox", "Sandbox (empfohlen)", "Tests und Selbsttests des Workers laufen isoliert: kein Netzwerk, kein Zugriff auf persönliche Dateien oder Zugangsdaten, Schreiben nur im Arbeitsverzeichnis."),
+    radio("none", "Ohne Isolation", "nur für eigene, vertrauenswürdige Projekte"),
+    isolation === "none" ? trusted : null,
+    el("h3", { text: sandbox?.label || "Sandbox" }), status, table,
+    button("Sicherheitsprüfung jetzt ausführen", async () => {
+      try {
+        const result = await post("/api/sandbox/verify");
+        toast(result.ok ? "Sandbox nachgewiesen." : "Nicht isoliert: " + result.summary, result.ok ? "success" : "error");
+        sandbox = await api("/api/sandbox");
+        draw();
+      } catch (error) {
+        toast(error.message, "error");
+      }
+    }, "ghost small"),
+    help("Was bleibt: Die Agenten-Programme (Claude Code, Codex) selbst laufen mit Ihren Benutzerrechten; AIDO beschränkt ihre Werkzeuge (Claude: nur Lesen/Schreiben im Arbeitsverzeichnis und der freigegebene Testbefehl; Codex: AIDOs Berechtigungsprofil). Projektcode wird nur in der Sandbox ausgeführt. Die Sandbox stammt aus der installierten Codex-CLI und wird bei jedem Run-Start (höchstens alle 6 Stunden) erneut mit Proben nachgewiesen."));
+}
+
+function workflowCard() {
+  const number = (key, label, min, max, explain) => el("label", {}, label,
+    el("input", { type: "number", min, max, value: s()[key], on: { change: (e) => set(key, Number(e.target.value)) } }),
+    explain ? el("span", { class: "muted small", text: explain }) : null);
+  const commandSelect = el("select", { on: { change: (e) => set("test_command_id", e.target.value || null) } },
+    el("option", { value: "", selected: !s().test_command_id || undefined }, "(keiner – Runs können nicht starten)"),
+    ...commands.map((c) => el("option", { value: c.id, selected: c.id === s().test_command_id || undefined }, `${c.id}: ${c.argv.join(" ")}`)));
+  const toggle = (key, label, explain) => el("label", { class: "checkbox" },
+    el("input", { type: "checkbox", checked: s()[key] || undefined, on: { change: (e) => set(key, e.target.checked) } }),
+    el("span", {}, label, el("span", { class: "muted small", text: " " + explain })));
+  return el("section", { class: "card" }, el("h2", { text: "Ablauf, Tests und Effizienz" }),
+    el("label", {}, "Freigegebener Testbefehl", commandSelect,
+      el("span", { class: "muted small", text: "Weitere Befehle in config.yaml unter test_commands eintragen. Agenten können keine eigenen Befehle festlegen." })),
+    el("div", { class: "row wrap" },
+      number("max_correction_rounds", "Max. Korrekturrunden", 0, 3, "danach entscheiden Sie"),
+      number("max_technical_retries", "Technische Wiederholungen", 0, 5, "zählen nicht als Korrektur"),
+      number("worker_timeout_minutes", "Worker-Zeitlimit (min)", 1, 240),
+      number("reviewer_timeout_minutes", "Reviewer-Zeitlimit (min)", 1, 120),
+      number("planner_timeout_minutes", "Planer-Zeitlimit (min)", 1, 120),
+      number("test_timeout_minutes", "Test-Zeitlimit (min)", 1, 120)),
+    toggle("resume_worker_session", "Korrekturen setzen die Worker-Sitzung fort", "spart Tokens: der Worker kennt Aufgabe und Code schon"),
+    toggle("worker_self_test", "Worker darf die Tests selbst ausführen", "in der Sandbox, wenn isoliert – findet Fehler vor dem Review"));
+}
+
+function gitCard() {
+  const mode = s().merge_mode;
+  const radio = (value, label, explain) => el("label", { class: "radio" },
+    el("input", { type: "radio", name: "merge_mode", value, checked: mode === value || undefined, on: { change: () => { set("merge_mode", value); draw(); } } }),
+    el("span", {}, el("strong", { text: label }), el("span", { class: "muted small", text: " " + explain })));
+  const base = el("input", { type: "text", value: s().base_branch, maxlength: 200, placeholder: "leer = beim Start ausgecheckter Branch", on: { change: (e) => set("base_branch", e.target.value.trim()) } });
+  const target = el("input", { type: "text", value: s().target_branch, maxlength: 200, placeholder: "leer = Basis-Branch", on: { change: (e) => set("target_branch", e.target.value.trim()) } });
+  const allowBase = el("label", { class: "checkbox warn-box" },
+    el("input", { type: "checkbox", checked: s().allow_base_branch_update || undefined, on: { change: (e) => set("allow_base_branch_update", e.target.checked) } }),
+    el("span", { text: "Basis-Branch (z. B. main) darf automatisch aktualisiert werden. Nur für ungefährliche Testprojekte empfohlen." }));
+  return el("section", { class: "card" }, el("h2", { text: "Git: was nach erfolgreichen Aufgaben passiert" }),
+    el("label", {}, "Basis-Branch", base),
+    radio("integration", "Nur Integrationsbranch (Standard)", "geprüfte Aufgaben landen in aido/integration/…; die Übernahme in main bestätigen Sie selbst"),
+    radio("target", "Am Run-Ende automatisch in einen Zielbranch übernehmen", "nur wenn alle Aufgaben des Runs geprüft sind, nur als Fast-Forward"),
+    mode === "target" ? el("div", { class: "indent" }, el("label", {}, "Zielbranch", target), allowBase) : null,
+    help("GitHub-Pull-Requests erstellt diese Version noch nicht; Übernahmen sind lokal und werden nicht gepusht."));
+}
+
+async function save() {
+  const errors = document.getElementById("settings-errors");
+  errors.textContent = "";
+  if (s().merge_mode === "target" && s().allow_base_branch_update && (!s().target_branch || s().target_branch === s().base_branch)) {
+    const ok = await confirmDialog({ title: "Automatische Übernahme in den Basis-Branch?", body: ["AIDO würde am Ende jedes erfolgreichen Runs den Basis-Branch (z. B. main) ohne weitere Rückfrage aktualisieren – immer nur auf den getesteten und geprüften Stand, aber ohne Ihre Durchsicht."], confirm: "Ja, erlauben", danger: true });
+    if (!ok) return;
+  }
+  try {
+    const result = await patch(`/api/projects/${state.projectId}/settings`, { version: model.version, settings: s() });
+    model = { ...model, version: result.version, settings: result.settings };
+    dirty = false;
+    toast(`Gespeichert (Version ${result.version}).`, "success");
+    for (const warning of result.warnings || []) toast(warning, "error");
+    emitRefresh();
+    draw();
+  } catch (error) {
+    errors.textContent = error.message;
+    toast(error.message, "error");
+    if (error.status === 409) {
+      model = await api(`/api/projects/${state.projectId}/settings`);
+      draw();
+    }
+  }
+}
+
+export function hasUnsavedChanges() {
+  return dirty;
+}

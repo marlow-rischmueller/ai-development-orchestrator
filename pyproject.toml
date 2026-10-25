@@ -18,6 +18,8 @@ dependencies = [
 
 [project.optional-dependencies]
 dev = ["pytest>=8,<10", "httpx>=0.27,<1", "ruff>=0.8,<1"]
+# Browser test of the dashboard (uses an installed Edge/Chrome, downloads no browser)
+e2e = ["playwright>=1.48,<2"]
 
 [project.scripts]
 aido = "aido.cli:app"

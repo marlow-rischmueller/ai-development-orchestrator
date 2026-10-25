@@ -34,7 +34,7 @@ def test_dashboard_is_served_with_security_headers(make_client: ClientFactory) -
     assert response.status_code == 200
     assert response.headers["content-type"].startswith("text/html")
     assert "AIDO" in response.text
-    for section in ("System status", "Active configuration", "Projects", "Tasks"):
+    for section in ("Systemprüfung", "Konfiguration", "Projekte", "Aufgaben", "Übersicht", "Board"):
         assert section in response.text
     csp = response.headers["content-security-policy"]
     assert "default-src 'self'" in csp
@@ -59,18 +59,38 @@ def test_static_assets_are_served(make_client: ClientFactory, path: str, content
     assert content_type in response.headers["content-type"]
 
 
+STATIC = Path(__file__).resolve().parents[1] / "src" / "aido" / "web" / "static"
+SCRIPTS = ["/static/app.js"] + [
+    f"/static/js/{p.name}" for p in sorted((STATIC / "js").glob("*.js"))
+]
+
+
 def test_dashboard_loads_no_external_resources(make_client: ClientFactory) -> None:
     client = make_client()
-    for path in ("/", "/static/app.js", "/static/app.css"):
-        text = client.get(path).text
-        assert "http://" not in text
-        assert "https://" not in text
+    for path in ("/", "/static/app.css", *SCRIPTS):
+        response = client.get(path)
+        assert response.status_code == 200, path
+        assert "http://" not in response.text, path
+        assert "https://" not in response.text, path
 
 
-def test_dashboard_script_never_uses_inner_html(make_client: ClientFactory) -> None:
-    script = make_client().get("/static/app.js").text
-    assert "innerHTML" not in script
-    assert "eval(" not in script
+def test_dashboard_scripts_never_parse_html(make_client: ClientFactory) -> None:
+    client = make_client()
+    assert len(SCRIPTS) >= 10
+    for path in SCRIPTS:
+        script = client.get(path).text
+        assert "javascript" in client.get(path).headers["content-type"], path
+        for forbidden in (
+            "innerHTML",
+            "outerHTML",
+            "insertAdjacentHTML",
+            "eval(",
+            "new Function",
+            "document.write",
+            "window.confirm",
+            "alert(",
+        ):
+            assert forbidden not in script, (path, forbidden)
 
 
 @pytest.mark.parametrize(

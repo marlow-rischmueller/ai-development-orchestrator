@@ -94,6 +94,9 @@ _REASONS = (
     (r"^weekly limit \(unknown, backoff\) until (.+)$", r"Wochenlimit, geschätzt bis \1"),
     (r"^retrying: (.+)$", r"neuer Versuch geplant: \1"),
     (r"^outside the time window; next start (.+)$", r"außerhalb des Zeitfensters, Start \1"),
+    (r"^integrated as (\w+)$", r"integriert als \1"),
+    (r"^re-queued by user$", "vom Benutzer neu eingeplant"),
+    (r"^cancelled by user$", "vom Benutzer abgebrochen"),
 )
 
 
