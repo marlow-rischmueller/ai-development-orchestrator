@@ -46,7 +46,7 @@ Also observed live:
 
 | AC | Status |
 |---|---|
-| 01 Windows start, GUI, register project | done (native); GUI layout not visually inspected in a browser by me – API and JS syntax verified |
+| 01 Windows start, GUI, register project | done (native); dashboard rendered with live data in headless Edge (screenshot checked) |
 | 02 three tasks without input between starts, dependencies | done live (run 1) and in tests |
 | 03 real finding → correction → commit → re-test/review, max 2 rounds | done live (run 2, T5) and in tests |
 | 04 negative cases (limit of rounds, missing reviewer, no tests) | tests (`test_engine.py`) |
