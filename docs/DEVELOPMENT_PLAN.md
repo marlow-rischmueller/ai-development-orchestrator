@@ -1,20 +1,21 @@
 # Development plan
 
-The binding scope and priority is defined in
-`docs/AIDO_Produktauftrag_und_technische_Spezifikation_2026-10-25.md`. The original TASK-001…004
-plan is superseded; TASK-001 and TASK-002 were completed in 0.1.0, TASK-003/004 were implemented
-together along the end-to-end chain.
+Binding scope and priority: `docs/AIDO_Produktauftrag_und_technische_Spezifikation_2026-10-25.md`
+(AIDO 1.0 core) and `docs/AIDO_Anforderungen_Ausbauphase_2026-10-25.md` (expansion phase).
 
 | Phase | Content | State |
 |---|---|---|
-| 0 | Baseline, Windows test fixes (DB path check, malformed IPv6 Host), rules aligned | done |
-| 1 | Persistent backlog, dependencies, state machine, mock three-task chain with correction, restart idempotency | done |
-| 2 | Real Claude Code worker and Codex reviewer adapters (verified flags, subscription login, API-key refusal), live run | done (see `IMPLEMENTATION_CHECKPOINT.md`) |
-| 3 | Scheduler service with lease and recovery, limits/backoff, integration branch, time window, stop-after-current, reports | done |
-| 4 | GUI for daily use, backlog import, Windows guide, demo fixtures | done (first version) |
-| P1 | Windows Task Scheduler autostart helper, config export/import, GitHub PR creation via separate trusted step | open |
-| P2 | Optional second reviewer (dual-review profile), opt-in merge to `main`, multi-project scheduling, macOS validation | open |
+| 0–4 | Baseline fixes, backlog, state machine, real Claude/Codex adapters, scheduler with lease, limits, integration branch, first dashboard | done, live-verified |
+| A1 | Verified isolation of project code (Codex CLI sandbox + probes), restricted agent tools | done, live-verified |
+| A2 | Free role/provider/model/effort choice, model catalog from the CLIs, model check | done, live-verified (Claude worker/Codex reviewer, Codex worker/Claude reviewer, Claude planner) |
+| A3 | Live agent output, messages into running sessions, notes, worker questions | done, live-verified |
+| A4 | Planning from free text, import templates/preview/duplicates | done, planner live-verified |
+| A5 | German dashboard: overview, attention, Kanban, agents, plans, reports, Git, settings, help | done, browser E2E test + live screenshots |
+| A6 | Git completion (fast-forward into target branch), safe branch clean-up | done, live on a demo repo |
+| A7 | Efficiency: session resume, incremental re-review, no test re-runs by reviewers, usage tracking, Claude quota windows | done; resume path covered by tests, not yet observed live |
+| open | GitHub PR creation/update (`gh`), optional dual review, parallel tasks, macOS sandbox, Windows Task Scheduler helper, real 5-hour-limit observation | open |
 
 ## Definition of done for every change
-Tests pass (`pytest`), lint passes (`ruff check .`), no secrets or paid APIs, docs updated, error
-paths covered, known limitations listed honestly.
+Tests pass (`pytest`), lint passes (`ruff check .`, `ruff format --check src tests`), browser
+test passes where the GUI changed, no secrets or paid APIs, docs updated, error paths covered,
+known limitations listed honestly.

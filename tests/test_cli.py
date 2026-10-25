@@ -197,3 +197,36 @@ def test_doctor_exit_0_when_all_tools_work(monkeypatch: pytest.MonkeyPatch) -> N
     result = runner.invoke(app, ["doctor"])
     assert result.exit_code == 0, result.output
     assert "all checks passed" in result.output
+
+
+def test_sandbox_test_runs_only_the_prepared_sandboxed_command(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    spec_dir = tmp_path / "selftest"
+    spec_dir.mkdir()
+    spec = spec_dir / "task-a1.json"
+    # A stand-in for "codex sandbox ... -- <tests>": Python ignores the trailing arguments.
+    argv = [sys.executable, "-c", "print('tests ran')", "sandbox", "--"]
+    spec.write_text(
+        __import__("json").dumps({"argv": argv, "cwd": str(tmp_path), "timeout": 60}),
+        encoding="utf-8",
+    )
+    monkeypatch.setenv("AIDO_SANDBOX_SPEC", str(spec))
+    result = runner.invoke(app, ["sandbox-test"])
+    assert result.exit_code == 0, result.output
+    assert "tests ran" in result.output
+    unsandboxed = spec_dir / "plain.json"
+    unsandboxed.write_text(
+        __import__("json").dumps(
+            {"argv": [sys.executable, "-c", "print(1)"], "cwd": str(tmp_path)}
+        ),
+        encoding="utf-8",
+    )
+    monkeypatch.setenv("AIDO_SANDBOX_SPEC", str(unsandboxed))
+    assert runner.invoke(app, ["sandbox-test"]).exit_code == 2
+    elsewhere = tmp_path / "evil.json"
+    elsewhere.write_text(spec.read_text(encoding="utf-8"), encoding="utf-8")
+    monkeypatch.setenv("AIDO_SANDBOX_SPEC", str(elsewhere))
+    assert runner.invoke(app, ["sandbox-test"]).exit_code == 2
+    monkeypatch.delenv("AIDO_SANDBOX_SPEC")
+    assert runner.invoke(app, ["sandbox-test"]).exit_code == 2

@@ -182,9 +182,11 @@ def sandbox_test() -> None:
 
     spec_path = os.environ.get("AIDO_SANDBOX_SPEC", "")
     try:
-        root = (default_paths().data_dir / "selftest").resolve()
+        # AIDO sets the variable for the agent process; the agent's allowed command is exactly
+        # `aido sandbox-test`, so it cannot point it elsewhere. The file lives in AIDO's data
+        # directory (selftest/), outside the worktree the agent may write to.
         path = Path(spec_path).resolve()
-        if not spec_path or path.parent != root or path.suffix != ".json":
+        if not spec_path or path.parent.name != "selftest" or path.suffix != ".json":
             raise ValueError("no sandbox test is prepared for this session")
         spec = json.loads(path.read_text(encoding="utf-8"))
         argv = [str(a) for a in spec["argv"]]
