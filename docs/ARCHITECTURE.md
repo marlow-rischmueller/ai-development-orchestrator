@@ -1,30 +1,67 @@
-# Architecture (AIDO 0.2)
+# Architecture (AIDO 0.3)
 
-Small, deterministic and testable: Python 3.13, FastAPI, SQLite, Typer, standard library.
-No AI acts as scheduler; agent output never decides what runs next.
+Small, deterministic and testable: Python 3.13, FastAPI, SQLite, Typer, standard library, a
+plain-JavaScript dashboard. No AI acts as scheduler; agent output never decides what runs next.
+
+## Roles and why there are not more of them
+
+| Role | Who | Model calls |
+|---|---|---|
+| Orchestrator | AIDO itself (rules, state machine) | none |
+| Worker | Claude Code or Codex (selectable) | one session per task; corrections continue it |
+| Reviewer | Claude Code or Codex (selectable) | one fresh, read-only session per reviewed commit |
+| Planner | Claude Code or Codex (selectable) | only when the user asks for a plan |
+
+Tester, integrator and reporter are deterministic code (allowlisted test command, Git
+fast-forward, report from records). An AI orchestrator or a second reviewer would add quota use on
+every task without a measurable reduction of failures at this scale; dual review stays a possible
+profile for later. Same-provider review is allowed and labelled (`independence: same-provider`).
+
+## Token economy (cost per successfully completed task)
+
+- The worker gets the task, acceptance criteria and only the tools it needs (`--tools`), which
+  also shrinks the tool definitions in every turn.
+- The worker may run the approved tests itself (in the sandbox when isolated) and so fixes test
+  failures before the expensive review.
+- Tests run before the review; failing tests go straight back to the worker (no review call).
+- All findings of one review are consolidated into one correction round.
+- Corrections resume the worker's session (`claude --resume`, `codex exec resume`) with a compact
+  prompt that only carries the findings.
+- The reviewer gets AIDO's test result and is told not to re-run tests; re-reviews get the
+  incremental diff since the previously reviewed commit plus the open findings.
+- Planning is one call per project goal; plans include relevant files to save exploration.
+- Every call's token numbers (as reported by the CLIs) are stored; reports show tokens per role and
+  per completed task. Claude Code also reports its subscription windows (5 h / 7 days), which
+  AIDO shows and uses as the exact reset time when a limit is hit. Codex does not report quota in
+  `exec`; it is shown as "nicht verfügbar".
 
 ## Components
 
 | Module | Responsibility |
 |---|---|
-| `aido/cli.py` | `aido doctor`, `aido serve` (dashboard + scheduler thread), `aido scheduler` (headless) |
+| `aido/cli.py` | `aido doctor`, `aido serve`, `aido scheduler`, `aido sandbox-test` (worker self-test) |
 | `aido/web/app.py` | FastAPI app, loopback-only request guard (Host/Origin), security headers |
-| `aido/web/engine_api.py` | task / settings / run / review / report endpoints (allowlisted controls only) |
-| `aido/web/static/` | dashboard (plain JS, `textContent` only, no external resources) |
-| `aido/storage/database.py` | SQLite file safety, versioned migrations with schema verification |
-| `aido/storage/engine.py` | tasks, dependencies, runs, agent calls, revisions, tests, reviews, events, leases, checkpoints |
+| `aido/web/engine_api.py` | overview, board, tasks, messages, import, plans, runs, agent sessions, Git, catalog, sandbox |
+| `aido/web/static/` | dashboard: `app.js` + modules in `js/` (`textContent` only, no external resources) |
+| `aido/storage/database.py` | SQLite file safety, versioned migrations (v3) with schema verification |
+| `aido/storage/engine.py` | tasks, runs, agent calls (usage, stream), reviews, events, messages, plans, checks |
 | `aido/engine/scheduler.py` | `Orchestrator`: state machine, one step per `tick`, CAS transitions |
 | `aido/engine/gate.py` | SHA-bound review gate from AIDO's own records |
-| `aido/engine/testrun.py` | allowlisted test command in a frozen detached checkout of the commit |
-| `aido/engine/service.py` | scheduler loop, database lease (90 s), heartbeat, stop-now cancellation |
-| `aido/engine/report.py` | run report (Markdown/JSON) from stored records, no model calls |
-| `aido/engine/window.py` | night window in `Europe/Berlin`, DST-aware, evaluated in UTC |
-| `aido/agents/claude.py` | Claude Code worker (`claude -p`, claude.ai login) |
-| `aido/agents/codex.py` | Codex reviewer (`codex exec --sandbox read-only --output-schema`, ChatGPT login) |
-| `aido/agents/mock.py` | deterministic mock worker/reviewer |
-| `aido/agents/process.py` | safe subprocess start, npm shim bypass, env sanitising, tree kill, redaction |
-| `aido/agents/limits.py` | classification of limit/auth/network errors, reset parsing, backoff |
-| `aido/git/repo.py` | additive Git operations only (branch, worktree, commit, CAS fast-forward) |
+| `aido/engine/testrun.py` | test command on the host (`isolation: none`) or in the sandbox |
+| `aido/engine/service.py` | scheduler loop, database lease, heartbeat, stop-now, keep-awake |
+| `aido/engine/overview.py` | central view: agent lanes, Kanban board, attention items, quota, usage |
+| `aido/engine/narrative.py` | plain German titles for events and reasons |
+| `aido/engine/report.py` | run report ("Was ist passiert?", tasks, Git, problems, usage, appendix) |
+| `aido/engine/backlog.py` | import formats, templates, validation, preview, duplicates |
+| `aido/engine/planning.py` | plans from free text: run planner, edit, preview, apply |
+| `aido/engine/finalize.py` | Git overview, fast-forward into a target branch, safe branch clean-up |
+| `aido/sandbox/` | Codex-CLI sandbox wrapper, probe-based verification, provider with cache |
+| `aido/agents/claude.py` | Claude Code worker (live input, resume), reviewer, planner |
+| `aido/agents/codex.py` | Codex worker (resume), reviewer, planner |
+| `aido/agents/catalog.py` | models/efforts the CLIs report for this account, explicit model check |
+| `aido/agents/transcript.py` | readable live transcripts, token usage, Claude rate-limit windows |
+| `aido/agents/process.py` | safe subprocess start, streaming, live stdin, env sanitising, tree kill |
+| `aido/git/repo.py` | additive Git operations plus CAS fast-forward / delete of AIDO branches |
 
 ## Task state machine
 
@@ -35,52 +72,52 @@ queued ─▶ implementing ─▶ testing ─▶ reviewing ─▶ approved ─�
               │               ▼           ▼
           correcting ◀── changes_requested (consolidated findings; round ≤ max_correction_rounds)
 
-any step ─▶ blocked   (limit of correction rounds or technical retries, moved branch, no changes,
-                       missing tests/trust, failed gate re-check)
+any step ─▶ blocked   (rounds or retries exhausted, worker question, moved branch, no changes,
+                       missing tests/isolation, failed gate re-check)
 ```
 
 Run states: `running`, `paused`, `waiting_limit`, `waiting_window`, `stopped`, `needs_user`
-(open) and `completed`, `cancelled` (finished). One open run per project (partial unique index).
+(open) and `completed`, `cancelled` (finished). One open run per project.
 
-## Invariants and how they are enforced
+## Invariants
 
-- **One active task, one worker**: a run has at most one `active_task_id`; one scheduler process
-  holds the `scheduler` lease; one open run per project.
+- **One active task, one worker** per run; one scheduler process holds the lease; one open run
+  per project. Ready tasks are pairwise independent; they run one after another on purpose (see
+  below).
 - **Commit binding**: tests run in a fresh detached checkout of H; the reviewer gets its own
-  detached checkout of H; the gate requires branch tip == H, a passed test record for H with the
-  configured command id, and an approved review for H under the run's settings version. Any new
-  commit H2 needs new tests and a new review.
-- **Idempotency**: status changes are compare-and-set; events carry unique dedup keys
-  (`task:attempt/sha:type`); a `done` agent call is never repeated; `start_task` reuses a branch
-  created before a crash; integration checks the actual ref before and uses `update-ref <new>
-  <old>` (compare-and-set) for the fast-forward.
-- **Recovery**: on lease takeover, calls left `running` are marked `interrupted` and count as a
-  technical retry; the step is repeated from the persisted Git state (worktree content kept).
-- **Correction vs. technical retry**: review/test findings consume correction rounds; tool
-  crashes, timeouts and bad output consume technical retries (with backoff); limits consume
-  neither (run waits); auth/policy problems pause the run as `needs_user`.
+  detached checkout of H; the gate requires branch tip == H, a passed test for H and an approved
+  review for H under the run's settings version. A new commit needs new tests and a new review.
+- **Idempotency**: CAS status changes, dedup keys on events, a `done` agent call is never
+  repeated, branches/fast-forwards are detected from Git after a crash.
+- **Messages**: a user message is delivered live into a running Claude worker (stream-json
+  input), otherwise with the next agent call of the task; a failed call returns its messages to
+  the queue; messages of tasks that finish without another call are marked `undelivered`.
+- **Questions**: a worker that needs a user decision answers `AIDO-QUESTION: …` and changes
+  nothing; the task is blocked with the question; the answer is queued and the task re-queued.
 
-## Integration strategy
+## Git strategy
 
-Each run creates `aido/integration/<run-id>` from the base branch (or from the previous run's
-integration head if that is not merged yet). Each task branches from the current integration SHA.
-Since only one task runs at a time, an approved task head is always a descendant of the
-integration head, so integration is a fast-forward: the integrated commit is exactly the tested and
-reviewed commit (no unreviewed merge commit). A non-fast-forward situation blocks the task.
-The base branch (`main`) is never written.
+Compared: one PR per task, merge commits into a shared branch, rebasing task stacks, a per-run
+integration branch with fast-forwards. Chosen: per-run `aido/integration/<run>` with
+fast-forwards only, because every integrated state is byte-for-byte the commit that was tested and
+reviewed (no unreviewed merge commits) and dependent tasks build on the last checked state. A run
+continues from the previous run's integration head while that is not merged. Completion moves a
+target branch only by fast-forward (`update-ref` CAS, or `merge --ff-only` where the branch is
+checked out and clean), after explicit confirmation or with project permissions. Diverged targets
+are refused with an explanation. GitHub PRs are not created (no push) in this version.
 
-## Agent contract
+Parallel execution of independent tasks was evaluated: it would need merge commits (which then
+need new tests and a carried-over review) and spend subscription quota faster without saving
+tokens. AIDO therefore processes ready tasks sequentially and says so in the board.
 
-Prompts are passed via stdin. The worker may edit files in its worktree, run only the approved
-test command and read-only git commands; web tools are denied; repository settings and hooks are
-not loaded (`--setting-sources user`, `--strict-mcp-config`). AIDO commits the result itself
-with repository hooks disabled. The reviewer runs read-only, gets task text, acceptance criteria,
-AIDO's test result, previous findings and the task diff, and must answer in the JSON schema
-(`verdict`, `summary`, `findings[severity, file, line, title, explanation]`).
-Mock reviews are never accepted for real runs; reviewer and worker harness must differ.
+## Isolation
+
+See `docs/SECURITY.md` item 12. In short: project code (tests, worker self-tests) runs in the Codex
+CLI sandbox with an AIDO permission profile, proven by probes before use; Claude agents run with
+restricted tools; Codex agents never execute code for isolated projects.
 
 ## Trust boundary
 
 The gate trusts AIDO's database and Git, not agent prose. A process running as the same OS user
-could modify both; this is documented, not prevented. Test commands execute agent-written code
-without isolation and are therefore only allowed for projects explicitly marked as trusted.
+could modify both; this is documented, not prevented. The agent CLIs themselves run with the
+user's rights.

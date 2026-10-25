@@ -33,12 +33,14 @@ sys.path.insert(0, str(ROOT / "src"))
 from aido.agents.base import WorkerRequest, WorkerResult  # noqa: E402
 from aido.agents.claude import ClaudeCodeWorker  # noqa: E402
 from aido.agents.codex import CodexReviewer  # noqa: E402
+from aido.engine.factory import self_test_bin  # noqa: E402
 from aido.engine.report import write_report  # noqa: E402
 from aido.engine.scheduler import AgentSet, Orchestrator  # noqa: E402
 from aido.engine.service import SchedulerService  # noqa: E402
 from aido.engine.testrun import SubprocessTestRunner  # noqa: E402
 from aido.git.repo import GitRepo  # noqa: E402
 from aido.models import ProjectSettings, TaskStatus  # noqa: E402
+from aido.sandbox.provider import SandboxProvider  # noqa: E402
 from aido.storage import ProjectStore, initialize_database  # noqa: E402
 from aido.storage.engine import EngineStore  # noqa: E402
 
@@ -109,6 +111,7 @@ class SeededFirstAttemptWorker:
     """Attempt 1 of T1 is a scripted defective patch; every other call is real Claude Code."""
 
     harness = "claude-code"
+    live_messages = True
 
     def __init__(self) -> None:
         self.real = ClaudeCodeWorker()
@@ -151,7 +154,7 @@ def main() -> int:
         ProjectSettings(
             agent_mode="real",
             test_command_id="python-unittest",
-            trusted_local_code=True,
+            isolation="sandbox",
             worker_model="sonnet",
             worker_effort="medium",
             reviewer_model="gpt-6.1-sol",
@@ -172,6 +175,8 @@ def main() -> int:
         git=lambda path: GitRepo(path, hooks_dir=data / "git-hooks-disabled"),
         allow_real_agent_calls=True,
         login_check=lambda a, cwd: (a.worker.real.check_login(cwd), reviewer.check_login(cwd)),  # type: ignore[attr-defined]
+        sandbox=SandboxProvider(store, data / "sandbox-probe"),
+        self_test_bin=self_test_bin(),
     )
     main_before = GitRepo(repo, hooks_dir=data / "h").rev_parse("main")
     run = orchestrator.start_run(project.id)

@@ -298,7 +298,8 @@ def parse_worker_output(result: ProcessResult, session_id: str) -> WorkerResult:
     final = results[-1]
     sid = final.get("session_id") or session_id
     _check_result(result, final, sid, usage)
-    summary = str(final.get("result") or "")
+    # With live messages a session can have several turns; keep every turn's answer.
+    summary = "\n\n".join(str(r.get("result") or "") for r in results if r.get("result"))
     question = None
     for line in summary.splitlines():
         if line.strip().startswith(QUESTION_MARKER):
