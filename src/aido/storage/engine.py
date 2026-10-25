@@ -434,9 +434,13 @@ class EngineStore:
         run_updates: Mapping[str, Any] | None = None,
         events: Iterable[EventIn] = (),
         now: datetime | None = None,
+        bind_run: bool = False,
         **fields: Any,
     ) -> Task:
-        """Atomically move ``task_id`` from ``expected`` to ``new`` (compare-and-set)."""
+        """Atomically move ``task_id`` from ``expected`` to ``new`` (compare-and-set).
+
+        ``bind_run`` records ``run_id`` on the task (the run that works on it).
+        """
         now = now or utcnow()
         with self._tx() as conn:
             row = conn.execute(
@@ -457,6 +461,8 @@ class EngineStore:
                     else json.dumps([f.model_dump() for f in feedback], ensure_ascii=False)
                 )
             updates["status"] = new.value
+            if bind_run and run_id is not None:
+                updates["run_id"] = run_id
             self._set_task(conn, task_id, updates, now, allow_status=True)
             if run_id is not None and run_updates:
                 self._set_run(conn, run_id, dict(run_updates), now)

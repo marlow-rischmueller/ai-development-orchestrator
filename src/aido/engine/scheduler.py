@@ -495,6 +495,7 @@ class Orchestrator:
             TaskStatus.QUEUED,
             TaskStatus.IMPLEMENTING,
             run_id=run.id,
+            bind_run=True,
             run_updates={"active_task_id": task.id},
             attempt=attempt,
             correction_rounds=0,
@@ -1509,11 +1510,19 @@ class Orchestrator:
                 logger.exception("post-run step failed for %s", run.id)
         self._write_report(run)
 
+    def git_state(self, run: Run) -> dict[str, Any] | None:
+        from aido.engine.finalize import run_git_state
+
+        try:
+            return run_git_state(self, self.store.get_run(run.id), self._project_repo(run))
+        except GitError:
+            return None
+
     def _write_report(self, run: Run) -> None:
         from aido.engine.report import write_report
 
         try:
-            write_report(self.store, run.id, self.data_dir / "reports")
+            write_report(self.store, run.id, self.data_dir / "reports", self.git_state(run))
         except OSError as exc:
             logger.warning("cannot write report for run %s: %s", run.id, exc)
 

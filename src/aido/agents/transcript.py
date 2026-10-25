@@ -169,6 +169,11 @@ def entries_for(harness: str, text: str) -> list[Entry]:
         return codex_entries(events)
     if harness == "claude-code":
         return claude_entries(events)
+    kinds = {str(e.get("type", "")) for e in events}
+    if kinds & {"assistant", "user", "result", "system"}:
+        return claude_entries(events)
+    if any(k.startswith(("item.", "thread.", "turn.")) for k in kinds):
+        return codex_entries(events)
     return [Entry("text", _clip(line)) for line in text.splitlines() if line.strip()]
 
 

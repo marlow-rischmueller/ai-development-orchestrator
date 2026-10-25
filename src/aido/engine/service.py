@@ -10,16 +10,18 @@ and turns a "stop now" request into cancellation of the running process.
 from __future__ import annotations
 
 import contextlib
+import ctypes
 import logging
 import os
 import socket
+import sys
 import threading
 import time
 import uuid
 from datetime import timedelta
 
 from aido.engine.scheduler import Orchestrator
-from aido.models import RunControl
+from aido.models import RunControl, RunState
 from aido.storage.database import StorageError
 
 logger = logging.getLogger("aido.scheduler")
@@ -29,11 +31,33 @@ LEASE_TTL = timedelta(seconds=90)
 HEARTBEAT_SECONDS = 15.0
 STOP_POLL_SECONDS = 2.0
 IDLE_SECONDS = 2.0
+# SetThreadExecutionState flags: keep the system (not the display) awake while set.
+_ES_CONTINUOUS = 0x80000000
+_ES_SYSTEM_REQUIRED = 0x00000001
+
+
+def _set_keep_awake(enabled: bool) -> bool:
+    """Ask Windows not to sleep while a run is active; a no-op elsewhere."""
+    if sys.platform != "win32":
+        return False
+    flags = _ES_CONTINUOUS | (_ES_SYSTEM_REQUIRED if enabled else 0)
+    try:
+        return bool(ctypes.windll.kernel32.SetThreadExecutionState(flags))  # type: ignore[attr-defined]
+    except (AttributeError, OSError):
+        return False
 
 
 class SchedulerService:
-    def __init__(self, orchestrator: Orchestrator, *, idle_seconds: float = IDLE_SECONDS) -> None:
+    def __init__(
+        self,
+        orchestrator: Orchestrator,
+        *,
+        idle_seconds: float = IDLE_SECONDS,
+        keep_awake: bool = False,
+    ) -> None:
         self.orchestrator = orchestrator
+        self._keep_awake = keep_awake
+        self.keeping_awake = False
         self.owner_id = f"{socket.gethostname()}:{os.getpid()}:{uuid.uuid4().hex[:8]}"
         self._idle = idle_seconds
         self._stop = threading.Event()
@@ -106,19 +130,35 @@ class SchedulerService:
         return progressed
 
     def _loop(self) -> None:
-        while not self._stop.is_set():
-            try:
-                if not self._acquire():
-                    self._stop.wait(5)
-                    continue
-                progressed = self._tick_all()
-            except StorageError as exc:
-                self.last_error = str(exc)
-                logger.error("scheduler storage error: %s", exc)
-                progressed = False
-            if not progressed:
-                self._wake.wait(self._idle)
-                self._wake.clear()
+        try:
+            while not self._stop.is_set():
+                try:
+                    if not self._acquire():
+                        self._stop.wait(5)
+                        continue
+                    self._update_keep_awake()
+                    progressed = self._tick_all()
+                except StorageError as exc:
+                    self.last_error = str(exc)
+                    logger.error("scheduler storage error: %s", exc)
+                    progressed = False
+                if not progressed:
+                    self._wake.wait(self._idle)
+                    self._wake.clear()
+        finally:
+            if self.keeping_awake:
+                _set_keep_awake(False)
+                self.keeping_awake = False
+
+    def _update_keep_awake(self) -> None:
+        if not self._keep_awake:
+            return
+        busy = any(
+            r.state is RunState.RUNNING or r.state is RunState.WAITING_LIMIT
+            for r in self.orchestrator.store.open_runs()
+        )
+        if busy != self.keeping_awake:
+            self.keeping_awake = _set_keep_awake(busy) and busy
 
     def _watch(self) -> None:
         store = self.orchestrator.store

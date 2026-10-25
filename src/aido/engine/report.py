@@ -1,4 +1,11 @@
-"""Run reports built only from AIDO's own records (no model calls)."""
+"""Run reports built only from AIDO's own records (no model calls).
+
+The report starts with a short "Was ist passiert?" summary that can be read
+without any logs, followed by the tasks with their changes, tests, reviews and
+correction rounds, the Git state (task, integration and target branch),
+problems and how they were resolved, what the user can do next, the token
+numbers the CLIs reported, and a technical appendix with every event.
+"""
 
 from __future__ import annotations
 
@@ -9,6 +16,14 @@ from typing import Any
 from zoneinfo import ZoneInfo
 
 from aido.agents.process import redact
+from aido.engine.narrative import (
+    STATE_LABELS,
+    TASK_LABELS,
+    describe,
+    harness,
+    local_time,
+    reason_de,
+)
 from aido.storage.engine import EngineStore
 
 BERLIN = ZoneInfo("Europe/Berlin")
@@ -20,10 +35,24 @@ def _fmt(value: datetime | None) -> str:
     return f"{value.isoformat()} ({value.astimezone(BERLIN).strftime('%Y-%m-%d %H:%M %Z')})"
 
 
-def build_report(store: EngineStore, run_id: str) -> dict[str, Any]:
+def _usage_sum(calls: list[Any]) -> dict[str, int]:
+    total = {"input_tokens": 0, "output_tokens": 0, "cached_input_tokens": 0, "reported": 0}
+    for call in calls:
+        usage = call.usage or {}
+        if usage:
+            total["reported"] += 1
+        for name in ("input_tokens", "output_tokens", "cached_input_tokens"):
+            total[name] += int(usage.get(name) or 0)
+    return total
+
+
+def build_report(
+    store: EngineStore, run_id: str, git_state: dict[str, Any] | None = None
+) -> dict[str, Any]:
     run = store.get_run(run_id)
     tasks = store.list_tasks(run.project_id)
     keys = {t.id: t.key for t in tasks}
+    titles = {t.id: t.title for t in tasks}
     calls = store.list_agent_calls(run_id=run_id)
     reviews = store.reviews(run_id=run_id)
     tests = store.test_executions(run_id=run_id)
@@ -37,11 +66,24 @@ def build_report(store: EngineStore, run_id: str) -> dict[str, Any]:
     for task in tasks:
         if task.id not in touched:
             continue
+        task_calls = [c for c in calls if c.task_id == task.id]
+        task_events = [e for e in events if e.task_id == task.id]
+        summaries = [
+            str(e.payload.get("summary") or "") for e in task_events if e.type == "worker_finished"
+        ]
+        files: list[str] = []
+        for event in task_events:
+            if event.type == "commit_recorded":
+                for name in event.payload.get("files") or []:
+                    if name not in files:
+                        files.append(name)
+        durations = [c.duration_seconds for c in task_calls if c.duration_seconds]
         task_entries.append(
             {
                 "key": task.key,
                 "title": task.title,
                 "status": task.status.value,
+                "status_label": TASK_LABELS.get(task.status.value, task.status.value),
                 "depends_on": [keys.get(d, d) for d in task.depends_on],
                 "branch": task.branch,
                 "base_sha": task.base_sha,
@@ -49,6 +91,11 @@ def build_report(store: EngineStore, run_id: str) -> dict[str, Any]:
                 "integrated_sha": task.integrated_sha,
                 "correction_rounds": task.correction_rounds,
                 "status_reason": task.status_reason,
+                "reason_de": reason_de(task.status_reason),
+                "worker_summary": redact(summaries[-1]) if summaries else "",
+                "files": files[:100],
+                "agent_seconds": round(sum(durations), 1),
+                "usage": _usage_sum(task_calls),
                 "revisions": [
                     {k: r[k] for k in ("attempt", "kind", "base_sha", "head_sha", "created_at")}
                     for r in store.list_revisions(task.id)
@@ -75,6 +122,7 @@ def build_report(store: EngineStore, run_id: str) -> dict[str, Any]:
                         "session_id": r.session_id,
                         "sha": r.reviewed_sha,
                         "verdict": r.verdict.value,
+                        "independence": r.independence,
                         "summary": redact(r.summary),
                         "findings": [f.model_dump() for f in r.findings],
                         "created_at": r.created_at.isoformat(),
@@ -85,11 +133,97 @@ def build_report(store: EngineStore, run_id: str) -> dict[str, Any]:
             }
         )
     remaining = [
-        {"key": t.key, "title": t.title, "status": t.status.value, "reason": t.status_reason}
+        {
+            "key": t.key,
+            "title": t.title,
+            "status": t.status.value,
+            "reason": t.status_reason,
+            "reason_de": reason_de(t.status_reason),
+        }
         for t in tasks
         if t.status.value not in ("completed", "cancelled")
     ]
     duration = ((run.finished_at or run.updated_at) - run.started_at).total_seconds()
+    timeline = []
+    for event in events:
+        text = describe(event, keys.get(event.task_id or ""), titles.get(event.task_id or "", ""))
+        timeline.append(
+            {
+                "at": event.observed_at.isoformat() if event.observed_at else None,
+                "type": event.type,
+                "title": text["title"],
+                "tone": text["tone"],
+            }
+        )
+    problems = []
+    for event in events:
+        if event.type in (
+            "technical_retry",
+            "task_blocked",
+            "corrections_exhausted",
+            "worker_question",
+            "waiting_limit",
+            "needs_user",
+            "call_interrupted",
+            "tests_failed",
+            "finalize_failed",
+        ):
+            text = describe(event, keys.get(event.task_id or ""), titles.get(event.task_id or ""))
+            problems.append(
+                {
+                    "at": event.observed_at.isoformat() if event.observed_at else None,
+                    "type": event.type,
+                    "text": text["title"],
+                }
+            )
+    usage = _usage_sum(calls)
+    completed = [t for t in task_entries if t["status"] in ("completed", "integrated")]
+    blocked = [t for t in task_entries if t["status"] == "blocked"]
+    rounds = sum(t["correction_rounds"] for t in task_entries)
+    summary = [
+        f"{len(completed)} von {len(task_entries)} bearbeiteten Aufgaben erledigt"
+        + (f", {len(blocked)} blockiert" if blocked else "")
+        + f"; {rounds} Korrekturrunde(n) insgesamt.",
+        f"Run {STATE_LABELS.get(run.state.value, run.state.value)}: "
+        f"{reason_de(run.state_reason) or '-'}.",
+        f"Dauer {round(duration / 60, 1)} Minuten ({local_time(run.started_at, True)} – "
+        f"{local_time(run.finished_at or run.updated_at, True)}).",
+    ]
+    if git_state:
+        summary.append(f"Git: {git_state.get('label', '')}.")
+    else:
+        summary.append(
+            f"Geprüfte Änderungen liegen in {run.integration_branch}; {run.base_branch} wurde "
+            "von AIDO nicht verändert."
+        )
+    if usage["reported"]:
+        summary.append(
+            f"Verbrauch laut CLIs: {usage['input_tokens'] + usage['cached_input_tokens']:,} "
+            f"Eingabe-Tokens (davon {usage['cached_input_tokens']:,} aus dem Cache), "
+            f"{usage['output_tokens']:,} Ausgabe-Tokens in {len(calls)} Agentenaufrufen.".replace(
+                ",", "."
+            )
+        )
+    else:
+        summary.append("Tokenverbrauch: nicht verfügbar (keine Angaben der CLIs).")
+    next_steps = []
+    for item in remaining:
+        if item["status"] == "blocked":
+            next_steps.append(
+                f"{item['key']} „{item['title']}“ prüfen: {item['reason_de'] or 'blockiert'}"
+            )
+    if git_state and git_state.get("status") == "ready":
+        next_steps.append(
+            f"Geprüfte Änderungen in {run.base_branch} übernehmen (Git-Ansicht oder "
+            "'Meine Aufmerksamkeit erforderlich')."
+        )
+    queued = [i for i in remaining if i["status"] == "queued"]
+    if queued:
+        next_steps.append(
+            "Offene Aufgaben: " + ", ".join(i["key"] for i in queued) + " – neuen Run starten."
+        )
+    if not next_steps:
+        next_steps.append("Nichts zu tun.")
     return {
         "run_id": run.id,
         "project_id": run.project_id,
@@ -99,10 +233,16 @@ def build_report(store: EngineStore, run_id: str) -> dict[str, Any]:
         "finished_at": run.finished_at.isoformat() if run.finished_at else None,
         "duration_minutes": round(duration / 60, 1),
         "agent_mode": run.settings.agent_mode,
+        "isolation": run.settings.isolation,
         "review_profile": run.settings.review_profile,
         "settings_version": run.settings_version,
-        "worker": {"model": run.settings.worker_model, "effort": run.settings.worker_effort},
+        "worker": {
+            "harness": run.settings.worker_harness,
+            "model": run.settings.worker_model,
+            "effort": run.settings.worker_effort,
+        },
         "reviewer": {
+            "harness": run.settings.reviewer_harness,
             "model": run.settings.reviewer_model,
             "effort": run.settings.reviewer_effort,
         },
@@ -111,14 +251,22 @@ def build_report(store: EngineStore, run_id: str) -> dict[str, Any]:
         "base_sha": run.base_sha,
         "integration_branch": run.integration_branch,
         "integration_sha": run.integration_sha,
+        "git": git_state,
+        "finalizations": store.finalizations(run_id),
+        "summary": summary,
+        "next_steps": next_steps,
+        "problems": problems,
+        "timeline": timeline,
+        "usage": usage,
         "counts": {
             "worker_calls": sum(1 for c in calls if c.role == "worker"),
             "review_calls": sum(1 for c in calls if c.role != "worker"),
             "test_runs": len(tests),
-            "correction_rounds": sum(t["correction_rounds"] for t in task_entries),
+            "correction_rounds": rounds,
             "tasks_completed": run.tasks_completed,
         },
-        "cost_note": "subscription logins only; token usage and quota are not measured",
+        "cost_note": "nur Abonnement-Anmeldungen; keine API-Kosten. Tokenzahlen wie von den CLIs "
+        "gemeldet; Restkontingent nur, wenn die CLI es meldet",
         "limit_events": [
             {"at": e.observed_at.isoformat() if e.observed_at else None, "message": e.message}
             for e in events
@@ -139,81 +287,133 @@ def build_report(store: EngineStore, run_id: str) -> dict[str, Any]:
 
 
 def render_markdown(report: dict[str, Any]) -> str:
+    worker, reviewer = report["worker"], report["reviewer"]
     lines = [
-        f"# AIDO run report {report['run_id']}",
+        f"# AIDO-Abschlussbericht – Run {report['run_id']}",
         "",
-        f"- State: **{report['state']}** - {report['state_reason'] or ''}",
-        f"- Started: {_fmt(datetime.fromisoformat(report['started_at']))}",
-        f"- Finished: {_fmt(datetime.fromisoformat(report['finished_at'])) if report['finished_at'] else 'still open'}",  # noqa: E501
-        f"- Duration: {report['duration_minutes']} min",
-        f"- Mode: {report['agent_mode']}, review profile {report['review_profile']} "
-        f"(settings v{report['settings_version']}), max correction rounds "
-        f"{report['max_correction_rounds']}",
-        f"- Worker: {report['worker']['model']} / {report['worker']['effort']}; reviewer: "
-        f"{report['reviewer']['model']} / {report['reviewer']['effort']}",
-        f"- Base: `{report['base_branch']}` @ `{report['base_sha']}` (unchanged by AIDO)",
-        f"- Integration: `{report['integration_branch']}` @ `{report['integration_sha']}`",
-        f"- Calls: {report['counts']['worker_calls']} worker, {report['counts']['review_calls']}"
-        f" review, {report['counts']['test_runs']} test runs, "
-        f"{report['counts']['correction_rounds']} correction rounds",
-        f"- Cost: {report['cost_note']}",
+        "## Was ist passiert?",
         "",
-        "## Tasks",
+        *[f"- {line}" for line in report["summary"]],
+        "",
+        "## Was Sie jetzt tun können",
+        "",
+        *[f"- {line}" for line in report["next_steps"]],
+        "",
+        "## Einstellungen dieses Runs",
+        "",
+        f"- Modus: {report['agent_mode']}, Sicherheitsstufe: "
+        f"{'Sandbox' if report['isolation'] == 'sandbox' else 'ohne Isolation'}",
+        f"- Worker: {harness(worker['harness'])} {worker['model']} / {worker['effort']}; "
+        f"Reviewer: {harness(reviewer['harness'])} {reviewer['model']} / {reviewer['effort']}",
+        f"- Höchstens {report['max_correction_rounds']} Korrekturrunden je Aufgabe "
+        f"(Einstellungsstand v{report['settings_version']})",
+        f"- Gestartet: {_fmt(datetime.fromisoformat(report['started_at']))}",
+        "- Beendet: "
+        + (
+            _fmt(datetime.fromisoformat(report["finished_at"]))
+            if report["finished_at"]
+            else "läuft noch"
+        ),
+        "",
+        "## Aufgaben",
     ]
     for task in report["tasks"]:
-        deps = ", ".join(task["depends_on"]) or "none"
+        deps = ", ".join(task["depends_on"]) or "keine"
         lines += [
             "",
-            f"### {task['key']}: {task['title']} - {task['status']}",
+            f"### {task['key']}: {task['title']} - {task['status']} ({task['status_label']})",
             "",
-            f"- Depends on: {deps}",
-            f"- Branch: `{task['branch']}`; base `{task['base_sha']}` -> head `{task['head_sha']}`",
-            f"- Integrated: `{task['integrated_sha'] or '-'}`",
-            f"- Correction rounds: {task['correction_rounds']}",
+            f"- Abhängig von: {deps}",
+            f"- Korrekturrunden: {task['correction_rounds']}",
+            f"- Branch: `{task['branch']}`; Basis `{task['base_sha']}` → `{task['head_sha']}`",
+            f"- Integriert als: `{task['integrated_sha'] or '-'}`",
         ]
-        if task["status_reason"]:
-            lines.append(f"- Note: {task['status_reason']}")
+        if task["reason_de"]:
+            lines.append(f"- Hinweis: {task['reason_de']}")
+        if task["worker_summary"]:
+            lines.append(f"- Was der Worker gemacht hat: {task['worker_summary'][:600]}")
+        if task["files"]:
+            lines.append("- Geänderte Dateien: " + ", ".join(f"`{f}`" for f in task["files"][:30]))
+        if task["usage"]["reported"]:
+            used = task["usage"]
+            lines.append(
+                f"- Verbrauch: {used['input_tokens'] + used['cached_input_tokens']}"
+                f" Eingabe-, {task['usage']['output_tokens']} Ausgabe-Tokens; Agentenzeit "
+                f"{task['agent_seconds']} s"
+            )
         for rev in task["revisions"]:
-            lines.append(f"- Attempt {rev['attempt']} ({rev['kind']}): `{rev['head_sha']}`")
+            lines.append(f"- Versuch {rev['attempt']} ({rev['kind']}): `{rev['head_sha']}`")
         for test in task["tests"]:
             lines.append(
-                f"- Test `{test['command_id']}` on `{test['sha'][:12]}`: {test['status']} "
-                f"(exit {test['exit_code']}) - log `{test['log_path']}`"
+                f"- Test `{test['command_id']}` auf `{test['sha'][:12]}`: {test['status']} "
+                f"(Exit {test['exit_code']}) - Log `{test['log_path']}`"
             )
         for review in task["reviews"]:
+            independence = (
+                "gleicher Anbieter, eigene Sitzung"
+                if review["independence"] == "same-provider"
+                else "anderer Anbieter"
+            )
             lines.append(
-                f"- Review by {review['reviewer']} ({review['requested_model']}, observed "
-                f"{review['observed_model']}) on `{review['sha'][:12]}`: **{review['verdict']}**"
-                f" - {review['summary'][:300]}"
+                f"- Review von {harness(review['reviewer'])} ({review['requested_model']}, "
+                f"gemeldet: {review['observed_model']}; {independence}) auf "
+                f"`{review['sha'][:12]}`: **{review['verdict']}** - {review['summary'][:400]}"
             )
             for finding in review["findings"]:
                 where = finding["file"] + (f":{finding['line']}" if finding["line"] else "")
                 lines.append(f"  - [{finding['severity']}] {where} {finding['title']}")
     if report["open_tasks"]:
-        lines += ["", "## Not completed", ""]
+        lines += ["", "## Nicht erledigt", ""]
         for task in report["open_tasks"]:
-            lines.append(
-                f"- {task['key']} {task['title']}: {task['status']} {task['reason'] or ''}"
-            )
-    if report["limit_events"]:
-        lines += ["", "## Limits and pauses", ""]
-        lines += [f"- {e['at']}: {e['message']}" for e in report["limit_events"]]
+            label = TASK_LABELS.get(task["status"], task["status"])
+            lines.append(f"- {task['key']} {task['title']}: {label} {task['reason_de'] or ''}")
+    lines += ["", "## Git-Stand", ""]
+    git = report.get("git") or {}
+    lines += [
+        f"- Basis: `{report['base_branch']}` – zu Beginn `{report['base_sha']}`"
+        + (f", jetzt `{git.get('base_head')}`" if git.get("base_head") else ""),
+        f"- Integration: `{report['integration_branch']}` @ `{report['integration_sha']}`",
+    ]
+    if git:
+        lines.append(f"- Status: {git.get('label')}")
+    for item in report["finalizations"]:
+        lines.append(
+            f"- Übernahme in `{item['target_branch']}`: {item['status']} – {item['detail']}"
+        )
+    if not report["finalizations"]:
+        lines.append(f"- `{report['base_branch']}` wurde nicht verändert.")
+    if report["problems"]:
+        lines += ["", "## Probleme und wie sie gelöst wurden", ""]
+        lines += [f"- {local_time(p['at'], True)}: {p['text']}" for p in report["problems"]]
+    usage = report["usage"]
+    lines += ["", "## Verbrauch", ""]
+    if usage["reported"]:
+        lines += [
+            f"- Eingabe-Tokens: {usage['input_tokens'] + usage['cached_input_tokens']} "
+            f"(davon aus Cache: {usage['cached_input_tokens']})",
+            f"- Ausgabe-Tokens: {usage['output_tokens']}",
+            f"- Agentenaufrufe: {report['counts']['worker_calls']} Worker, "
+            f"{report['counts']['review_calls']} Review, {report['counts']['test_runs']} Testläufe",
+        ]
+    else:
+        lines.append("- nicht verfügbar (keine Angaben der CLIs)")
+    lines.append(f"- Hinweis: {report['cost_note']}")
     checkpoint = report.get("checkpoint") or {}
     lines += [
         "",
-        "## Next step",
+        "## Technischer Anhang",
         "",
-        f"- {checkpoint.get('next_action', '-')}",
-        "",
-        "## Events",
+        f"- Letzter Prüfpunkt: {checkpoint.get('next_action', '-')}",
         "",
     ]
     lines += [f"- {e['at']} `{e['type']}` {e['message']}" for e in report["events"]]
     return "\n".join(lines) + "\n"
 
 
-def write_report(store: EngineStore, run_id: str, reports_dir: Path) -> Path:
-    report = build_report(store, run_id)
+def write_report(
+    store: EngineStore, run_id: str, reports_dir: Path, git_state: dict[str, Any] | None = None
+) -> Path:
+    report = build_report(store, run_id, git_state)
     target = reports_dir / run_id
     target.mkdir(parents=True, exist_ok=True)
     (target / "run-report.json").write_text(

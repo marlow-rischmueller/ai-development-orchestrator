@@ -40,6 +40,8 @@ select = ["E", "W", "F", "I", "B", "UP", "S", "SIM"]
 [tool.ruff.lint.per-file-ignores]
 # assert is the pytest idiom
 "tests/**" = ["S101"]
+# German message catalog: one readable sentence per line
+"src/aido/engine/narrative.py" = ["E501"]
 
 [tool.ruff.lint.isort]
 known-local-folder = ["engine_helpers"]

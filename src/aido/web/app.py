@@ -44,6 +44,7 @@ from aido import __version__
 from aido.config import AidoConfig, AidoPaths, is_loopback_host
 from aido.doctor import CheckResult, Status, has_blocking_failure, run_checks
 from aido.engine.factory import build_orchestrator
+from aido.engine.planning import PlanningService
 from aido.engine.scheduler import Orchestrator
 from aido.engine.service import SchedulerService
 from aido.git import WorktreeError, resolve_worktree_root
@@ -246,7 +247,9 @@ def create_app(
 
     if orchestrator is None:
         orchestrator = build_orchestrator(config, paths, database)
-    app.include_router(engine_router(orchestrator, service))
+    planning = PlanningService(orchestrator)
+    planning.recover()  # plans of a previous process cannot finish any more
+    app.include_router(engine_router(orchestrator, service, planning))
 
     app.mount("/static", StaticFiles(directory=STATIC_DIR), name="static")
     return app

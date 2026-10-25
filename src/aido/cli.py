@@ -111,7 +111,11 @@ def serve() -> None:
             raise typer.Exit(code=1) from None
 
         orchestrator = build_orchestrator(config, paths, database)
-        service = SchedulerService(orchestrator) if config.scheduler_enabled else None
+        service = (
+            SchedulerService(orchestrator, keep_awake=config.keep_awake)
+            if config.scheduler_enabled
+            else None
+        )
         web_app = create_app(
             config=config,
             paths=paths,
@@ -151,7 +155,9 @@ def scheduler() -> None:
     except (ConfigError, StorageError) as exc:
         typer.echo(f"Error: {exc}", err=True)
         raise typer.Exit(code=1) from None
-    service = SchedulerService(build_orchestrator(config, paths, database))
+    service = SchedulerService(
+        build_orchestrator(config, paths, database), keep_awake=config.keep_awake
+    )
     service.start()
     typer.echo("AIDO scheduler running. Press Ctrl+C to stop.")
     try:

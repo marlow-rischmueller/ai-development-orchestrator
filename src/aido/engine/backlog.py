@@ -83,6 +83,10 @@ class Issue:
         return {"level": self.level, "message": self.message, "item": self.item, "line": self.line}
 
 
+def _issue(level: str, item: Item, message: str) -> Issue:
+    return Issue(level, f"{_where(item)}: {message}", item.index, item.line)
+
+
 def _where(item: Item) -> str:
     line = f", Zeile {item.line}" if item.line else ""
     return f"Aufgabe {item.index + 1} ('{item.title[:60]}'{line})"
@@ -280,13 +284,20 @@ def preview(items: list[Item], issues: list[Issue], existing: Sequence[Task]) ->
     refs: dict[str, Item] = {}
     for item in items:
         if not item.title.strip():
-            issues.append(Issue("error", f"Aufgabe {item.index + 1}: Titel fehlt.", item.index))
+            issues.append(
+                Issue("error", f"Aufgabe {item.index + 1}: Titel fehlt.", item.index, item.line)
+            )
         elif len(item.title) > MAX_TITLE:
             issues.append(
-                Issue("error", f"{_where(item)}: Titel länger als {MAX_TITLE} Zeichen.", item.index)
+                Issue(
+                    "error",
+                    f"{_where(item)}: Titel länger als {MAX_TITLE} Zeichen.",
+                    item.index,
+                    item.line,
+                )
             )
         if len(item.description) > MAX_TEXT or len(item.acceptance) > MAX_TEXT:
-            issues.append(Issue("error", f"{_where(item)}: Text zu lang.", item.index))
+            issues.append(Issue("error", f"{_where(item)}: Text zu lang.", item.index, item.line))
         if not 0 <= item.priority <= 10_000:
             issues.append(
                 Issue(
@@ -295,7 +306,7 @@ def preview(items: list[Item], issues: list[Issue], existing: Sequence[Task]) ->
                     item.index,
                 )
             )
-        if not _REF.fullmatch(item.ref):
+        if not item.ref.startswith("#") and not _REF.fullmatch(item.ref):
             issues.append(
                 Issue(
                     "error",
@@ -308,7 +319,10 @@ def preview(items: list[Item], issues: list[Issue], existing: Sequence[Task]) ->
         if key in refs:
             issues.append(
                 Issue(
-                    "error", f"{_where(item)}: Kennung '{item.ref}' kommt doppelt vor.", item.index
+                    "error",
+                    f"{_where(item)}: Kennung '{item.ref}' kommt doppelt vor.",
+                    item.index,
+                    item.line,
                 )
             )
         refs[key] = item
@@ -349,6 +363,10 @@ def preview(items: list[Item], issues: list[Issue], existing: Sequence[Task]) ->
     new_keys = dict(
         zip([i.index for i in created], _next_keys(existing, len(created)), strict=True)
     )
+    # A new task can also be named by the key it will get (T1 in an empty project). These
+    # keys never collide with existing ones, and an explicit Ref of the same name wins.
+    for index, new_key in new_keys.items():
+        refs.setdefault(new_key.lower(), items[index])
     status = {t.key: t.status for t in existing}
     rows = []
     for item in items:
@@ -358,7 +376,12 @@ def preview(items: list[Item], issues: list[Issue], existing: Sequence[Task]) ->
             if local is not None:
                 if local.index == item.index:
                     issues.append(
-                        Issue("error", f"{_where(item)}: hängt von sich selbst ab.", item.index)
+                        Issue(
+                            "error",
+                            f"{_where(item)}: hängt von sich selbst ab.",
+                            item.index,
+                            item.line,
+                        )
                     )
                     continue
                 if local.index in duplicates:
