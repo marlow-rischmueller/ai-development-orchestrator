@@ -403,11 +403,14 @@ def test_max_tasks_limit_stops_run(tmp_path: Path) -> None:
 
 def test_run_start_requires_tests_and_trust(tmp_path: Path) -> None:
     env = make_env(tmp_path, test_command_id=None)
-    with pytest.raises(RunStartError, match="test command"):
+    with pytest.raises(RunStartError, match="Testbefehl"):
         env.orchestrator.start_run(env.project_id)
     env2 = make_env(tmp_path / "b", trusted_local_code=False)
-    with pytest.raises(RunStartError, match="trusted local code"):
+    with pytest.raises(RunStartError, match="vertrauenswürdig"):
         env2.orchestrator.start_run(env2.project_id)
+    env3 = make_env(tmp_path / "c", isolation="sandbox")
+    with pytest.raises(RunStartError, match="keine Sandbox"):
+        env3.orchestrator.start_run(env3.project_id)
 
 
 def test_real_mode_refuses_api_keys(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -419,14 +422,14 @@ def test_real_mode_refuses_api_keys(tmp_path: Path, monkeypatch: pytest.MonkeyPa
     assert "sk-ant" not in str(excinfo.value)
     env_off = make_env(tmp_path / "b", agent_mode="real", allow_real=False)
     monkeypatch.delenv("ANTHROPIC_API_KEY")
-    with pytest.raises(RunStartError, match="disabled"):
+    with pytest.raises(RunStartError, match="ausgeschaltet"):
         env_off.orchestrator.start_run(env_off.project_id)
 
 
 def test_second_open_run_is_rejected(tmp_path: Path) -> None:
     env = make_env(tmp_path)
     env.orchestrator.start_run(env.project_id)
-    with pytest.raises(RunStartError, match="open run"):
+    with pytest.raises(RunStartError, match="läuft bereits"):
         env.orchestrator.start_run(env.project_id)
 
 

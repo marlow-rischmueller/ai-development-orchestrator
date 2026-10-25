@@ -111,6 +111,10 @@ class AgentCallRecord:
     log_path: str | None
     started_at: datetime
     finished_at: datetime | None
+    kind: str | None = None
+    stream_path: str | None = None
+    usage: dict[str, Any] | None = None
+    duration_seconds: float | None = None
 
 
 def utcnow() -> datetime:
@@ -665,6 +669,8 @@ class EngineStore:
         effort: str | None,
         session_id: str | None = None,
         log_path: str | None = None,
+        kind: str | None = None,
+        stream_path: str | None = None,
         now: datetime | None = None,
     ) -> tuple[AgentCallRecord, bool]:
         """Insert a ``running`` call unless the key exists; return (record, created)."""
@@ -678,8 +684,8 @@ class EngineStore:
             call_id = uuid.uuid4().hex
             conn.execute(
                 "INSERT INTO agent_calls (id, run_id, task_id, idempotency_key, role, harness, "
-                "requested_model, effort, session_id, status, log_path, started_at) "
-                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'running', ?, ?)",
+                "requested_model, effort, session_id, status, log_path, started_at, kind, "
+                "stream_path) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'running', ?, ?, ?, ?)",
                 (
                     call_id,
                     run_id,
@@ -692,6 +698,8 @@ class EngineStore:
                     session_id,
                     log_path,
                     _ts(now),
+                    kind,
+                    stream_path,
                 ),
             )
             row = conn.execute("SELECT * FROM agent_calls WHERE id = ?", (call_id,)).fetchone()
@@ -707,6 +715,8 @@ class EngineStore:
         error_category: str | None = None,
         error_detail: str | None = None,
         exit_code: int | None = None,
+        usage: Mapping[str, Any] | None = None,
+        duration_seconds: float | None = None,
         now: datetime | None = None,
     ) -> None:
         now = now or utcnow()
@@ -714,7 +724,8 @@ class EngineStore:
             conn.execute(
                 "UPDATE agent_calls SET status = ?, observed_model = COALESCE(?, observed_model), "
                 "session_id = COALESCE(?, session_id), error_category = ?, error_detail = ?, "
-                "exit_code = ?, finished_at = ? WHERE id = ?",
+                "exit_code = ?, finished_at = ?, usage_json = COALESCE(?, usage_json), "
+                "duration_seconds = COALESCE(?, duration_seconds) WHERE id = ?",
                 (
                     status,
                     observed_model,
@@ -723,9 +734,27 @@ class EngineStore:
                     (error_detail or "")[:2000] or None,
                     exit_code,
                     _ts(now),
+                    json.dumps(dict(usage)) if usage else None,
+                    duration_seconds,
                     call_id,
                 ),
             )
+
+    def get_agent_call(self, call_id: str) -> AgentCallRecord:
+        with self._read() as conn:
+            row = conn.execute("SELECT * FROM agent_calls WHERE id = ?", (call_id,)).fetchone()
+        if row is None:
+            raise NotFoundError("agent call not found")
+        return _call_from_row(row)
+
+    def running_agent_call(self, task_id: str) -> AgentCallRecord | None:
+        with self._read() as conn:
+            row = conn.execute(
+                "SELECT * FROM agent_calls WHERE task_id = ? AND status = 'running' "
+                "ORDER BY started_at DESC, rowid DESC LIMIT 1",
+                (task_id,),
+            ).fetchone()
+        return None if row is None else _call_from_row(row)
 
     def interrupt_running_calls(self, now: datetime | None = None) -> list[AgentCallRecord]:
         """Mark calls left ``running`` by a dead scheduler as ``interrupted``."""
@@ -873,6 +902,7 @@ class EngineStore:
         findings: Sequence[Finding],
         profile: str,
         settings_version: int,
+        independence: str = "separate-provider",
         now: datetime | None = None,
     ) -> ReviewRecord:
         now = now or utcnow()
@@ -881,8 +911,8 @@ class EngineStore:
             conn.execute(
                 "INSERT INTO reviews (id, task_id, run_id, attempt, reviewer_role, harness, "
                 "requested_model, observed_model, effort, session_id, reviewed_sha, verdict, "
-                "summary, findings_json, profile, settings_version, created_at) "
-                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                "summary, findings_json, profile, settings_version, created_at, independence) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 (
                     record_id,
                     task_id,
@@ -901,6 +931,7 @@ class EngineStore:
                     profile,
                     settings_version,
                     _ts(now),
+                    independence,
                 ),
             )
         return self.reviews(record_id=record_id)[0]
@@ -920,6 +951,432 @@ class EngineStore:
                 params,
             ).fetchall()
         return [_review_from_row(row) for row in rows]
+
+    # --- sandbox verification ------------------------------------------------
+
+    def add_sandbox_check(
+        self, backend: str, ok: bool, summary: str, details: Mapping[str, Any], checked_at: datetime
+    ) -> None:
+        with self._tx() as conn:
+            conn.execute(
+                "INSERT INTO sandbox_checks (backend, ok, summary, details_json, checked_at) "
+                "VALUES (?, ?, ?, ?, ?)",
+                (
+                    backend,
+                    int(ok),
+                    summary,
+                    json.dumps(dict(details), default=str),
+                    _ts(checked_at),
+                ),
+            )
+
+    def latest_sandbox_check(self, backend: str) -> dict[str, Any] | None:
+        with self._read() as conn:
+            row = conn.execute(
+                "SELECT * FROM sandbox_checks WHERE backend = ? ORDER BY id DESC LIMIT 1",
+                (backend,),
+            ).fetchone()
+        if row is None:
+            return None
+        return {
+            "backend": row["backend"],
+            "ok": bool(row["ok"]),
+            "summary": row["summary"],
+            "details": json.loads(row["details_json"]),
+            "checked_at": datetime.fromisoformat(row["checked_at"]),
+        }
+
+    # --- model availability and quota observations ---------------------------
+
+    def add_model_check(
+        self,
+        harness: str,
+        model: str,
+        effort: str | None,
+        ok: bool,
+        observed: str | None,
+        detail: str,
+        now: datetime | None = None,
+    ) -> None:
+        with self._tx() as conn:
+            conn.execute(
+                "INSERT INTO model_checks (harness, model, effort, ok, observed_model, detail, "
+                "checked_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
+                (harness, model, effort, int(ok), observed, detail[:500], _ts(now or utcnow())),
+            )
+
+    def model_evidence(self) -> dict[tuple[str, str], dict[str, Any]]:
+        """Per (harness, model): last successful use/check, last failed check."""
+        evidence: dict[tuple[str, str], dict[str, Any]] = {}
+        with self._read() as conn:
+            for row in conn.execute(
+                "SELECT harness, requested_model, MAX(finished_at) AS at, "
+                "MAX(observed_model) AS observed FROM agent_calls "
+                "WHERE status = 'done' AND requested_model IS NOT NULL "
+                "AND harness IN ('claude-code', 'codex-cli') GROUP BY harness, requested_model"
+            ):
+                evidence[(row["harness"], row["requested_model"])] = {
+                    "last_ok_at": row["at"],
+                    "observed": row["observed"],
+                }
+            for row in conn.execute("SELECT * FROM model_checks ORDER BY id"):
+                entry = evidence.setdefault((row["harness"], row["model"]), {})
+                if row["ok"]:
+                    if (entry.get("last_ok_at") or "") < row["checked_at"]:
+                        entry["last_ok_at"] = row["checked_at"]
+                    entry["observed"] = row["observed_model"] or entry.get("observed")
+                else:
+                    entry["last_failed_at"] = row["checked_at"]
+                    entry["detail"] = row["detail"]
+        return evidence
+
+    def add_quota_snapshot(
+        self, harness: str, data: Mapping[str, Any], now: datetime | None = None
+    ) -> None:
+        with self._tx() as conn:
+            conn.execute(
+                "INSERT INTO quota_snapshots (harness, data_json, observed_at) VALUES (?, ?, ?)",
+                (harness, json.dumps(dict(data), default=str), _ts(now or utcnow())),
+            )
+            conn.execute(
+                "DELETE FROM quota_snapshots WHERE harness = ? AND id NOT IN (SELECT id FROM "
+                "quota_snapshots WHERE harness = ? ORDER BY id DESC LIMIT 50)",
+                (harness, harness),
+            )
+
+    def latest_quota(self, harness: str) -> dict[str, Any] | None:
+        with self._read() as conn:
+            row = conn.execute(
+                "SELECT data_json, observed_at FROM quota_snapshots WHERE harness = ? "
+                "ORDER BY id DESC LIMIT 1",
+                (harness,),
+            ).fetchone()
+        if row is None:
+            return None
+        return {"observed_at": row["observed_at"], **json.loads(row["data_json"])}
+
+    # --- user messages to tasks/agents -----------------------------------------
+
+    def add_message(
+        self, task_id: str, text: str, *, kind: str = "note", now: datetime | None = None
+    ) -> dict[str, Any]:
+        now = now or utcnow()
+        message_id = uuid.uuid4().hex
+        with self._tx() as conn:
+            row = conn.execute(
+                "SELECT project_id, key, run_id FROM tasks WHERE id = ?", (task_id,)
+            ).fetchone()
+            if row is None:
+                raise NotFoundError("task not found")
+            conn.execute(
+                "INSERT INTO task_messages (id, task_id, author, kind, text, status, created_at) "
+                "VALUES (?, ?, 'user', ?, ?, 'pending', ?)",
+                (message_id, task_id, kind, text[:MAX_TEXT], _ts(now)),
+            )
+            self._insert_event(
+                conn,
+                row["project_id"],
+                row["run_id"],
+                task_id,
+                EventIn(
+                    "user_message",
+                    f"{row['key']}: message from the user ({kind})",
+                    payload={"kind": kind, "text": text[:500]},
+                ),
+                now,
+            )
+        return self.messages(task_id=task_id, message_id=message_id)[0]
+
+    def messages(
+        self,
+        *,
+        task_id: str | None = None,
+        status: str | None = None,
+        message_id: str | None = None,
+    ) -> list[dict[str, Any]]:
+        clauses, params = _filters(task_id=task_id, status=status, id=message_id)
+        with self._read() as conn:
+            rows = conn.execute(
+                f"SELECT * FROM task_messages{clauses} ORDER BY created_at, rowid",  # noqa: S608
+                params,
+            ).fetchall()
+        return [dict(row) for row in rows]
+
+    def mark_message(
+        self, message_id: str, status: str, call_id: str | None, now: datetime | None = None
+    ) -> bool:
+        """Move a pending message to ``status``; False if it was not pending any more."""
+        with self._tx() as conn:
+            cursor = conn.execute(
+                "UPDATE task_messages SET status = ?, delivered_call_id = ?, delivered_at = ? "
+                "WHERE id = ? AND status = 'pending'",
+                (status, call_id, _ts(now or utcnow()), message_id),
+            )
+        return cursor.rowcount == 1
+
+    def return_messages(self, call_id: str) -> None:
+        """A failed or cancelled call did not really deliver its messages; queue them again."""
+        with self._tx() as conn:
+            conn.execute(
+                "UPDATE task_messages SET status = 'pending', delivered_call_id = NULL, "
+                "delivered_at = NULL WHERE delivered_call_id = ? AND status IN "
+                "('delivered_with_call', 'delivered_live')",
+                (call_id,),
+            )
+
+    # --- plans --------------------------------------------------------------------
+
+    def create_plan(
+        self,
+        project_id: str,
+        *,
+        request_text: str,
+        context_text: str,
+        harness: str,
+        model: str | None,
+        effort: str | None,
+        now: datetime | None = None,
+    ) -> dict[str, Any]:
+        now = now or utcnow()
+        plan_id = uuid.uuid4().hex[:12]
+        with self._tx() as conn:
+            if not conn.execute("SELECT 1 FROM projects WHERE id = ?", (project_id,)).fetchone():
+                raise NotFoundError("project not found")
+            if conn.execute(
+                "SELECT 1 FROM plans WHERE project_id = ? AND status = 'running'", (project_id,)
+            ).fetchone():
+                raise ConflictError("a plan is already being created for this project")
+            conn.execute(
+                "INSERT INTO plans (id, project_id, status, request_text, context_text, harness, "
+                "requested_model, effort, created_at, updated_at) "
+                "VALUES (?, ?, 'running', ?, ?, ?, ?, ?, ?, ?)",
+                (
+                    plan_id,
+                    project_id,
+                    request_text[:MAX_TEXT],
+                    context_text[:MAX_TEXT],
+                    harness,
+                    model,
+                    effort,
+                    _ts(now),
+                    _ts(now),
+                ),
+            )
+        return self.get_plan(plan_id)
+
+    def get_plan(self, plan_id: str) -> dict[str, Any]:
+        with self._read() as conn:
+            row = conn.execute("SELECT * FROM plans WHERE id = ?", (plan_id,)).fetchone()
+        if row is None:
+            raise NotFoundError("plan not found")
+        return _plan_from_row(row)
+
+    def list_plans(self, project_id: str, limit: int = 20) -> list[dict[str, Any]]:
+        with self._read() as conn:
+            rows = conn.execute(
+                "SELECT * FROM plans WHERE project_id = ? ORDER BY created_at DESC, rowid DESC "
+                "LIMIT ?",
+                (project_id, limit),
+            ).fetchall()
+        return [_plan_from_row(row) for row in rows]
+
+    def update_plan(
+        self,
+        plan_id: str,
+        *,
+        expected_status: str | Sequence[str] | None = None,
+        now: datetime | None = None,
+        **fields: Any,
+    ) -> dict[str, Any]:
+        allowed = {
+            "status",
+            "result",
+            "error",
+            "session_id",
+            "stream_path",
+            "usage",
+            "applied_keys",
+            "finished_at",
+        }
+        unknown = set(fields) - allowed
+        if unknown:
+            raise ValueError(f"unknown plan fields: {sorted(unknown)}")
+        updates: dict[str, Any] = {}
+        for name, value in fields.items():
+            if name in ("result", "usage", "applied_keys"):
+                updates[f"{name}_json"] = None if value is None else json.dumps(value)
+            else:
+                updates[name] = _db_value(value)
+        now = now or utcnow()
+        with self._tx() as conn:
+            row = conn.execute("SELECT status FROM plans WHERE id = ?", (plan_id,)).fetchone()
+            if row is None:
+                raise NotFoundError("plan not found")
+            if expected_status is not None:
+                expected = (
+                    (expected_status,) if isinstance(expected_status, str) else expected_status
+                )
+                if row["status"] not in expected:
+                    raise ConflictError(f"plan is {row['status']}")
+            columns = ", ".join(f"{name} = ?" for name in updates)
+            conn.execute(
+                f"UPDATE plans SET {columns}, updated_at = ? WHERE id = ?",  # noqa: S608 - allowlisted
+                (*updates.values(), _ts(now), plan_id),
+            )
+        return self.get_plan(plan_id)
+
+    def interrupt_running_plans(self, now: datetime | None = None) -> int:
+        with self._tx() as conn:
+            cursor = conn.execute(
+                "UPDATE plans SET status = 'failed', error = 'interrupted by an AIDO restart; "
+                "start the planning again', finished_at = ?, updated_at = ? "
+                "WHERE status = 'running'",
+                (_ts(now or utcnow()), _ts(now or utcnow())),
+            )
+        return cursor.rowcount
+
+    # --- bulk task creation (imports, plans) --------------------------------------
+
+    def create_tasks_bulk(
+        self, project_id: str, items: Sequence[Mapping[str, Any]], now: datetime | None = None
+    ) -> list[Task]:
+        """Create several tasks in one transaction; all or nothing.
+
+        Each item has title, description, acceptance, priority and ``depends_on``
+        entries that are either ``("ref", <index into items>)`` or
+        ``("task", <existing task id or key>)``.
+        """
+        now = now or utcnow()
+        created: list[str] = []
+        with self._tx() as conn:
+            if not conn.execute("SELECT 1 FROM projects WHERE id = ?", (project_id,)).fetchone():
+                raise NotFoundError("project not found")
+            number = conn.execute(
+                "SELECT COUNT(*) FROM tasks WHERE project_id = ?", (project_id,)
+            ).fetchone()[0]
+            position = conn.execute(
+                "SELECT COALESCE(MAX(position), 0) FROM tasks WHERE project_id = ?",
+                (project_id,),
+            ).fetchone()[0]
+            for item in items:
+                task_id = uuid.uuid4().hex
+                number += 1
+                key = f"T{number}"
+                while conn.execute(
+                    "SELECT 1 FROM tasks WHERE project_id = ? AND key = ?", (project_id, key)
+                ).fetchone():
+                    number += 1
+                    key = f"T{number}"
+                position += 1
+                conn.execute(
+                    "INSERT INTO tasks (id, project_id, key, title, description, acceptance, "
+                    "priority, position, status, locked, created_at, updated_at) "
+                    "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                    (
+                        task_id,
+                        project_id,
+                        key,
+                        item["title"],
+                        item.get("description", ""),
+                        item.get("acceptance", ""),
+                        int(item.get("priority", 100)),
+                        position,
+                        TaskStatus.QUEUED.value,
+                        int(bool(item.get("locked", False))),
+                        _ts(now),
+                        _ts(now),
+                    ),
+                )
+                created.append(task_id)
+            for task_id, item in zip(created, items, strict=True):
+                deps: list[str] = []
+                for kind, ref in item.get("depends_on", ()):
+                    if kind == "ref":
+                        dep = created[int(ref)]
+                    else:
+                        found = self._resolve_dependencies(conn, project_id, [str(ref)])
+                        dep = found[0]
+                    if dep != task_id and dep not in deps:
+                        deps.append(dep)
+                for dep in deps:
+                    conn.execute(
+                        "INSERT INTO task_dependencies (task_id, depends_on_task_id) VALUES (?, ?)",
+                        (task_id, dep),
+                    )
+            cycle = _find_cycle(self._dependency_map(conn, project_id))
+            if cycle:
+                raise ValidationFailed("dependency cycle: " + " -> ".join(self._keys(conn, cycle)))
+            keys = self._keys(conn, created)
+            self._insert_event(
+                conn,
+                project_id,
+                None,
+                None,
+                EventIn("tasks_imported", f"{len(created)} task(s) created: {', '.join(keys)}"),
+                now,
+            )
+        return [self.get_task(task_id) for task_id in created]
+
+    # --- Git finalization ---------------------------------------------------------
+
+    def add_finalization(
+        self,
+        run_id: str,
+        *,
+        target_branch: str,
+        from_sha: str | None,
+        to_sha: str,
+        method: str,
+        status: str,
+        detail: str,
+        now: datetime | None = None,
+    ) -> None:
+        with self._tx() as conn:
+            row = conn.execute("SELECT project_id FROM runs WHERE id = ?", (run_id,)).fetchone()
+            if row is None:
+                raise NotFoundError("run not found")
+            conn.execute(
+                "INSERT INTO finalizations (id, run_id, target_branch, from_sha, to_sha, method, "
+                "status, detail, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (
+                    uuid.uuid4().hex,
+                    run_id,
+                    target_branch,
+                    from_sha,
+                    to_sha,
+                    method,
+                    status,
+                    detail[:2000],
+                    _ts(now or utcnow()),
+                ),
+            )
+            self._insert_event(
+                conn,
+                row["project_id"],
+                run_id,
+                None,
+                EventIn(
+                    "finalized" if status == "done" else "finalize_failed",
+                    f"{target_branch}: {detail}",
+                    payload={
+                        "target_branch": target_branch,
+                        "from_sha": from_sha,
+                        "to_sha": to_sha,
+                        "method": method,
+                        "status": status,
+                    },
+                ),
+                now,
+            )
+
+    def finalizations(self, run_id: str | None = None) -> list[dict[str, Any]]:
+        clauses, params = _filters(run_id=run_id)
+        with self._read() as conn:
+            rows = conn.execute(
+                f"SELECT * FROM finalizations{clauses} ORDER BY created_at, rowid",  # noqa: S608
+                params,
+            ).fetchall()
+        return [dict(row) for row in rows]
 
     # --- events, checkpoints, leases ----------------------------------------
 
@@ -1165,6 +1622,10 @@ def _call_from_row(row: sqlite3.Row) -> AgentCallRecord:
         log_path=row["log_path"],
         started_at=datetime.fromisoformat(row["started_at"]),
         finished_at=_dt(row["finished_at"]),
+        kind=row["kind"],
+        stream_path=row["stream_path"],
+        usage=json.loads(row["usage_json"]) if row["usage_json"] else None,
+        duration_seconds=row["duration_seconds"],
     )
 
 
@@ -1203,4 +1664,13 @@ def _review_from_row(row: sqlite3.Row) -> ReviewRecord:
         profile=row["profile"],
         settings_version=int(row["settings_version"]),
         created_at=datetime.fromisoformat(row["created_at"]),
+        independence=row["independence"],
     )
+
+
+def _plan_from_row(row: sqlite3.Row) -> dict[str, Any]:
+    data = dict(row)
+    for name in ("result", "usage", "applied_keys"):
+        raw = data.pop(f"{name}_json")
+        data[name] = json.loads(raw) if raw else None
+    return data

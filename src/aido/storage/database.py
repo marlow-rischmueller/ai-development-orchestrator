@@ -228,6 +228,93 @@ MIGRATIONS: tuple[tuple[str, ...], ...] = (
         )
         """,
     ),
+    # 2 -> 3: sandbox verification, agent output streams and usage, user messages,
+    # plans from free-text requirements, model availability checks, Git finalization.
+    (
+        "ALTER TABLE agent_calls ADD COLUMN kind TEXT",
+        "ALTER TABLE agent_calls ADD COLUMN stream_path TEXT",
+        "ALTER TABLE agent_calls ADD COLUMN usage_json TEXT",
+        "ALTER TABLE agent_calls ADD COLUMN duration_seconds REAL",
+        "ALTER TABLE reviews ADD COLUMN independence TEXT NOT NULL DEFAULT 'separate-provider'",
+        """
+        CREATE TABLE sandbox_checks (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            backend TEXT NOT NULL,
+            ok INTEGER NOT NULL,
+            summary TEXT NOT NULL,
+            details_json TEXT NOT NULL,
+            checked_at TEXT NOT NULL
+        )
+        """,
+        """
+        CREATE TABLE task_messages (
+            id TEXT PRIMARY KEY,
+            task_id TEXT NOT NULL REFERENCES tasks (id),
+            author TEXT NOT NULL,
+            kind TEXT NOT NULL,
+            text TEXT NOT NULL,
+            status TEXT NOT NULL,
+            delivered_call_id TEXT,
+            delivered_at TEXT,
+            created_at TEXT NOT NULL
+        )
+        """,
+        "CREATE INDEX task_messages_by_task ON task_messages (task_id, created_at)",
+        """
+        CREATE TABLE plans (
+            id TEXT PRIMARY KEY,
+            project_id TEXT NOT NULL REFERENCES projects (id),
+            status TEXT NOT NULL,
+            request_text TEXT NOT NULL,
+            context_text TEXT NOT NULL,
+            harness TEXT NOT NULL,
+            requested_model TEXT,
+            effort TEXT,
+            result_json TEXT,
+            error TEXT,
+            session_id TEXT,
+            stream_path TEXT,
+            usage_json TEXT,
+            applied_keys_json TEXT,
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL,
+            finished_at TEXT
+        )
+        """,
+        """
+        CREATE TABLE model_checks (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            harness TEXT NOT NULL,
+            model TEXT NOT NULL,
+            effort TEXT,
+            ok INTEGER NOT NULL,
+            observed_model TEXT,
+            detail TEXT NOT NULL,
+            checked_at TEXT NOT NULL
+        )
+        """,
+        """
+        CREATE TABLE quota_snapshots (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            harness TEXT NOT NULL,
+            data_json TEXT NOT NULL,
+            observed_at TEXT NOT NULL
+        )
+        """,
+        """
+        CREATE TABLE finalizations (
+            id TEXT PRIMARY KEY,
+            run_id TEXT NOT NULL REFERENCES runs (id),
+            target_branch TEXT NOT NULL,
+            from_sha TEXT,
+            to_sha TEXT NOT NULL,
+            method TEXT NOT NULL,
+            status TEXT NOT NULL,
+            detail TEXT NOT NULL,
+            created_at TEXT NOT NULL
+        )
+        """,
+    ),
 )
 SCHEMA_VERSION = len(MIGRATIONS)
 

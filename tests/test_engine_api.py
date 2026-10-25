@@ -43,7 +43,11 @@ def setup_project(client: TestClient, repo: Path) -> str:
         f"/api/projects/{project['id']}/settings",
         json={
             "version": 1,
-            "settings": {"test_command_id": "python-unittest", "trusted_local_code": True},
+            "settings": {
+                "test_command_id": "python-unittest",
+                "trusted_local_code": True,
+                "isolation": "none",
+            },
         },
     )
     assert response.status_code == 200, response.text
@@ -116,7 +120,7 @@ def test_run_start_preconditions_are_reported(tmp_path: Path) -> None:
     project = client.post("/api/projects", json={"path": str(repo)}).json()
     response = client.post(f"/api/projects/{project['id']}/runs", json={})
     assert response.status_code == 409
-    assert "test command" in response.json()["detail"]
+    assert "Testbefehl" in response.json()["detail"]
 
 
 def test_settings_validation_and_version_conflict(tmp_path: Path) -> None:

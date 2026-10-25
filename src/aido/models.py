@@ -8,7 +8,7 @@ from datetime import datetime
 from enum import StrEnum
 from typing import Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, StrictBool, field_validator
+from pydantic import BaseModel, ConfigDict, Field, StrictBool, field_validator, model_validator
 
 # Model names and effort levels end up on agent command lines; keep them boring.
 SAFE_TOKEN_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:\-\[\]]{0,63}")
@@ -123,6 +123,15 @@ class Finding(BaseModel):
 
 AgentMode = Literal["mock", "real"]
 ReviewProfile = Literal["single-review"]
+Harness = Literal["claude-code", "codex-cli"]
+Isolation = Literal["sandbox", "none"]
+MergeMode = Literal["integration", "target"]
+HARNESS_EFFORTS: dict[str, tuple[str, ...]] = {
+    "claude-code": CLAUDE_EFFORTS,
+    "codex-cli": CODEX_EFFORTS,
+}
+HARNESS_LABELS = {"claude-code": "Claude Code", "codex-cli": "Codex CLI"}
+ROLES = ("worker", "reviewer", "planner")
 
 
 class ProjectSettings(BaseModel):
@@ -133,38 +142,62 @@ class ProjectSettings(BaseModel):
     base_branch: str = Field(default="", max_length=200)  # "" = branch checked out at run start
     agent_mode: AgentMode = "mock"
     test_command_id: str | None = None
-    # Explicit confirmation that agent-written code may run on this machine without isolation.
+    # "sandbox": project code runs only in the verified OS sandbox. "none" additionally
+    # needs the explicit confirmation that the code may run unisolated on this machine.
+    isolation: Isolation = "sandbox"
     trusted_local_code: StrictBool = False
     review_profile: ReviewProfile = "single-review"
     max_correction_rounds: int = Field(default=2, ge=0, le=3)
     max_technical_retries: int = Field(default=2, ge=0, le=5)
+    worker_harness: Harness = "claude-code"
     worker_model: str = "sonnet"
     worker_effort: str = "high"
+    reviewer_harness: Harness = "codex-cli"
     reviewer_model: str = "gpt-6.1-sol"
     reviewer_effort: str = "high"
+    planner_harness: Harness = "claude-code"
+    planner_model: str = "sonnet"
+    planner_effort: str = "high"
+    # Corrections continue the worker's previous CLI session (keeps its context).
+    resume_worker_session: StrictBool = True
+    # The worker may run the approved tests itself (inside the sandbox when isolated).
+    worker_self_test: StrictBool = True
+    merge_mode: MergeMode = "integration"
+    target_branch: str = Field(default="", max_length=200)
+    # Separate, explicit permission for updating the project's base branch (e.g. main).
+    allow_base_branch_update: StrictBool = False
     worker_timeout_minutes: int = Field(default=45, ge=1, le=240)
     reviewer_timeout_minutes: int = Field(default=20, ge=1, le=120)
+    planner_timeout_minutes: int = Field(default=20, ge=1, le=120)
     test_timeout_minutes: int = Field(default=15, ge=1, le=120)
 
-    @field_validator("worker_model", "reviewer_model")
+    @field_validator("worker_model", "reviewer_model", "planner_model")
     @classmethod
     def _safe_model(cls, value: str) -> str:
         if not SAFE_TOKEN_RE.fullmatch(value):
             raise ValueError("model name may only contain letters, digits and . _ : - [ ]")
         return value
 
-    @field_validator("worker_effort")
-    @classmethod
-    def _worker_effort(cls, value: str) -> str:
-        if value not in CLAUDE_EFFORTS:
-            raise ValueError(f"worker effort must be one of {', '.join(CLAUDE_EFFORTS)}")
-        return value
+    @model_validator(mode="after")
+    def _efforts_match_harness(self) -> ProjectSettings:
+        for role in ROLES:
+            harness = getattr(self, f"{role}_harness")
+            effort = getattr(self, f"{role}_effort")
+            allowed = HARNESS_EFFORTS[harness]
+            if effort not in allowed:
+                raise ValueError(
+                    f"{role} effort {effort!r} is not supported by {HARNESS_LABELS[harness]}; "
+                    f"choose one of {', '.join(allowed)}"
+                )
+        return self
 
-    @field_validator("reviewer_effort")
+    @field_validator("base_branch", "target_branch")
     @classmethod
-    def _reviewer_effort(cls, value: str) -> str:
-        if value not in CODEX_EFFORTS:
-            raise ValueError(f"reviewer effort must be one of {', '.join(CODEX_EFFORTS)}")
+    def _branch(cls, value: str) -> str:
+        if value and not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._/\-]{0,199}", value):
+            raise ValueError("invalid branch name")
+        if ".." in value or value.endswith((".lock", "/")):
+            raise ValueError("invalid branch name")
         return value
 
     @field_validator("test_command_id")
@@ -172,15 +205,6 @@ class ProjectSettings(BaseModel):
     def _command_id(cls, value: str | None) -> str | None:
         if value is not None and not COMMAND_ID_RE.fullmatch(value):
             raise ValueError("invalid test command id")
-        return value
-
-    @field_validator("base_branch")
-    @classmethod
-    def _branch(cls, value: str) -> str:
-        if value and not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._/\-]{0,199}", value):
-            raise ValueError("invalid branch name")
-        if ".." in value or value.endswith((".lock", "/")):
-            raise ValueError("invalid branch name")
         return value
 
 
@@ -290,6 +314,8 @@ class ReviewRecord:
     profile: str
     settings_version: int
     created_at: datetime
+    # "separate-provider" (different CLI/vendor) or "same-provider" (same CLI, fresh session).
+    independence: str = "separate-provider"
 
 
 @dataclass(frozen=True)

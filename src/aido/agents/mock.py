@@ -3,15 +3,25 @@
 ``MockWorker`` writes ``aido-mock/<task key>.md`` in the worktree (a new line
 per attempt). ``MockReviewer`` approves unless the task description contains
 ``[mock-review:changes=N]``; then the first N attempts get one concrete
-finding each. The verdict depends only on persisted data (attempt number), so
-it is reproducible across restarts.
+finding each. ``[mock-question]`` in the description makes the first worker
+attempt ask the user a question (until a user note exists). ``MockPlanner``
+turns every non-empty line of the request into one task that depends on the
+previous one. Results depend only on persisted data, so they are
+reproducible across restarts.
 """
 
 from __future__ import annotations
 
 import re
 
-from aido.agents.base import ReviewRequest, ReviewResult, WorkerRequest, WorkerResult
+from aido.agents.base import (
+    PlanRequest,
+    PlanResult,
+    ReviewRequest,
+    ReviewResult,
+    WorkerRequest,
+    WorkerResult,
+)
 from aido.models import Finding, Verdict
 
 _CHANGES = re.compile(r"\[mock-review:changes=(\d)\]")
@@ -19,8 +29,15 @@ _CHANGES = re.compile(r"\[mock-review:changes=(\d)\]")
 
 class MockWorker:
     harness = "mock-worker"
+    live_messages = False
 
     def implement(self, request: WorkerRequest) -> WorkerResult:
+        if "[mock-question]" in request.description and not request.user_notes:
+            return WorkerResult(
+                summary="AIDO-QUESTION: Soll die Ausgabe auf Deutsch oder Englisch sein?",
+                observed_model="mock",
+                question="Soll die Ausgabe auf Deutsch oder Englisch sein?",
+            )
         target = request.worktree / "aido-mock" / f"{request.task_key}.md"
         target.parent.mkdir(parents=True, exist_ok=True)
         lines = [] if not target.exists() else target.read_text(encoding="utf-8").splitlines()
@@ -29,9 +46,13 @@ class MockWorker:
         lines.append(f"- attempt {request.attempt} ({request.kind})")
         for finding in request.feedback:
             lines.append(f"  - addressed: {finding.title}")
+        for note in request.user_notes:
+            lines.append(f"  - user note: {note}")
         target.write_text("\n".join(lines) + "\n", encoding="utf-8")
         return WorkerResult(
-            summary=f"mock {request.kind} attempt {request.attempt}", observed_model="mock"
+            summary=f"mock {request.kind} attempt {request.attempt}",
+            observed_model="mock",
+            session_id=f"mock-session-{request.task_key}",
         )
 
 
@@ -58,4 +79,37 @@ class MockReviewer:
             )
         return ReviewResult(
             Verdict.APPROVED, f"mock review of {request.sha[:12]}: approved", observed_model="mock"
+        )
+
+
+class MockPlanner:
+    harness = "mock-planner"
+
+    def plan(self, request: PlanRequest) -> PlanResult:
+        lines = [
+            line.strip(" -*\t") for line in request.request_text.splitlines() if line.strip(" -*\t")
+        ]
+        tasks = []
+        for number, line in enumerate(lines, 1):
+            tasks.append(
+                {
+                    "ref": f"P{number}",
+                    "title": line[:120],
+                    "description": f"{line}\n\n(Mock-Plan: aus Zeile {number} der Anforderung)",
+                    "acceptance": f"Ergebnis von '{line[:60]}' ist durch Tests belegt.",
+                    "priority": number * 10,
+                    "depends_on": [f"P{number - 1}"] if number > 1 else [],
+                    "relevant_files": [],
+                    "size": "S",
+                }
+            )
+        return PlanResult(
+            {
+                "summary": f"Mock-Plan mit {len(tasks)} Aufgabe(n) für {request.project_name}.",
+                "tasks": tasks,
+                "risks": [],
+                "questions": [],
+                "assumptions": ["Mock-Planer: jede Zeile ist eine Aufgabe."],
+            },
+            observed_model="mock",
         )

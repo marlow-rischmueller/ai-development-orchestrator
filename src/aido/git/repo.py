@@ -1,9 +1,11 @@
 """Git operations used by the task engine.
 
 Only additive, reversible operations are offered: create branches and
-worktrees, commit inside AIDO worktrees, fast-forward AIDO's own integration
-branch with a compare-and-set ``update-ref``. There is deliberately no reset,
-force, delete-branch or push. Every call uses an argument list (no shell), a
+worktrees, commit inside AIDO worktrees, fast-forward a branch with a
+compare-and-set ``update-ref`` (or ``merge --ff-only`` where it is checked
+out). Deleting is limited to a compare-and-set removal that callers use only
+for AIDO's own, fully integrated branches after the user confirmed it. There
+is deliberately no reset, force or push. Every call uses an argument list (no shell), a
 timeout, no terminal prompts and disabled repository hooks, because hooks are
 code from the (untrusted) repository.
 """
@@ -173,6 +175,55 @@ class GitRepo:
     def worktree_paths(self) -> list[Path]:
         out = self._out("worktree", "list", "--porcelain")
         return [Path(line[9:]) for line in out.splitlines() if line.startswith("worktree ")]
+
+    def worktrees(self) -> list[dict[str, str | None]]:
+        """Every worktree with its checked-out branch (``None`` if detached)."""
+        entries: list[dict[str, str | None]] = []
+        current: dict[str, str | None] = {}
+        for line in self._out("worktree", "list", "--porcelain").splitlines() + [""]:
+            if not line:
+                if current:
+                    entries.append(current)
+                current = {}
+            elif line.startswith("worktree "):
+                current = {"path": line[9:], "branch": None, "head": None}
+            elif line.startswith("branch refs/heads/"):
+                current["branch"] = line[len("branch refs/heads/") :]
+            elif line.startswith("HEAD "):
+                current["head"] = line[5:]
+        return entries
+
+    def branches(self, pattern: str = "") -> dict[str, str]:
+        """Local branch name -> tip SHA; ``pattern`` is a prefix below ``refs/heads/``."""
+        ref = f"refs/heads/{pattern}" if pattern else "refs/heads/"
+        out = self._out("for-each-ref", "--format=%(refname:short) %(objectname)", ref)
+        result = {}
+        for line in out.splitlines():
+            name, _, sha = line.rpartition(" ")
+            if name and SHA_RE.fullmatch(sha):
+                result[name] = sha
+        return result
+
+    def count_commits(self, base: str, head: str) -> int:
+        return int(self._out("rev-list", "--count", f"{base}..{head}") or 0)
+
+    def log_subjects(self, base: str, head: str, limit: int = 50) -> list[tuple[str, str]]:
+        out = self._out("log", f"--max-count={limit}", "--format=%H %s", f"{base}..{head}")
+        return [tuple(line.split(" ", 1)) for line in out.splitlines() if " " in line]  # type: ignore[misc]
+
+    def merge_ff_only(self, sha: str) -> None:
+        """Fast-forward the branch checked out in this worktree (updates its files)."""
+        self.run("merge", "--ff-only", "--no-edit", "--no-verify", sha)
+
+    def delete_branch(self, branch: str, expected_sha: str) -> None:
+        """Delete a local branch only if it still points at ``expected_sha``."""
+        self.run("update-ref", "-d", f"refs/heads/{branch}", expected_sha)
+
+    def is_dirty(self, include_untracked: bool = True) -> bool:
+        args = ["status", "--porcelain=v1"]
+        if not include_untracked:
+            args.append("--untracked-files=no")
+        return bool(self.run(*args).stdout.strip())
 
     # --- additive operations ----------------------------------------------
 

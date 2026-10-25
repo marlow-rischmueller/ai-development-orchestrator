@@ -11,7 +11,7 @@ from pathlib import Path
 import pytest
 
 from aido.agents.base import AgentError, ReviewRequest, WorkerRequest
-from aido.agents.claude import ClaudeCodeWorker
+from aido.agents.claude import SHELL_TOOLS, ClaudeCodeWorker
 from aido.agents.codex import CodexReviewer
 from aido.agents.limits import backoff_delay, classify_failure, parse_reset_time
 from aido.agents.process import (
@@ -19,6 +19,7 @@ from aido.agents.process import (
     ProcessResult,
     api_key_violations,
     check_cmd_safe,
+    minimal_env,
     npm_shim_target,
     redact,
     resolve_command,
@@ -38,6 +39,12 @@ class FakeRunner:
         self.calls: list[dict] = []
 
     def __call__(self, argv, **kwargs) -> ProcessResult:  # noqa: ANN001
+        live = kwargs.get("live_input")
+        if live is not None:
+            written: list[str] = []
+            live.start(written.append)
+            kwargs["stdin_text"] = "".join(written)
+            kwargs["live_written"] = written
         self.calls.append({"argv": list(argv), **kwargs})
         if self.side_effect:
             self.side_effect(argv, kwargs)
@@ -85,15 +92,39 @@ def review_request(tmp_path: Path) -> ReviewRequest:
     )
 
 
-CLAUDE_OK = json.dumps(
-    {
-        "type": "result",
-        "subtype": "success",
-        "is_error": False,
-        "result": "Implemented.",
-        "session_id": "s-1",
-        "modelUsage": {"claude-sonnet-5-5": {"outputTokens": 4}},
-    }
+CLAUDE_OK = "\n".join(
+    json.dumps(e)
+    for e in (
+        {"type": "system", "subtype": "init", "model": "claude-sonnet-5-5"},
+        {
+            "type": "rate_limit_event",
+            "rate_limit_info": {
+                "status": "allowed",
+                "resetsAt": 1792968000,
+                "rateLimitType": "five_hour",
+                "unifiedWindows": {
+                    "five_hour": {"utilization": 0.16, "resetsAt": 1792968000, "status": "allowed"},
+                    "seven_day": {"utilization": 0.32, "resetsAt": 1793257200, "status": "allowed"},
+                },
+            },
+        },
+        {
+            "type": "assistant",
+            "message": {
+                "content": [{"type": "tool_use", "name": "Read", "input": {"file_path": "a.py"}}]
+            },
+        },
+        {
+            "type": "result",
+            "subtype": "success",
+            "is_error": False,
+            "result": "Implemented.",
+            "session_id": "s-1",
+            "num_turns": 3,
+            "usage": {"input_tokens": 10, "output_tokens": 4, "cache_read_input_tokens": 100},
+            "modelUsage": {"claude-sonnet-5-5": {"outputTokens": 4}},
+        },
+    )
 )
 
 
@@ -103,26 +134,31 @@ CLAUDE_OK = json.dumps(
 def test_claude_worker_uses_safe_flags_and_stdin(tmp_path: Path) -> None:
     runner = FakeRunner(ok(CLAUDE_OK))
     worker = ClaudeCodeWorker(command=["claude.exe"], runner=runner, env={})
-    result = worker.implement(worker_request(tmp_path))
+    result = worker.implement(worker_request(tmp_path, self_test=("python", "-m", "pytest", "-q")))
     assert result.summary == "Implemented."
     assert result.observed_model == "claude-sonnet-5-5"
     call = runner.calls[0]
     argv = call["argv"]
-    assert argv[:4] == ["claude.exe", "-p", "--output-format", "json"]
+    assert argv[:4] == ["claude.exe", "-p", "--output-format", "stream-json"]
     for flag in (
+        "--input-format",
         "--permission-mode",
         "--permission-prompts",
         "--setting-sources",
         "--strict-mcp-config",
         "--session-id",
+        "--tools",
         "--allowedTools",
         "--disallowedTools",
     ):
         assert flag in argv
     assert argv[argv.index("--permission-mode") + 1] == "acceptEdits"
     assert "bypassPermissions" not in argv and "--dangerously-skip-permissions" not in argv
-    assert "Bash(python -m pytest -q *)" in argv
-    assert "Bash" not in argv  # never unrestricted shell
+    shell = SHELL_TOOLS[0]
+    assert f"{shell}(python -m pytest -q *)" in argv
+    assert shell not in argv[argv.index("--allowedTools") :]  # never unrestricted shell
+    assert result.usage["output_tokens"] == 4 and result.usage["cached_input_tokens"] == 100
+    assert result.rate_limits["windows"]["five_hour"]["utilization"] == 0.16
     # The prompt never appears on the command line.
     assert "Add parser" in call["stdin_text"]
     assert not any("Add parser" in a for a in argv)
@@ -273,6 +309,7 @@ def test_codex_reviewer_read_only_structured_review(tmp_path: Path) -> None:
     argv = runner.calls[0]["argv"]
     assert argv[:3] == ["node", "codex.js", "exec"]
     assert argv[argv.index("--sandbox") + 1] == "read-only"
+    assert "--ephemeral" in argv
     assert "--dangerously-bypass-approvals-and-sandbox" not in argv
     assert argv[-1] == "-"
     assert "model_reasoning_effort=high" in argv
@@ -352,6 +389,20 @@ def test_api_key_detection_and_sanitizing() -> None:
     env = {"ANTHROPIC_API_KEY": "v", "OPENAI_API_KEY": "", "PATH": "p", "CODEX_API_KEY": "c"}
     assert api_key_violations(env) == ["ANTHROPIC_API_KEY", "CODEX_API_KEY"]
     assert sanitized_env(env) == {"PATH": "p"}
+    others = {
+        "GH_TOKEN": "g",
+        "GITHUB_TOKEN": "g",
+        "AWS_SECRET_ACCESS_KEY": "a",
+        "DB_PASSWORD": "p",
+        "CLAUDE_CODE_OAUTH_TOKEN": "keep",
+        "PATH": "p",
+        "HOME": "h",
+    }
+    assert sanitized_env(others) == {"CLAUDE_CODE_OAUTH_TOKEN": "keep", "PATH": "p", "HOME": "h"}
+    assert minimal_env({"PATH": "p", "GH_TOKEN": "g", "SystemRoot": "C:/W", "FOO": "x"}) == {
+        "SYSTEMROOT": "C:/W",
+        "PATH": "p",
+    }
 
 
 def test_redaction() -> None:

@@ -13,27 +13,45 @@ events. A step interrupted by a crash or stop is simply repeated: worker
 calls continue on the existing worktree, commits and fast-forwards are
 detected from the actual Git state, and a finished agent call (``done``) is
 never started again. No AI output decides what runs next.
+
+The orchestrator itself is deliberately not an AI agent: coordination
+decisions (which task, which step, when to correct, when to stop) are cheap,
+reproducible rules. Model calls are spent only where they add value:
+implementation, independent review and (on request) planning.
 """
 
 from __future__ import annotations
 
+import json
 import logging
+import os
+import shutil
 import threading
+import time
 import uuid
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from typing import Any
 
-from aido.agents.base import AgentError, Reviewer, ReviewRequest, Worker, WorkerRequest
+from aido.agents.base import (
+    AgentError,
+    Planner,
+    Reviewer,
+    ReviewRequest,
+    Worker,
+    WorkerRequest,
+)
 from aido.agents.limits import backoff_delay
-from aido.agents.process import api_key_violations
+from aido.agents.process import LaunchError, api_key_violations, resolve_command
 from aido.engine.gate import GateDecision, dedupe, evaluate_gate
-from aido.engine.testrun import TestRunner
+from aido.engine.testrun import SandboxedTestRunner, TestRunner
 from aido.engine.window import next_window_start, within_window
 from aido.git.repo import GitError, GitRepo
 from aido.models import (
     DONE_TASK_STATUSES,
+    HARNESS_LABELS,
     LIMIT_CATEGORIES,
     USER_ACTION_CATEGORIES,
     ErrorCategory,
@@ -46,12 +64,15 @@ from aido.models import (
     Task,
     TaskStatus,
 )
+from aido.sandbox.backend import SandboxError, SandboxSpec, runtime_read_roots
 from aido.storage.engine import ConflictError, EngineStore, EventIn, NotFoundError
 
 logger = logging.getLogger("aido.engine")
 
 MAX_PLAUSIBLE_RESET = timedelta(days=8)
 REQUIRED_ROLES = {"single-review": ("reviewer",)}
+SELF_TEST_COMMAND = ("aido", "sandbox-test")
+SELF_TEST_ENV = "AIDO_SANDBOX_SPEC"
 
 
 class RunStartError(Exception):
@@ -62,6 +83,7 @@ class RunStartError(Exception):
 class AgentSet:
     worker: Worker
     reviewer: Reviewer
+    planner: Planner | None = None
 
 
 AgentFactory = Callable[[ProjectSettings], AgentSet]
@@ -71,6 +93,28 @@ Clock = Callable[[], datetime]
 
 def _utcnow() -> datetime:
     return datetime.now(UTC).replace(microsecond=0)
+
+
+def independence(worker_harness: str, reviewer_harness: str) -> str:
+    return "same-provider" if worker_harness == reviewer_harness else "separate-provider"
+
+
+class _StoreChannel:
+    """Live delivery of pending user messages into the running worker session."""
+
+    def __init__(self, store: EngineStore, task_id: str, call_id: str) -> None:
+        self.store = store
+        self.task_id = task_id
+        self.call_id = call_id
+
+    def pending(self) -> list[tuple[str, str]]:
+        return [
+            (m["id"], m["text"])
+            for m in self.store.messages(task_id=self.task_id, status="pending")
+        ]
+
+    def delivered(self, message_id: str) -> None:
+        self.store.mark_message(message_id, "delivered_live", self.call_id)
 
 
 class Orchestrator:
@@ -86,6 +130,11 @@ class Orchestrator:
         allow_real_agent_calls: bool,
         clock: Clock = _utcnow,
         login_check: Callable[[AgentSet, Path], None] | None = None,
+        sandbox: Any = None,  # aido.sandbox.provider.SandboxProvider
+        sandbox_runner: TestRunner | None = None,
+        catalog: Any = None,  # aido.agents.catalog.ModelCatalog
+        self_test_bin: Path | None = None,
+        on_run_finished: Callable[[Run], None] | None = None,
     ) -> None:
         self.store = store
         self.data_dir = data_dir
@@ -96,6 +145,14 @@ class Orchestrator:
         self._allow_real = allow_real_agent_calls
         self._clock = clock
         self._login_check = login_check
+        self.sandbox = sandbox
+        self._sandbox_runner = sandbox_runner
+        self.catalog = catalog
+        self._self_test_bin = self_test_bin
+        self.on_run_finished = on_run_finished
+
+    def agents_for(self, settings: ProjectSettings) -> AgentSet:
+        return self._agents(settings)
 
     # --- run lifecycle (called from API/CLI) -------------------------------
 
@@ -105,16 +162,21 @@ class Orchestrator:
         project_path = Path(self.store.project_path(project_id))
         self._preflight(settings, project_path)
         if self.store.open_run_for_project(project_id) is not None:
-            raise RunStartError("this project already has an open run")
+            raise RunStartError(
+                "Für dieses Projekt läuft bereits ein Run. Beenden oder schließen Sie ihn zuerst."
+            )
         repo = self._git(project_path)
         try:
             base_branch = settings.base_branch or repo.current_branch()
             if not base_branch:
-                raise RunStartError("the repository has no checked-out branch; set base_branch")
+                raise RunStartError(
+                    "Im Repository ist kein Branch ausgecheckt. Bitte in den Einstellungen "
+                    "einen Basis-Branch eintragen."
+                )
             base_sha = repo.rev_parse(f"refs/heads/{base_branch}")
             base_sha, continued = self._continuation_base(project_id, repo, base_sha)
         except GitError as exc:
-            raise RunStartError(f"cannot read the base branch: {exc}") from exc
+            raise RunStartError(f"Der Basis-Branch kann nicht gelesen werden: {exc}") from exc
         now = self._clock()
         run_id = now.strftime("%Y%m%d-%H%M%S") + "-" + uuid.uuid4().hex[:4]
         integration = f"aido/integration/{run_id}"
@@ -141,7 +203,7 @@ class Orchestrator:
                 finished_at=now,
                 state_reason=f"integration branch could not be created: {exc}",
             )
-            raise RunStartError(f"cannot create {integration}: {exc}") from exc
+            raise RunStartError(f"{integration} kann nicht angelegt werden: {exc}") from exc
         if continued:
             self.store.add_event(
                 project_id,
@@ -149,6 +211,7 @@ class Orchestrator:
                     "run_continues",
                     f"{integration} starts from the previous integration head {base_sha[:12]}, "
                     f"which is not yet merged into {base_branch}",
+                    payload={"base_sha": base_sha, "continued": True},
                 ),
                 run_id=run.id,
             )
@@ -247,6 +310,7 @@ class Orchestrator:
                     f"{task.key}: {call.role} call was interrupted by a scheduler restart; "
                     "the step will be repeated from the persisted Git state",
                     dedup_key=f"interrupted:{call.id}",
+                    payload={"role": call.role, "harness": call.harness},
                 ),
                 run_id=call.run_id,
                 task_id=call.task_id,
@@ -288,7 +352,13 @@ class Orchestrator:
                 run.id,
                 state=RunState.RUNNING,
                 resume_at=None,
-                events=[EventIn("run_continues", f"continuing after {run.state}")],
+                events=[
+                    EventIn(
+                        "run_continues",
+                        f"continuing after {run.state}",
+                        payload={"after": run.state.value},
+                    )
+                ],
             )
 
         if run.active_task_id is None:
@@ -365,6 +435,7 @@ class Orchestrator:
                         f"outside the time window {limits.window_start}-{limits.window_end} "
                         f"({limits.timezone}); no new task until {resume.isoformat()}",
                         dedup_key=f"{run.id}:window:{resume.isoformat()}",
+                        payload={"resume_at": resume.isoformat()},
                     )
                 ],
             )
@@ -456,6 +527,7 @@ class Orchestrator:
         ]
         if not any(c.status == "done" for c in calls):
             log = self._log_path(run, task, f"worker-n{len(calls) + 1}")
+            stream = log.with_suffix(".jsonl")
             call, created = self.store.start_agent_call(
                 run_id=run.id,
                 task_id=task.id,
@@ -465,15 +537,34 @@ class Orchestrator:
                 requested_model=run.settings.worker_model,
                 effort=run.settings.worker_effort,
                 log_path=str(log),
+                kind=kind,
+                stream_path=str(stream),
             )
             if not created:
                 return
+            resume = self._resume_session(run, task, worker, kind)
+            notes = self._take_notes(task, call.id)
+            self_test, extra_env = self._self_test(run, task, worker)
             self._event(
                 run,
                 task,
                 f"{role}_started",
                 f"{task.key}: {worker.harness} {kind} attempt {task.attempt} started "
-                f"(model {run.settings.worker_model}, effort {run.settings.worker_effort})",
+                f"(model {run.settings.worker_model}, effort {run.settings.worker_effort})"
+                + (f", continuing session {resume}" if resume else ""),
+                payload={
+                    "role": role,
+                    "kind": kind,
+                    "harness": worker.harness,
+                    "model": run.settings.worker_model,
+                    "effort": run.settings.worker_effort,
+                    "attempt": task.attempt,
+                    "round": task.correction_rounds,
+                    "max_rounds": run.settings.max_correction_rounds,
+                    "resumed": bool(resume),
+                    "notes": len(notes),
+                    "call_id": call.id,
+                },
             )
             argv = self.test_commands.get(run.settings.test_command_id or "")
             request = WorkerRequest(
@@ -491,17 +582,31 @@ class Orchestrator:
                 effort=run.settings.worker_effort,
                 timeout_seconds=run.settings.worker_timeout_minutes * 60,
                 log_path=log,
+                stream_path=stream,
+                resume_session_id=resume,
+                isolation=run.settings.isolation,
+                self_test=self_test,
+                extra_env=extra_env,
+                read_roots=self._runtime_roots(run),
+                user_notes=tuple(notes),
+                messages=_StoreChannel(self.store, task.id, call.id)
+                if getattr(worker, "live_messages", False)
+                else None,
                 cancel=cancel,
             )
+            started = time.monotonic()
             try:
                 result = worker.implement(request)
             except AgentError as exc:
+                self.store.return_messages(call.id)
                 self.store.finish_agent_call(
                     call.id,
                     status="cancelled" if exc.category is ErrorCategory.CANCELLED else "failed",
                     session_id=exc.session_id,
                     error_category=exc.category.value,
                     error_detail=f"{exc}\n{exc.detail or ''}",
+                    usage=exc.usage,
+                    duration_seconds=round(time.monotonic() - started, 1),
                 )
                 raise
             self.store.finish_agent_call(
@@ -509,15 +614,104 @@ class Orchestrator:
                 status="done",
                 observed_model=result.observed_model,
                 session_id=result.session_id,
+                usage=result.usage,
+                duration_seconds=round(time.monotonic() - started, 1),
             )
+            if result.rate_limits:
+                self.store.add_quota_snapshot(worker.harness, result.rate_limits)
             self._event(
                 run,
                 task,
                 f"{role}_finished",
                 f"{task.key}: worker finished attempt {task.attempt}",
-                payload={"summary": result.summary[:2000], "session_id": result.session_id},
+                payload={
+                    "summary": result.summary[:2000],
+                    "session_id": result.session_id,
+                    "question": result.question,
+                    "usage": result.usage,
+                    "harness": worker.harness,
+                    "call_id": call.id,
+                },
             )
         self._commit_worker_result(run, task, kind)
+
+    def _resume_session(self, run: Run, task: Task, worker: Worker, kind: str) -> str | None:
+        """For corrections: the session of the task's last successful worker call."""
+        if kind != "correct" or not run.settings.resume_worker_session:
+            return None
+        done = [
+            c
+            for c in self.store.list_agent_calls(task_id=task.id)
+            if c.role == "worker"
+            and c.status == "done"
+            and c.harness == worker.harness
+            and c.run_id == run.id
+            and c.session_id
+        ]
+        return done[-1].session_id if done else None
+
+    def _take_notes(self, task: Task, call_id: str) -> list[str]:
+        """Pending user messages go into the next agent call of the task."""
+        notes = []
+        for message in self.store.messages(task_id=task.id, status="pending"):
+            if self.store.mark_message(message["id"], "delivered_with_call", call_id):
+                notes.append(message["text"])
+        return notes
+
+    def _self_test(
+        self, run: Run, task: Task, worker: Worker
+    ) -> tuple[tuple[str, ...] | None, dict[str, str]]:
+        argv = self.test_commands.get(run.settings.test_command_id or "")
+        if not argv or not run.settings.worker_self_test:
+            return None, {}
+        if worker.harness == "codex-cli":
+            # Codex runs every command inside its own sandbox (AIDO's profile when isolated).
+            return tuple(argv), {}
+        if run.settings.isolation != "sandbox":
+            return tuple(argv), {}
+        if self.sandbox is None or self._self_test_bin is None:
+            return None, {}
+        worktree = Path(task.worktree_path or "")
+        try:
+            wrapped = self.sandbox.sandbox.wrap(
+                list(argv), SandboxSpec(workspace=worktree, workspace_access="write")
+            )
+        except SandboxError:
+            return None, {}
+        spec_dir = self.data_dir / "selftest"
+        spec_dir.mkdir(parents=True, exist_ok=True)
+        spec = spec_dir / f"{task.id}-a{task.attempt}.json"
+        spec.write_text(
+            json.dumps(
+                {
+                    "argv": wrapped,
+                    "cwd": str(worktree),
+                    "timeout": run.settings.test_timeout_minutes * 60,
+                }
+            ),
+            encoding="utf-8",
+        )
+        path = f"{self._self_test_bin}{os.pathsep}"
+        return SELF_TEST_COMMAND, {
+            SELF_TEST_ENV: str(spec),
+            "PATH": path + os.environ.get("PATH", ""),
+        }
+
+    def _runtime_roots(self, run: Run) -> tuple[Path, ...]:
+        argv = self.test_commands.get(run.settings.test_command_id or "")
+        if not argv:
+            return ()
+        try:
+            program = argv[0]
+            prefix = [program] if Path(program).is_absolute() else resolve_command(program)
+        except LaunchError:
+            return ()
+        roots: list[Path] = []
+        for part in prefix[:2]:
+            path = Path(part)
+            if path.is_absolute() and path.exists():
+                roots.extend(runtime_read_roots(path))
+        return tuple(dict.fromkeys(roots))
 
     def _commit_worker_result(self, run: Run, task: Task, kind: str) -> None:
         worktree = self._task_repo(run, task)
@@ -530,6 +724,16 @@ class Orchestrator:
         )
         head = commit.sha
         if head == previous:
+            question = self._worker_question(task)
+            if question:
+                self._block(
+                    run,
+                    task,
+                    f"question: {question}",
+                    event_type="worker_question",
+                    payload={"question": question},
+                )
+                return
             self._block(
                 run,
                 task,
@@ -549,6 +753,7 @@ class Orchestrator:
             head_sha=head,
             branch=task.branch or "",
         )
+        files = worktree.changed_files(previous, head)
         self.store.transition_task(
             task.id,
             task.status,
@@ -562,10 +767,25 @@ class Orchestrator:
                     f"{task.key}: attempt {task.attempt} is commit {head}"
                     + ("" if commit.created else " (committed by the worker)"),
                     dedup_key=f"{task.id}:a{task.attempt}:commit",
-                    payload={"sha": head, "files": worktree.changed_files(previous, head)[:200]},
+                    payload={"sha": head, "files": files[:200], "kind": kind},
                 )
             ],
         )
+
+    def _worker_question(self, task: Task) -> str | None:
+        for event in reversed(self.store.events(task_id=task.id, limit=5000)):
+            if event.type == "worker_finished":
+                question = event.payload.get("question")
+                return str(question) if question else None
+        return None
+
+    def _test_runner(self, run: Run) -> TestRunner:
+        if run.settings.isolation == "sandbox":
+            if self._sandbox_runner is not None:
+                return self._sandbox_runner
+            if self.sandbox is not None:
+                return SandboxedTestRunner(self.sandbox.sandbox)
+        return self._tests
 
     def _test_step(self, run: Run, task: Task, cancel: threading.Event) -> None:
         command_id = run.settings.test_command_id
@@ -573,14 +793,19 @@ class Orchestrator:
         if not command_id or not argv:
             self._block(run, task, "no approved test command is configured for this project")
             return
-        if not run.settings.trusted_local_code:
+        if run.settings.isolation == "none" and not run.settings.trusted_local_code:
             self._block(
                 run,
                 task,
-                "tests would execute agent-written code, but the project is not marked as "
-                "trusted local code (no verified isolation is available)",
+                "tests would execute agent-written code without isolation, but the project is "
+                "not marked as trusted local code",
             )
             return
+        if run.settings.isolation == "sandbox":
+            problem = self._sandbox_problem()
+            if problem:
+                self._block(run, task, f"the sandbox is not verified: {problem}")
+                return
         sha = task.head_sha or ""
         repo = self._project_repo(run)
         if repo.try_rev_parse(f"refs/heads/{task.branch}") != sha:
@@ -589,9 +814,15 @@ class Orchestrator:
         checkout = self.data_dir / "checkouts" / task.id / f"test-a{task.attempt}"
         self._fresh_checkout(repo, checkout, sha)
         log = self._log_path(run, task, "tests")
-        self._event(run, task, "tests_started", f"{task.key}: running {command_id} on {sha}")
+        self._event(
+            run,
+            task,
+            "tests_started",
+            f"{task.key}: running {command_id} on {sha}",
+            payload={"sha": sha, "command_id": command_id, "isolation": run.settings.isolation},
+        )
         try:
-            outcome = self._tests.run(
+            outcome = self._test_runner(run).run(
                 argv,
                 cwd=checkout,
                 timeout=run.settings.test_timeout_minutes * 60,
@@ -625,6 +856,12 @@ class Orchestrator:
                         "tests_passed",
                         f"{task.key}: {command_id} passed on {sha}",
                         dedup_key=f"{task.id}:{sha}:tests_passed",
+                        payload={
+                            "sha": sha,
+                            "command_id": command_id,
+                            "isolation": run.settings.isolation,
+                            "output_tail": outcome.output_tail[-1500:],
+                        },
                     )
                 ],
             )
@@ -641,7 +878,17 @@ class Orchestrator:
             explanation="Output (last lines):\n" + outcome.output_tail[-3000:],
         )
         self._event(
-            run, task, "tests_failed", f"{task.key}: {command_id} {outcome.status} on {sha}"
+            run,
+            task,
+            "tests_failed",
+            f"{task.key}: {command_id} {outcome.status} on {sha}",
+            payload={
+                "sha": sha,
+                "command_id": command_id,
+                "status": outcome.status,
+                "exit_code": outcome.exit_code,
+                "output_tail": outcome.output_tail[-1500:],
+            },
         )
         self._request_changes(run, task, [finding], source="tests")
 
@@ -658,6 +905,7 @@ class Orchestrator:
             for r in self.store.reviews(task_id=task.id, sha=sha)
             if r.reviewer_role == reviewer.role and r.settings_version == run.settings_version
         ]
+        level = independence(agents.worker.harness, reviewer.harness)
         if not existing:
             calls = [
                 c
@@ -666,6 +914,7 @@ class Orchestrator:
                 and c.idempotency_key.startswith(f"{task.id}:a{task.attempt}:")
             ]
             log = self._log_path(run, task, f"review-n{len(calls) + 1}")
+            stream = log.with_suffix(".jsonl")
             call, created = self.store.start_agent_call(
                 run_id=run.id,
                 task_id=task.id,
@@ -675,6 +924,8 @@ class Orchestrator:
                 requested_model=run.settings.reviewer_model,
                 effort=run.settings.reviewer_effort,
                 log_path=str(log),
+                kind="review",
+                stream_path=str(stream),
             )
             if not created:
                 return
@@ -687,18 +938,29 @@ class Orchestrator:
                 if tests
                 else "no test run recorded"
             )
-            previous = [
-                f
-                for r in self.store.reviews(task_id=task.id)
-                if r.reviewed_sha != sha
-                for f in r.findings
-            ]
+            test_output = self._last_test_output(task, sha)
+            earlier = [r for r in self.store.reviews(task_id=task.id) if r.reviewed_sha != sha]
+            previous = [f for r in earlier for f in r.findings]
+            previous_sha = earlier[-1].reviewed_sha if earlier else None
+            incremental = None
+            if previous_sha and repo.is_ancestor(previous_sha, sha):
+                incremental, _ = repo.diff(previous_sha, sha, max_bytes=60_000)
             self._event(
                 run,
                 task,
                 "review_started",
                 f"{task.key}: independent review of {sha} by {reviewer.harness} "
                 f"(model {run.settings.reviewer_model}, effort {run.settings.reviewer_effort})",
+                payload={
+                    "role": reviewer.role,
+                    "harness": reviewer.harness,
+                    "model": run.settings.reviewer_model,
+                    "effort": run.settings.reviewer_effort,
+                    "sha": sha,
+                    "independence": level,
+                    "incremental": incremental is not None,
+                    "call_id": call.id,
+                },
             )
             request = ReviewRequest(
                 task_key=task.key,
@@ -713,13 +975,20 @@ class Orchestrator:
                 attempt=task.attempt,
                 test_summary=test_summary,
                 previous_findings=tuple(dedupe(previous)[-30:]),
+                previous_sha=previous_sha,
+                incremental_diff=incremental,
+                test_output=test_output,
                 model=run.settings.reviewer_model,
                 effort=run.settings.reviewer_effort,
                 timeout_seconds=run.settings.reviewer_timeout_minutes * 60,
                 log_path=log,
+                stream_path=stream,
                 work_dir=self.data_dir / "checkouts" / task.id / f"review-a{task.attempt}-io",
+                isolation=run.settings.isolation,
+                read_roots=self._runtime_roots(run),
                 cancel=cancel,
             )
+            started = time.monotonic()
             try:
                 result = reviewer.review(request)
             except AgentError as exc:
@@ -729,6 +998,8 @@ class Orchestrator:
                     session_id=exc.session_id,
                     error_category=exc.category.value,
                     error_detail=f"{exc}\n{exc.detail or ''}",
+                    usage=exc.usage,
+                    duration_seconds=round(time.monotonic() - started, 1),
                 )
                 raise
             finally:
@@ -738,7 +1009,11 @@ class Orchestrator:
                 status="done",
                 observed_model=result.observed_model,
                 session_id=result.session_id,
+                usage=result.usage,
+                duration_seconds=round(time.monotonic() - started, 1),
             )
+            if result.rate_limits:
+                self.store.add_quota_snapshot(reviewer.harness, result.rate_limits)
             self.store.add_review(
                 task_id=task.id,
                 run_id=run.id,
@@ -755,6 +1030,7 @@ class Orchestrator:
                 findings=result.findings,
                 profile=run.settings.review_profile,
                 settings_version=run.settings_version,
+                independence=level,
             )
             self._event(
                 run,
@@ -762,7 +1038,18 @@ class Orchestrator:
                 "review_recorded",
                 f"{task.key}: {reviewer.harness} verdict {result.verdict} for {sha} "
                 f"with {len(result.findings)} finding(s)",
-                payload={"summary": result.summary[:2000]},
+                payload={
+                    "summary": result.summary[:2000],
+                    "verdict": result.verdict.value,
+                    "findings": len(result.findings),
+                    "blocking": sum(
+                        1 for f in result.findings if f.severity in ("critical", "high", "medium")
+                    ),
+                    "harness": reviewer.harness,
+                    "sha": sha,
+                    "independence": level,
+                    "usage": result.usage,
+                },
             )
         decision = self._gate(run, task, agents)
         if decision.outcome == "approved":
@@ -776,6 +1063,7 @@ class Orchestrator:
                         "gate_approved",
                         f"{task.key}: gate passed for {sha}: " + "; ".join(decision.reasons),
                         dedup_key=f"{task.id}:{sha}:gate_approved",
+                        payload={"sha": sha, "independence": level},
                     )
                 ],
             )
@@ -785,6 +1073,12 @@ class Orchestrator:
             self._technical_failure(run, task, "; ".join(decision.reasons))
         else:
             self._block(run, task, "; ".join(decision.reasons))
+
+    def _last_test_output(self, task: Task, sha: str) -> str:
+        for event in reversed(self.store.events(task_id=task.id, limit=5000)):
+            if event.type == "tests_passed" and event.payload.get("sha") == sha:
+                return str(event.payload.get("output_tail") or "")
+        return ""
 
     def _gate(self, run: Run, task: Task, agents: AgentSet) -> GateDecision:
         sha = task.head_sha or ""
@@ -797,7 +1091,6 @@ class Orchestrator:
             reviews=self.store.reviews(task_id=task.id, sha=sha),
             required_roles=REQUIRED_ROLES[run.settings.review_profile],
             agent_mode=run.settings.agent_mode,
-            worker_harness=agents.worker.harness,
             settings_version=run.settings_version,
         )
 
@@ -814,6 +1107,8 @@ class Orchestrator:
                 f"{source} still not passing for {sha} after {task.correction_rounds} "
                 f"correction round(s) (limit {limit})",
                 feedback=findings,
+                event_type="corrections_exhausted",
+                payload={"source": source, "rounds": task.correction_rounds, "limit": limit},
             )
             return
         self.store.transition_task(
@@ -829,7 +1124,13 @@ class Orchestrator:
                     f"consolidated correction will follow (round {task.correction_rounds + 1} "
                     f"of {limit})",
                     dedup_key=f"{task.id}:{sha}:changes_requested",
-                    payload={"findings": [f.model_dump() for f in findings]},
+                    payload={
+                        "findings": [f.model_dump() for f in findings],
+                        "source": source,
+                        "round": task.correction_rounds + 1,
+                        "limit": limit,
+                        "sha": sha,
+                    },
                 )
             ],
         )
@@ -850,6 +1151,11 @@ class Orchestrator:
                     f"{task.key}: correction round {task.correction_rounds + 1} started "
                     f"automatically with {len(task.feedback or [])} consolidated finding(s)",
                     dedup_key=f"{task.id}:a{attempt}:correction_started",
+                    payload={
+                        "round": task.correction_rounds + 1,
+                        "limit": run.settings.max_correction_rounds,
+                        "findings": len(task.feedback or []),
+                    },
                 )
             ],
         )
@@ -869,6 +1175,7 @@ class Orchestrator:
                     "integration_started",
                     f"{task.key}: integrating {task.head_sha} into {run.integration_branch}",
                     dedup_key=f"{task.id}:{task.head_sha}:integration_started",
+                    payload={"sha": task.head_sha, "branch": run.integration_branch},
                 )
             ],
         )
@@ -908,7 +1215,11 @@ class Orchestrator:
                     f"{task.key}: {run.integration_branch} fast-forwarded to the approved, "
                     f"tested commit {sha} ({run.base_branch} unchanged)",
                     dedup_key=f"{task.id}:{sha}:integrated",
-                    payload={"branch": run.integration_branch, "sha": sha},
+                    payload={
+                        "branch": run.integration_branch,
+                        "sha": sha,
+                        "base_branch": run.base_branch,
+                    },
                 )
             ],
         )
@@ -926,9 +1237,12 @@ class Orchestrator:
                     "task_completed",
                     f"{task.key} completed after {task.correction_rounds} correction round(s)",
                     dedup_key=f"{task.id}:{run.id}:completed",
+                    payload={"rounds": task.correction_rounds, "sha": task.integrated_sha},
                 )
             ],
         )
+        for message in self.store.messages(task_id=task.id, status="pending"):
+            self.store.mark_message(message["id"], "undelivered", None)
         if task.worktree_path:
             try:
                 self._project_repo(run).remove_worktree(Path(task.worktree_path))
@@ -938,7 +1252,14 @@ class Orchestrator:
     # --- failures ---------------------------------------------------------------
 
     def _block(
-        self, run: Run, task: Task, reason: str, feedback: list[Finding] | None = None
+        self,
+        run: Run,
+        task: Task,
+        reason: str,
+        feedback: list[Finding] | None = None,
+        *,
+        event_type: str = "task_blocked",
+        payload: Mapping[str, Any] | None = None,
     ) -> None:
         fields: dict[str, object] = {"status_reason": reason}
         if feedback is not None:
@@ -951,9 +1272,10 @@ class Orchestrator:
             run_updates={"active_task_id": None},
             events=[
                 EventIn(
-                    "task_blocked",
+                    event_type,
                     f"{task.key} blocked: {reason}",
                     dedup_key=f"{task.id}:a{task.attempt}:{task.status}:blocked",
+                    payload={"reason": reason, "status": task.status.value, **(payload or {})},
                 )
             ],
             **fields,  # type: ignore[arg-type]
@@ -979,9 +1301,29 @@ class Orchestrator:
                     f"{task.key}: {message[:500]}; technical retry "
                     f"{task.technical_retries + 1}/{limit} at {resume.isoformat()} "
                     "(does not count as a correction round)",
+                    payload={
+                        "retry": task.technical_retries + 1,
+                        "limit": limit,
+                        "resume_at": resume.isoformat(),
+                        "reason": message[:300],
+                    },
                 )
             ],
         )
+
+    def _observed_reset(self, harness: str, now: datetime) -> datetime | None:
+        """The reset time of an exhausted window from the CLI's own rate-limit report."""
+        snapshot = self.store.latest_quota(harness)
+        if not snapshot:
+            return None
+        candidates = []
+        for window in (snapshot.get("windows") or {}).values():
+            if window.get("status") not in (None, "allowed") and window.get("resets_at"):
+                candidates.append(datetime.fromisoformat(window["resets_at"]))
+        if snapshot.get("status") not in (None, "allowed") and snapshot.get("resets_at"):
+            candidates.append(datetime.fromisoformat(snapshot["resets_at"]))
+        future = [c for c in candidates if now < c < now + MAX_PLAUSIBLE_RESET]
+        return max(future) if future else None
 
     def _agent_failure(self, run: Run, task: Task, exc: AgentError) -> None:
         category = exc.category
@@ -1006,6 +1348,10 @@ class Orchestrator:
             now = self._clock()
             reset = exc.reset_at
             observed = reset is not None and now < reset < now + MAX_PLAUSIBLE_RESET
+            harness = self._harness_for(run, task)
+            if not observed and harness:
+                reset = self._observed_reset(harness, now)
+                observed = reset is not None
             if not observed:
                 waits = sum(
                     1
@@ -1013,6 +1359,7 @@ class Orchestrator:
                     if c.error_category in {cat.value for cat in LIMIT_CATEGORIES}
                 )
                 reset = now + backoff_delay(category, max(waits - 1, 0))
+            assert reset is not None  # noqa: S101 - set above in every branch
             source = "reset time reported by the CLI" if observed else "conservative backoff"
             label = "weekly limit" if category is ErrorCategory.WEEKLY_LIMIT else "usage limit"
             self.store.update_run(
@@ -1027,7 +1374,12 @@ class Orchestrator:
                         f"{task.key}: {label} hit during {task.status}; no agent calls until "
                         f"{reset.isoformat()} "
                         f"({source}); the step resumes from the saved state",
-                        payload={"category": category.value, "observed": observed},
+                        payload={
+                            "category": category.value,
+                            "observed": observed,
+                            "resume_at": reset.isoformat(),
+                            "harness": harness,
+                        },
                     )
                 ],
             )
@@ -1042,41 +1394,80 @@ class Orchestrator:
                     EventIn(
                         "needs_user",
                         f"{task.key}: {exc} - fix this, then press Resume",
-                        payload={"category": category.value},
+                        payload={"category": category.value, "reason": str(exc)},
                     )
                 ],
             )
             return
         self._technical_failure(run, task, f"{category}: {exc}")
 
+    def _harness_for(self, run: Run, task: Task) -> str | None:
+        if task.status in (TaskStatus.IMPLEMENTING, TaskStatus.CORRECTING):
+            return run.settings.worker_harness
+        if task.status is TaskStatus.REVIEWING:
+            return run.settings.reviewer_harness
+        return None
+
     # --- helpers --------------------------------------------------------------
+
+    def _sandbox_problem(self) -> str | None:
+        if self.sandbox is None and self._sandbox_runner is None:
+            return "keine Sandbox verfügbar"
+        if self.sandbox is None:
+            return None  # an injected (test) runner counts as verified
+        status = self.sandbox.ensure_verified()
+        return None if status["ok"] else status["summary"]
 
     def _preflight(self, settings: ProjectSettings, project_path: Path) -> None:
         if not settings.test_command_id or settings.test_command_id not in self.test_commands:
             raise RunStartError(
-                "choose an approved test command in the project settings first "
-                "(tests are mandatory for approval)"
+                "Bitte zuerst in den Projekteinstellungen einen freigegebenen Testbefehl "
+                "wählen (Tests sind für jede Freigabe Pflicht)."
             )
-        if not settings.trusted_local_code:
+        if settings.isolation == "none" and not settings.trusted_local_code:
             raise RunStartError(
-                "the project must be marked as trusted local code: tests run agent-written "
-                "code on this computer without verified isolation"
+                "Ohne Isolation muss das Projekt ausdrücklich als vertrauenswürdig markiert "
+                "werden: Tests würden agentengeschriebenen Code ungeschützt auf diesem Rechner "
+                "ausführen. Empfohlen: Sicherheitsstufe 'Sandbox'."
             )
+        if settings.isolation == "sandbox":
+            problem = self._sandbox_problem()
+            if problem:
+                raise RunStartError(
+                    "Die Sandbox ist auf diesem Rechner nicht nachweisbar sicher: "
+                    f"{problem}. Unter 'Sicherheit' die Prüfung ansehen oder für ein "
+                    "vertrauenswürdiges Projekt bewusst 'Ohne Isolation' wählen."
+                )
         if settings.agent_mode == "real":
             if not self._allow_real:
                 raise RunStartError(
-                    "real agent calls are disabled; set allow_real_agent_calls: true in config.yaml"
+                    "Echte Agentenaufrufe sind ausgeschaltet. Zum Einschalten in config.yaml "
+                    "'allow_real_agent_calls: true' setzen und AIDO neu starten."
                 )
             if names := api_key_violations():
                 raise RunStartError(
-                    "refusing real agent runs while " + ", ".join(names) + " is set "
-                    "(subscription logins only; no paid API usage)"
+                    "Echte Runs sind gesperrt, solange " + ", ".join(names) + " gesetzt ist "
+                    "(nur Abonnement-Anmeldungen, keine kostenpflichtige API-Nutzung)."
                 )
+            if self.catalog is not None:
+                problems = []
+                for role in ("worker", "reviewer"):
+                    harness = getattr(settings, f"{role}_harness")
+                    problem = self.catalog.check_selection(
+                        harness,
+                        getattr(settings, f"{role}_model"),
+                        getattr(settings, f"{role}_effort"),
+                    )
+                    if problem:
+                        role_label = "Worker" if role == "worker" else "Reviewer"
+                        problems.append(f"{role_label}: {problem}")
+                if problems:
+                    raise RunStartError(" ".join(problems))
             if self._login_check is not None:
                 try:
                     self._login_check(self._agents(settings), project_path)
                 except AgentError as exc:
-                    raise RunStartError(f"login check failed: {exc}") from exc
+                    raise RunStartError(f"Anmeldeprüfung fehlgeschlagen: {exc}") from exc
 
     def _continuation_base(self, project_id: str, repo: GitRepo, base_sha: str) -> tuple[str, bool]:
         """Start from the previous run's integration head if it is not merged yet."""
@@ -1089,8 +1480,9 @@ class Orchestrator:
         if not repo.is_ancestor(base_sha, head):
             # The base branch moved independently; continuing would hide its new commits.
             raise RunStartError(
-                f"{previous.integration_branch} holds integrated work that is not on the base "
-                "branch, and the base branch has new commits; merge one into the other first"
+                f"{previous.integration_branch} enthält integrierte Arbeit, die nicht im "
+                "Basis-Branch ist, und der Basis-Branch hat neue Commits. Bitte zuerst einen "
+                "Stand in den anderen übernehmen."
             )
         return head, True
 
@@ -1101,9 +1493,20 @@ class Orchestrator:
             control=RunControl.NONE,
             finished_at=self._clock(),
             state_reason=reason,
-            events=[EventIn("run_finished", f"run {state}: {reason}")],
+            events=[
+                EventIn(
+                    "run_finished",
+                    f"run {state}: {reason}",
+                    payload={"state": state.value, "tasks_completed": run.tasks_completed},
+                )
+            ],
         )
         self._checkpoint(run.id, None, "none (run finished)")
+        if self.on_run_finished is not None:
+            try:
+                self.on_run_finished(run)
+            except Exception:  # finalization problems are recorded there; never break the run
+                logger.exception("post-run step failed for %s", run.id)
         self._write_report(run)
 
     def _write_report(self, run: Run) -> None:
@@ -1161,6 +1564,8 @@ class Orchestrator:
     def _fresh_checkout(self, repo: GitRepo, path: Path, sha: str) -> None:
         if path.exists():
             repo.remove_worktree(path)
+            if path.exists():
+                shutil.rmtree(path, ignore_errors=True)
         repo.add_detached_worktree(path, sha)
 
     def _log_path(self, run: Run, task: Task, name: str) -> Path:
@@ -1178,3 +1583,6 @@ def _next_action(task: Task) -> str:
         TaskStatus.INTEGRATING: f"fast-forward integration branch to {task.head_sha}",
         TaskStatus.INTEGRATED: f"mark {task.key} completed",
     }.get(task.status, "select next ready task")
+
+
+__all__ = ["HARNESS_LABELS", "AgentSet", "Orchestrator", "RunStartError", "independence"]

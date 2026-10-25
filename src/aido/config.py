@@ -94,6 +94,31 @@ class AidoConfig(BaseModel):
     test_commands: dict[str, list[str]] = Field(default_factory=dict)
     # Run the background scheduler inside ``aido serve``.
     scheduler_enabled: StrictBool = True
+    # Additional model names per CLI ("claude-code", "codex-cli"); usable after a check.
+    extra_models: dict[str, list[str]] = Field(default_factory=dict)
+    # Extra read-only directories for sandboxed tests (e.g. a toolchain outside PATH).
+    sandbox_read_roots: list[str] = Field(default_factory=list)
+    # Keep Windows from sleeping while a run is active (released when idle).
+    keep_awake: StrictBool = True
+
+    @field_validator("extra_models")
+    @classmethod
+    def _valid_extra_models(cls, value: dict[str, list[str]]) -> dict[str, list[str]]:
+        for harness, models in value.items():
+            if harness not in ("claude-code", "codex-cli"):
+                raise ValueError(f"unknown CLI {harness!r} (use claude-code or codex-cli)")
+            for model in models:
+                if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._:\-\[\]]{0,63}", model):
+                    raise ValueError(f"invalid model name {model!r}")
+        return value
+
+    @field_validator("sandbox_read_roots")
+    @classmethod
+    def _valid_roots(cls, value: list[str]) -> list[str]:
+        for root in value:
+            if not Path(root).is_absolute():
+                raise ValueError(f"sandbox_read_roots entries must be absolute paths: {root!r}")
+        return value
 
     @field_validator("test_commands")
     @classmethod

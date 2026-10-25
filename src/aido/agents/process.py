@@ -21,9 +21,10 @@ import sys
 import tempfile
 import threading
 import time
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Any, Protocol
 
 # Variables that would switch the CLIs from subscription login to paid API billing
 # (or to a different provider). Their values are never read or logged.
@@ -68,9 +69,59 @@ def api_key_violations(env: Mapping[str, str] | None = None) -> list[str]:
 def sanitized_env(
     base: Mapping[str, str] | None = None, extra: Mapping[str, str] | None = None
 ) -> dict[str, str]:
+    """The parent environment without API keys, provider switches and other credentials."""
     env = dict(os.environ if base is None else base)
-    for name in (*API_KEY_VARIABLES, *PROVIDER_SWITCH_VARIABLES):
-        env.pop(name, None)
+    for name in list(env):
+        if name in (*API_KEY_VARIABLES, *PROVIDER_SWITCH_VARIABLES) or _is_secret_name(name):
+            env.pop(name, None)
+    env.update(extra or {})
+    return env
+
+
+# Credentials the agent CLIs do not need (GitHub tokens, cloud keys, passwords). The
+# subscription login of Claude Code / Codex lives in their own credential stores.
+_SECRET_NAME = re.compile(r"(?i)(TOKEN|SECRET|PASSWORD|PASSWD|CREDENTIAL|_KEY$|^KEY_)")
+_KEEP_NAMES = frozenset({"CLAUDE_CODE_OAUTH_TOKEN"})
+
+
+def _is_secret_name(name: str) -> bool:
+    return name.upper() not in _KEEP_NAMES and bool(_SECRET_NAME.search(name))
+
+
+# Variables a sandboxed program may see: enough to start runtimes, nothing personal.
+_MINIMAL_ENV_NAMES = (
+    "SYSTEMROOT",
+    "WINDIR",
+    "COMSPEC",
+    "PATHEXT",
+    "PATH",
+    "TEMP",
+    "TMP",
+    "NUMBER_OF_PROCESSORS",
+    "PROCESSOR_ARCHITECTURE",
+    "OS",
+    "SYSTEMDRIVE",
+    "PROGRAMFILES",
+    "PROGRAMFILES(X86)",
+    "PROGRAMDATA",
+    "USERPROFILE",
+    "APPDATA",
+    "LOCALAPPDATA",
+    "HOMEDRIVE",
+    "HOMEPATH",
+    "HOME",
+    "LANG",
+    "TZ",
+)
+
+
+def minimal_env(
+    base: Mapping[str, str] | None = None, extra: Mapping[str, str] | None = None
+) -> dict[str, str]:
+    """An allowlisted environment for project code (tests); no tokens or keys."""
+    source = os.environ if base is None else base
+    upper = {k.upper(): v for k, v in source.items()}
+    env = {name: upper[name] for name in _MINIMAL_ENV_NAMES if name in upper}
     env.update(extra or {})
     return env
 
@@ -117,6 +168,16 @@ def check_cmd_safe(argv: Sequence[str]) -> None:
             raise LaunchError("argument contains characters unsafe for a .cmd launcher")
 
 
+class LiveInput(Protocol):
+    """Feeds a running process's stdin (for CLIs with a streaming input mode)."""
+
+    def start(self, write: Callable[[str], None]) -> None: ...
+
+    def tick(self, new_output: str, write: Callable[[str], None]) -> bool:
+        """Called with output produced since the last call; return True to close stdin."""
+        ...
+
+
 def run_process(
     argv: Sequence[str],
     *,
@@ -126,9 +187,16 @@ def run_process(
     env: Mapping[str, str] | None = None,
     cancel: threading.Event | None = None,
     log_path: Path | None = None,
+    stream_path: Path | None = None,
+    live_input: LiveInput | None = None,
     poll_interval: float = 0.5,
 ) -> ProcessResult:
-    """Run ``argv`` to completion, timeout or cancellation; capture output."""
+    """Run ``argv`` to completion, timeout or cancellation; capture output.
+
+    With ``stream_path`` stdout is written to that file while the process runs
+    (for live views); it is rewritten redacted when the process has ended.
+    With ``live_input`` stdin stays open and is fed by that object.
+    """
     check_cmd_safe(argv)
     started = time.monotonic()
     creationflags = 0
@@ -137,15 +205,20 @@ def run_process(
         creationflags = subprocess.CREATE_NEW_PROCESS_GROUP | subprocess.CREATE_NO_WINDOW
     else:
         start_new_session = True
-    with (
-        tempfile.TemporaryFile() as out_file,
-        tempfile.TemporaryFile() as err_file,
-    ):
+    if stream_path is not None:
+        stream_path.parent.mkdir(parents=True, exist_ok=True)
+    with contextlib.ExitStack() as stack:
+        if stream_path is not None:
+            out_file = stack.enter_context(stream_path.open("w+b"))
+        else:
+            out_file = stack.enter_context(tempfile.TemporaryFile())
+        err_file = stack.enter_context(tempfile.TemporaryFile())
+        use_stdin = stdin_text is not None or live_input is not None
         try:
             proc = subprocess.Popen(  # noqa: S603 - argument list, no shell
                 list(argv),
                 cwd=str(cwd),
-                stdin=subprocess.PIPE if stdin_text is not None else subprocess.DEVNULL,
+                stdin=subprocess.PIPE if use_stdin else subprocess.DEVNULL,
                 stdout=out_file,
                 stderr=err_file,
                 env=dict(env) if env is not None else None,
@@ -154,12 +227,30 @@ def run_process(
             )
         except OSError as exc:
             raise LaunchError(f"cannot start {Path(argv[0]).name}: {exc.strerror or exc}") from exc
-        if stdin_text is not None and proc.stdin is not None:
-            try:
-                proc.stdin.write(stdin_text.encode("utf-8"))
-                proc.stdin.close()
-            except OSError:
-                pass  # the process exited early; its output explains why
+        stdin_open = proc.stdin is not None
+
+        def write(text: str) -> None:
+            if proc.stdin is not None and stdin_open:
+                proc.stdin.write(text.encode("utf-8"))
+                proc.stdin.flush()
+
+        def close_stdin() -> None:
+            nonlocal stdin_open
+            if proc.stdin is not None and stdin_open:
+                stdin_open = False
+                with contextlib.suppress(OSError):
+                    proc.stdin.close()
+
+        try:
+            if stdin_text is not None:
+                write(stdin_text)
+            if live_input is not None:
+                live_input.start(write)
+            else:
+                close_stdin()
+        except OSError:
+            close_stdin()  # the process exited early; its output explains why
+        offset = 0
         timed_out = cancelled = False
         while True:
             try:
@@ -167,6 +258,13 @@ def run_process(
                 break
             except subprocess.TimeoutExpired:
                 pass
+            if live_input is not None and stdin_open:
+                new, offset = _read_new(out_file, offset)
+                try:
+                    if live_input.tick(new, write):
+                        close_stdin()
+                except OSError:
+                    close_stdin()
             if cancel is not None and cancel.is_set():
                 cancelled = True
             elif time.monotonic() - started > timeout:
@@ -174,13 +272,30 @@ def run_process(
             if cancelled or timed_out:
                 kill_tree(proc)
                 break
+        close_stdin()
         exit_code = proc.returncode if not (timed_out or cancelled) else None
         stdout = _read_capture(out_file)
         stderr = _read_capture(err_file)
+    if stream_path is not None:
+        stream_path.write_text(redact(stdout), encoding="utf-8")
     duration = time.monotonic() - started
     if log_path is not None:
         _write_log(log_path, argv, cwd, exit_code, timed_out, cancelled, stdout, stderr)
     return ProcessResult(exit_code, stdout, stderr, timed_out, cancelled, duration)
+
+
+def _read_new(handle: Any, offset: int) -> tuple[str, int]:
+    """Bytes appended to ``handle`` since ``offset``, up to the last complete line."""
+    handle.flush()
+    handle.seek(offset)
+    data = handle.read(MAX_CAPTURE_BYTES)
+    end = data.rfind(b"\n")
+    if end < 0:
+        handle.seek(0, os.SEEK_END)
+        return "", offset
+    chunk = data[: end + 1]
+    handle.seek(0, os.SEEK_END)
+    return chunk.decode("utf-8", errors="replace"), offset + len(chunk)
 
 
 def kill_tree(proc: subprocess.Popen[bytes]) -> None:

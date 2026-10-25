@@ -1,0 +1,199 @@
+"""Planning from free-text requirements.
+
+One planner call per request (not per task and not per run): the planner
+reads a frozen, read-only checkout of the project and returns a structured
+plan (tasks with acceptance criteria, priorities, dependencies, relevant
+files, risks, open questions). The plan is a draft: the user sees, edits and
+confirms it; only then are tasks created, through the same validation as a
+manual import.
+"""
+
+from __future__ import annotations
+
+import logging
+import shutil
+import threading
+import time
+from pathlib import Path
+from typing import TYPE_CHECKING, Any
+
+from aido.agents.base import AgentError, PlanRequest
+from aido.engine import backlog
+from aido.git.repo import GitError
+from aido.models import TaskStatus
+from aido.storage.engine import ConflictError, EventIn, ValidationFailed
+
+if TYPE_CHECKING:
+    from aido.engine.scheduler import Orchestrator
+
+logger = logging.getLogger("aido.planning")
+
+
+class PlanningService:
+    def __init__(self, orchestrator: Orchestrator) -> None:
+        self.orch = orchestrator
+        self.store = orchestrator.store
+        self._threads: dict[str, tuple[threading.Thread, threading.Event]] = {}
+        self._lock = threading.Lock()
+
+    def recover(self) -> None:
+        self.store.interrupt_running_plans()
+
+    def start(
+        self, project_id: str, request_text: str, context_text: str = "", *, wait: bool = False
+    ) -> dict[str, Any]:
+        settings, _ = self.store.get_settings(project_id)
+        harness = settings.planner_harness if settings.agent_mode == "real" else "mock-planner"
+        if settings.agent_mode == "real" and self.orch.catalog is not None:
+            problem = self.orch.catalog.check_selection(
+                settings.planner_harness, settings.planner_model, settings.planner_effort
+            )
+            if problem:
+                raise ValidationFailed(f"Planer: {problem}")
+        agents = self.orch.agents_for(settings)  # raises if real calls are disabled
+        if agents.planner is None:
+            raise ValidationFailed("Für diese Einstellungen ist kein Planer verfügbar.")
+        plan = self.store.create_plan(
+            project_id,
+            request_text=request_text,
+            context_text=context_text,
+            harness=harness,
+            model=settings.planner_model if settings.agent_mode == "real" else None,
+            effort=settings.planner_effort if settings.agent_mode == "real" else None,
+        )
+        cancel = threading.Event()
+        thread = threading.Thread(
+            target=self._run, args=(plan["id"], cancel), name=f"aido-plan-{plan['id']}", daemon=True
+        )
+        with self._lock:
+            self._threads[plan["id"]] = (thread, cancel)
+        thread.start()
+        if wait:
+            thread.join()
+        return self.store.get_plan(plan["id"])
+
+    def cancel(self, plan_id: str) -> dict[str, Any]:
+        with self._lock:
+            entry = self._threads.get(plan_id)
+        if entry is not None:
+            entry[1].set()
+        return self.store.get_plan(plan_id)
+
+    def _run(self, plan_id: str, cancel: threading.Event) -> None:
+        plan = self.store.get_plan(plan_id)
+        project_id = plan["project_id"]
+        settings, _ = self.store.get_settings(project_id)
+        checkout = self.orch.data_dir / "checkouts" / f"plan-{plan_id}"
+        log = self.orch.data_dir / "logs" / "plans" / f"{plan_id}.log"
+        stream = log.with_suffix(".jsonl")
+        repo = self.orch._git(Path(self.store.project_path(project_id)))  # noqa: SLF001
+        started = time.monotonic()
+        try:
+            self.store.update_plan(plan_id, stream_path=str(stream))
+            base = settings.base_branch or repo.current_branch() or "HEAD"
+            sha = repo.rev_parse(f"refs/heads/{base}" if base != "HEAD" else "HEAD")
+            self.orch._fresh_checkout(repo, checkout, sha)  # noqa: SLF001
+            existing = [
+                f"{t.key}: {t.title} ({t.status.value})"
+                for t in self.store.list_tasks(project_id)
+                if t.status is not TaskStatus.CANCELLED
+            ]
+            request = PlanRequest(
+                project_name=Path(self.store.project_path(project_id)).name,
+                repo=checkout,
+                request_text=plan["request_text"],
+                context_text=plan["context_text"],
+                existing_tasks=tuple(existing[:100]),
+                model=plan["requested_model"],
+                effort=plan["effort"],
+                timeout_seconds=settings.planner_timeout_minutes * 60,
+                log_path=log,
+                stream_path=stream,
+                work_dir=self.orch.data_dir / "checkouts" / f"plan-{plan_id}-io",
+                isolation=settings.isolation,
+                cancel=cancel,
+            )
+            planner = self.orch.agents_for(settings).planner
+            assert planner is not None  # noqa: S101 - checked in start()
+            result = planner.plan(request)
+        except AgentError as exc:
+            status = "cancelled" if cancel.is_set() else "failed"
+            self.store.update_plan(
+                plan_id,
+                status=status,
+                error=f"{exc}",
+                usage=exc.usage,
+                finished_at=_now(),
+            )
+            self._event(project_id, plan_id, "plan_failed", f"planning {status}: {exc}")
+            return
+        except (GitError, OSError, ConflictError) as exc:
+            self.store.update_plan(plan_id, status="failed", error=str(exc), finished_at=_now())
+            self._event(project_id, plan_id, "plan_failed", f"planning failed: {exc}")
+            return
+        finally:
+            try:
+                repo.remove_worktree(checkout)
+            except GitError:
+                logger.info("could not remove planning checkout %s", checkout)
+            shutil.rmtree(checkout, ignore_errors=True)
+        if result.rate_limits:
+            self.store.add_quota_snapshot(plan["harness"], result.rate_limits)
+        usage = dict(result.usage or {})
+        usage["duration_seconds"] = round(time.monotonic() - started, 1)
+        self.store.update_plan(
+            plan_id,
+            status="ready",
+            result=result.plan,
+            session_id=result.session_id,
+            usage=usage,
+            finished_at=_now(),
+        )
+        self._event(
+            project_id,
+            plan_id,
+            "plan_ready",
+            f"plan with {len(result.plan.get('tasks') or [])} task(s) is ready for review",
+        )
+
+    def preview(self, plan_id: str, tasks: list[dict[str, Any]] | None = None) -> dict[str, Any]:
+        plan = self.store.get_plan(plan_id)
+        if plan["status"] not in ("ready", "applied"):
+            raise ConflictError(f"plan is {plan['status']}")
+        source = {"tasks": tasks} if tasks is not None else (plan["result"] or {})
+        items, issues = backlog.items_from_plan(source)
+        return backlog.preview(items, issues, self.store.list_tasks(plan["project_id"]))
+
+    def apply(self, plan_id: str, tasks: list[dict[str, Any]] | None = None) -> dict[str, Any]:
+        plan = self.store.get_plan(plan_id)
+        if plan["status"] != "ready":
+            raise ConflictError(f"plan is {plan['status']}")
+        result = self.preview(plan_id, tasks)
+        if not result["can_import"]:
+            errors = [i["message"] for i in result["issues"] if i["level"] == "error"]
+            raise ValidationFailed("; ".join(errors) or "nothing to create")
+        created = self.store.create_tasks_bulk(plan["project_id"], backlog.bulk_items(result))
+        keys = [t.key for t in created]
+        if tasks is not None:
+            edited = dict(plan["result"] or {})
+            edited["tasks"] = tasks
+            self.store.update_plan(plan_id, result=edited)
+        self.store.update_plan(
+            plan_id, expected_status="ready", status="applied", applied_keys=keys
+        )
+        self._event(plan["project_id"], plan_id, "plan_applied", f"plan applied: {', '.join(keys)}")
+        return {"created": keys, "plan": self.store.get_plan(plan_id)}
+
+    def discard(self, plan_id: str) -> dict[str, Any]:
+        return self.store.update_plan(
+            plan_id, expected_status=("ready", "failed", "cancelled"), status="discarded"
+        )
+
+    def _event(self, project_id: str, plan_id: str, kind: str, message: str) -> None:
+        self.store.add_event(project_id, EventIn(kind, message, payload={"plan_id": plan_id}))
+
+
+def _now() -> Any:
+    from datetime import UTC, datetime
+
+    return datetime.now(UTC).replace(microsecond=0)

@@ -3,6 +3,10 @@
 The gate never trusts agent prose. It reads the actual branch tip from Git,
 AIDO's own test execution records and structured review records, all bound to
 the full SHA. A review or test of H says nothing about H2.
+
+A reviewer of the same harness as the worker is accepted (the user chose it);
+it always works in a fresh session on a frozen checkout, and the record says
+``independence="same-provider"`` so reports show the weaker independence.
 """
 
 from __future__ import annotations
@@ -16,7 +20,10 @@ from aido.models import BLOCKING_SEVERITIES, Finding, ReviewRecord, TestRecord, 
 Outcome = Literal["approved", "changes_requested", "pending", "blocked"]
 
 # Which reviewer harnesses each agent mode accepts. Mock reviews never count for real runs.
-ACCEPTED_REVIEWERS = {"mock": frozenset({"mock-reviewer"}), "real": frozenset({"codex-cli"})}
+ACCEPTED_REVIEWERS = {
+    "mock": frozenset({"mock-reviewer"}),
+    "real": frozenset({"codex-cli", "claude-code"}),
+}
 
 
 @dataclass(frozen=True)
@@ -35,7 +42,6 @@ def evaluate_gate(
     reviews: Sequence[ReviewRecord],
     required_roles: Sequence[str],
     agent_mode: str,
-    worker_harness: str,
     settings_version: int,
 ) -> GateDecision:
     if branch_tip != sha:
@@ -75,8 +81,6 @@ def evaluate_gate(
             return GateDecision(
                 "blocked", (f"review by {review.harness!r} is not accepted in {agent_mode} mode",)
             )
-        if review.harness == worker_harness:
-            return GateDecision("blocked", ("reviewer is not independent of the worker",))
         blocking = [f for f in review.findings if f.severity in BLOCKING_SEVERITIES]
         if review.verdict is Verdict.APPROVED and not blocking:
             reasons.append(f"{role} ({review.harness}) approved {sha}")

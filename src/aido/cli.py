@@ -3,7 +3,10 @@
 from __future__ import annotations
 
 import contextlib
+import json
+import os
 import time
+from pathlib import Path
 from typing import Annotated
 
 import typer
@@ -159,6 +162,43 @@ def scheduler() -> None:
     finally:
         service.stop()
     typer.echo("AIDO scheduler stopped.")
+
+
+@app.command("sandbox-test")
+def sandbox_test() -> None:
+    """Run the approved tests of the current task inside the verified sandbox.
+
+    Meant for the implementing agent, which may call exactly this command. It
+    takes no arguments: what runs is defined by a file AIDO wrote outside the
+    worktree (``AIDO_SANDBOX_SPEC``), so the agent cannot change the command.
+    """
+    from aido.agents.process import LaunchError, minimal_env, run_process
+
+    spec_path = os.environ.get("AIDO_SANDBOX_SPEC", "")
+    try:
+        root = (default_paths().data_dir / "selftest").resolve()
+        path = Path(spec_path).resolve()
+        if not spec_path or path.parent != root or path.suffix != ".json":
+            raise ValueError("no sandbox test is prepared for this session")
+        spec = json.loads(path.read_text(encoding="utf-8"))
+        argv = [str(a) for a in spec["argv"]]
+        if "sandbox" not in argv[:4] or "--" not in argv:
+            raise ValueError("the prepared command is not a sandboxed command")
+        result = run_process(
+            argv,
+            cwd=Path(spec["cwd"]),
+            timeout=float(spec.get("timeout", 900)),
+            env=minimal_env(extra={"PYTHONDONTWRITEBYTECODE": "1", "CI": "1"}),
+        )
+    except (ConfigError, OSError, ValueError, KeyError, LaunchError) as exc:
+        typer.echo(f"aido sandbox-test: {exc}", err=True)
+        raise typer.Exit(code=2) from None
+    typer.echo(result.stdout, nl=False)
+    typer.echo(result.stderr, nl=False, err=True)
+    if result.timed_out:
+        typer.echo("aido sandbox-test: tests timed out", err=True)
+        raise typer.Exit(code=124)
+    raise typer.Exit(code=result.exit_code or 0)
 
 
 def _format_check(result: CheckResult) -> str:

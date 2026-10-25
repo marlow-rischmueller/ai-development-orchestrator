@@ -11,7 +11,7 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 from aido.agents.base import AgentError, ReviewRequest, ReviewResult, WorkerRequest, WorkerResult
-from aido.agents.mock import MockReviewer, MockWorker
+from aido.agents.mock import MockPlanner, MockReviewer, MockWorker
 from aido.engine.scheduler import AgentSet, Orchestrator
 from aido.engine.service import SchedulerService
 from aido.engine.testrun import TestOutcome
@@ -148,6 +148,8 @@ def make_env(
     reviewer: ScriptedReviewer | None = None,
     tests: FakeTestRunner | None = None,
     allow_real: bool = False,
+    sandbox_runner: FakeTestRunner | None = None,
+    sandbox: object = None,
     **settings: object,
 ) -> Env:
     repo = make_repo(tmp / "project")
@@ -155,7 +157,11 @@ def make_env(
     database = initialize_database(data_dir)
     project = ProjectStore(database).add("demo", repo)
     store = EngineStore(database)
-    values: dict[str, object] = {"test_command_id": "python-unittest", "trusted_local_code": True}
+    values: dict[str, object] = {
+        "test_command_id": "python-unittest",
+        "trusted_local_code": True,
+        "isolation": "none",
+    }
     values.update(settings)
     store.update_settings(project.id, ProjectSettings.model_validate(values), 1)
     clock = FakeClock()
@@ -167,10 +173,12 @@ def make_env(
         store=store,
         data_dir=data_dir,
         test_commands=TEST_COMMANDS,
-        agents=lambda _settings: AgentSet(worker=worker, reviewer=reviewer),
+        agents=lambda _settings: AgentSet(worker=worker, reviewer=reviewer, planner=MockPlanner()),
         test_runner=tests,
         git=lambda path: GitRepo(path, hooks_dir=hooks),
         allow_real_agent_calls=allow_real,
         clock=clock,
+        sandbox=sandbox,
+        sandbox_runner=sandbox_runner,
     )
     return Env(tmp, repo, store, orchestrator, project.id, clock, worker, reviewer, tests)
