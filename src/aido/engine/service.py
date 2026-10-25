@@ -14,6 +14,7 @@ import logging
 import os
 import socket
 import threading
+import time
 import uuid
 from datetime import timedelta
 
@@ -26,6 +27,7 @@ logger = logging.getLogger("aido.scheduler")
 LEASE_SCOPE = "scheduler"
 LEASE_TTL = timedelta(seconds=90)
 HEARTBEAT_SECONDS = 15.0
+STOP_POLL_SECONDS = 2.0
 IDLE_SECONDS = 2.0
 
 
@@ -120,10 +122,13 @@ class SchedulerService:
 
     def _watch(self) -> None:
         store = self.orchestrator.store
-        while not self._stop.wait(min(HEARTBEAT_SECONDS, 2.0)):
+        last_renewal = 0.0
+        while not self._stop.wait(STOP_POLL_SECONDS):
             try:
-                if self.holds_lease:
+                now = time.monotonic()
+                if self.holds_lease and now - last_renewal >= HEARTBEAT_SECONDS:
                     store.acquire_lease(LEASE_SCOPE, self.owner_id, LEASE_TTL)
+                    last_renewal = now
                 if any(r.control is RunControl.STOP_NOW for r in store.open_runs()):
                     self._cancel.set()
             except StorageError as exc:
