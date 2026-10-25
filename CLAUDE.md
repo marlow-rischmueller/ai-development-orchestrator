@@ -18,9 +18,12 @@ specification, takes precedence over the older `tasks/TASK-00X.md` plans for sco
 - Keep AIDO bound to 127.0.0.1 by default. Never expose an unauthenticated command-execution API.
 - Never commit secrets, local databases, logs, runtime state or virtual environments.
 - For real agent calls require explicit opt-in; mock/fake mode is default in tests.
-- Development of AIDO itself: local commits on the feature branch are allowed without asking.
-  No push, no changes to `main`, no destructive git operations (force-push, reset --hard, branch
-  deletion) and no deployments without explicit approval.
+- Development of AIDO itself (user approval 2026-10-25): commits, own feature branches, pushing
+  own feature branches, creating/updating PRs and local merges of own sub-branches into
+  `feat/autonomous-orchestrator` are allowed without asking. Never change or merge `main`, never
+  auto-merge PRs, force-push, delete remote branches, release or deploy without explicit
+  approval. Never ignore failing tests or critical review findings. Never hand GitHub
+  credentials to agents.
 - AIDO at runtime may commit on `aido/task/*` branches and fast-forward `aido/integration/*`
   branches it created; it never modifies the project's base branch (`main`) by default.
 - Run the applicable tests and report results honestly.

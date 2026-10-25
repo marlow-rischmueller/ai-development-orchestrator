@@ -271,7 +271,8 @@ def test_serve_refuses_unexpected_trigger(
     db = isolated_aido_env / "aido.db"
     with sqlite3.connect(db) as conn:
         conn.execute(
-            "INSERT INTO projects VALUES ('id1', 'kept', '/existing/repo', '2026-01-01T00:00:00')"
+            "INSERT INTO projects (id, name, local_path, created_at) "
+            "VALUES ('id1', 'kept', '/existing/repo', '2026-01-01T00:00:00')"
         )
         conn.execute(
             "CREATE TRIGGER block_inserts BEFORE INSERT ON projects "

@@ -1,0 +1,319 @@
+"""Domain types shared by storage, engine, agents and web layer."""
+
+from __future__ import annotations
+
+import re
+from dataclasses import dataclass, field
+from datetime import datetime
+from enum import StrEnum
+from typing import Any, Literal
+
+from pydantic import BaseModel, ConfigDict, Field, StrictBool, field_validator
+
+# Model names and effort levels end up on agent command lines; keep them boring.
+SAFE_TOKEN_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:\-\[\]]{0,63}")
+COMMAND_ID_RE = re.compile(r"[a-z0-9][a-z0-9_\-]{0,39}")
+CLAUDE_EFFORTS = ("low", "medium", "high", "xhigh", "max")
+CODEX_EFFORTS = ("minimal", "low", "medium", "high", "xhigh")
+
+
+class TaskStatus(StrEnum):
+    QUEUED = "queued"
+    IMPLEMENTING = "implementing"
+    TESTING = "testing"
+    REVIEWING = "reviewing"
+    CHANGES_REQUESTED = "changes_requested"
+    CORRECTING = "correcting"
+    APPROVED = "approved"
+    INTEGRATING = "integrating"
+    INTEGRATED = "integrated"
+    COMPLETED = "completed"
+    BLOCKED = "blocked"
+    CANCELLED = "cancelled"
+
+
+# Statuses in which a task is owned by a run and must be driven to an end state.
+ACTIVE_TASK_STATUSES = frozenset(
+    {
+        TaskStatus.IMPLEMENTING,
+        TaskStatus.TESTING,
+        TaskStatus.REVIEWING,
+        TaskStatus.CHANGES_REQUESTED,
+        TaskStatus.CORRECTING,
+        TaskStatus.APPROVED,
+        TaskStatus.INTEGRATING,
+        TaskStatus.INTEGRATED,
+    }
+)
+# A dependency counts as satisfied only once its code is on the integration branch.
+DONE_TASK_STATUSES = frozenset({TaskStatus.INTEGRATED, TaskStatus.COMPLETED})
+
+
+class RunState(StrEnum):
+    RUNNING = "running"
+    PAUSED = "paused"
+    WAITING_LIMIT = "waiting_limit"
+    WAITING_WINDOW = "waiting_window"
+    STOPPED = "stopped"
+    NEEDS_USER = "needs_user"
+    COMPLETED = "completed"
+    CANCELLED = "cancelled"
+
+
+OPEN_RUN_STATES = frozenset(
+    {
+        RunState.RUNNING,
+        RunState.PAUSED,
+        RunState.WAITING_LIMIT,
+        RunState.WAITING_WINDOW,
+        RunState.STOPPED,
+        RunState.NEEDS_USER,
+    }
+)
+
+
+class RunControl(StrEnum):
+    NONE = "none"
+    PAUSE = "pause"
+    STOP_AFTER_CURRENT = "stop_after_current"
+    STOP_NOW = "stop_now"
+
+
+class ErrorCategory(StrEnum):
+    RATE_LIMIT = "rate_limit"
+    WEEKLY_LIMIT = "weekly_limit"
+    AUTH_EXPIRED = "auth_expired"
+    NETWORK_ERROR = "network_error"
+    TOOL_CRASH = "tool_crash"
+    TIMEOUT = "timeout"
+    CANCELLED = "cancelled"
+    POLICY_BLOCK = "policy_block"
+    BAD_OUTPUT = "bad_output"
+    UNKNOWN = "unknown"
+
+
+LIMIT_CATEGORIES = frozenset({ErrorCategory.RATE_LIMIT, ErrorCategory.WEEKLY_LIMIT})
+# Errors a human has to fix; retrying would only burn quota.
+USER_ACTION_CATEGORIES = frozenset({ErrorCategory.AUTH_EXPIRED, ErrorCategory.POLICY_BLOCK})
+
+
+class Verdict(StrEnum):
+    APPROVED = "approved"
+    CHANGES_REQUESTED = "changes_requested"
+    REVIEW_FAILED = "review_failed"
+    UNKNOWN = "unknown"
+
+
+Severity = Literal["critical", "high", "medium", "low", "info"]
+BLOCKING_SEVERITIES = frozenset({"critical", "high"})
+
+
+class Finding(BaseModel):
+    model_config = ConfigDict(extra="ignore", frozen=True)
+
+    severity: Severity = "medium"
+    file: str = ""
+    line: int | None = None
+    title: str = Field(default="", max_length=500)
+    explanation: str = Field(default="", max_length=8000)
+
+    def dedup_key(self) -> tuple[str, int | None, str]:
+        return (self.file.strip().replace("\\", "/"), self.line, self.title.strip().lower())
+
+
+AgentMode = Literal["mock", "real"]
+ReviewProfile = Literal["single-review"]
+
+
+class ProjectSettings(BaseModel):
+    """Per-project settings, validated on every write; versioned for conflict detection."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    base_branch: str = Field(default="", max_length=200)  # "" = branch checked out at run start
+    agent_mode: AgentMode = "mock"
+    test_command_id: str | None = None
+    # Explicit confirmation that agent-written code may run on this machine without isolation.
+    trusted_local_code: StrictBool = False
+    review_profile: ReviewProfile = "single-review"
+    max_correction_rounds: int = Field(default=2, ge=0, le=3)
+    max_technical_retries: int = Field(default=2, ge=0, le=5)
+    worker_model: str = "sonnet"
+    worker_effort: str = "high"
+    reviewer_model: str = "gpt-6.1-sol"
+    reviewer_effort: str = "high"
+    worker_timeout_minutes: int = Field(default=45, ge=1, le=240)
+    reviewer_timeout_minutes: int = Field(default=20, ge=1, le=120)
+    test_timeout_minutes: int = Field(default=15, ge=1, le=120)
+
+    @field_validator("worker_model", "reviewer_model")
+    @classmethod
+    def _safe_model(cls, value: str) -> str:
+        if not SAFE_TOKEN_RE.fullmatch(value):
+            raise ValueError("model name may only contain letters, digits and . _ : - [ ]")
+        return value
+
+    @field_validator("worker_effort")
+    @classmethod
+    def _worker_effort(cls, value: str) -> str:
+        if value not in CLAUDE_EFFORTS:
+            raise ValueError(f"worker effort must be one of {', '.join(CLAUDE_EFFORTS)}")
+        return value
+
+    @field_validator("reviewer_effort")
+    @classmethod
+    def _reviewer_effort(cls, value: str) -> str:
+        if value not in CODEX_EFFORTS:
+            raise ValueError(f"reviewer effort must be one of {', '.join(CODEX_EFFORTS)}")
+        return value
+
+    @field_validator("test_command_id")
+    @classmethod
+    def _command_id(cls, value: str | None) -> str | None:
+        if value is not None and not COMMAND_ID_RE.fullmatch(value):
+            raise ValueError("invalid test command id")
+        return value
+
+    @field_validator("base_branch")
+    @classmethod
+    def _branch(cls, value: str) -> str:
+        if value and not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._/\-]{0,199}", value):
+            raise ValueError("invalid branch name")
+        if ".." in value or value.endswith((".lock", "/")):
+            raise ValueError("invalid branch name")
+        return value
+
+
+class RunLimits(BaseModel):
+    """Optional bounds for a run (night mode). Times are local to ``timezone``."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    window_start: str | None = None  # "HH:MM"
+    window_end: str | None = None
+    timezone: str = "Europe/Berlin"
+    max_duration_minutes: int | None = Field(default=None, ge=1, le=7 * 24 * 60)
+    max_tasks: int | None = Field(default=None, ge=1, le=100)
+    deadline: datetime | None = None
+
+    @field_validator("window_start", "window_end")
+    @classmethod
+    def _hhmm(cls, value: str | None) -> str | None:
+        if value is None or value == "":
+            return None
+        if not re.fullmatch(r"([01]\d|2[0-3]):[0-5]\d", value):
+            raise ValueError("time must be HH:MM (24h)")
+        return value
+
+    @field_validator("timezone")
+    @classmethod
+    def _tz(cls, value: str) -> str:
+        from zoneinfo import ZoneInfo
+
+        try:
+            ZoneInfo(value)
+        except Exception as exc:  # ZoneInfoNotFoundError, ValueError
+            raise ValueError("unknown time zone") from exc
+        return value
+
+
+@dataclass(frozen=True)
+class Task:
+    id: str
+    project_id: str
+    key: str
+    title: str
+    description: str
+    acceptance: str
+    priority: int
+    position: int
+    status: TaskStatus
+    locked: bool
+    attempt: int
+    correction_rounds: int
+    technical_retries: int
+    run_id: str | None
+    branch: str | None
+    worktree_path: str | None
+    base_sha: str | None
+    head_sha: str | None
+    integrated_sha: str | None
+    feedback: list[Finding] | None
+    status_reason: str | None
+    created_at: datetime
+    updated_at: datetime
+    depends_on: tuple[str, ...] = ()
+
+
+@dataclass(frozen=True)
+class Run:
+    id: str
+    project_id: str
+    state: RunState
+    control: RunControl
+    settings: ProjectSettings
+    settings_version: int
+    limits: RunLimits
+    base_branch: str
+    base_sha: str
+    integration_branch: str
+    integration_sha: str
+    active_task_id: str | None
+    resume_at: datetime | None
+    state_reason: str | None
+    tasks_completed: int
+    started_at: datetime
+    updated_at: datetime
+    finished_at: datetime | None
+
+    @property
+    def is_open(self) -> bool:
+        return self.finished_at is None
+
+
+@dataclass(frozen=True)
+class ReviewRecord:
+    id: str
+    task_id: str
+    run_id: str
+    attempt: int
+    reviewer_role: str
+    harness: str
+    requested_model: str | None
+    observed_model: str | None
+    effort: str | None
+    session_id: str | None
+    reviewed_sha: str
+    verdict: Verdict
+    summary: str
+    findings: list[Finding]
+    profile: str
+    settings_version: int
+    created_at: datetime
+
+
+@dataclass(frozen=True)
+class TestRecord:
+    id: str
+    task_id: str
+    run_id: str
+    sha: str
+    command_id: str
+    argv: list[str]
+    status: str  # passed, failed, error, timeout
+    exit_code: int | None
+    log_path: str | None
+    started_at: datetime
+    finished_at: datetime
+
+
+@dataclass(frozen=True)
+class Event:
+    id: int
+    project_id: str
+    run_id: str | None
+    task_id: str | None
+    type: str
+    message: str
+    payload: dict[str, Any] = field(default_factory=dict)
+    observed_at: datetime | None = None

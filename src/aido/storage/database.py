@@ -63,6 +63,171 @@ MIGRATIONS: tuple[tuple[str, ...], ...] = (
         )
         """,
     ),
+    # 1 -> 2: task engine (tasks, dependencies, runs, agent calls, revisions,
+    # test executions, reviews, events, leases, checkpoints) and project settings.
+    (
+        "ALTER TABLE projects ADD COLUMN settings_json TEXT NOT NULL DEFAULT '{}'",
+        "ALTER TABLE projects ADD COLUMN settings_version INTEGER NOT NULL DEFAULT 1",
+        """
+        CREATE TABLE tasks (
+            id TEXT PRIMARY KEY,
+            project_id TEXT NOT NULL REFERENCES projects (id),
+            key TEXT NOT NULL,
+            title TEXT NOT NULL,
+            description TEXT NOT NULL,
+            acceptance TEXT NOT NULL,
+            priority INTEGER NOT NULL,
+            position INTEGER NOT NULL,
+            status TEXT NOT NULL,
+            locked INTEGER NOT NULL DEFAULT 0,
+            attempt INTEGER NOT NULL DEFAULT 0,
+            correction_rounds INTEGER NOT NULL DEFAULT 0,
+            technical_retries INTEGER NOT NULL DEFAULT 0,
+            run_id TEXT,
+            branch TEXT,
+            worktree_path TEXT,
+            base_sha TEXT,
+            head_sha TEXT,
+            integrated_sha TEXT,
+            feedback_json TEXT,
+            status_reason TEXT,
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL,
+            UNIQUE (project_id, key)
+        )
+        """,
+        """
+        CREATE TABLE task_dependencies (
+            task_id TEXT NOT NULL REFERENCES tasks (id),
+            depends_on_task_id TEXT NOT NULL REFERENCES tasks (id),
+            PRIMARY KEY (task_id, depends_on_task_id)
+        )
+        """,
+        """
+        CREATE TABLE runs (
+            id TEXT PRIMARY KEY,
+            project_id TEXT NOT NULL REFERENCES projects (id),
+            state TEXT NOT NULL,
+            control TEXT NOT NULL DEFAULT 'none',
+            settings_json TEXT NOT NULL,
+            limits_json TEXT NOT NULL,
+            base_branch TEXT NOT NULL,
+            base_sha TEXT NOT NULL,
+            integration_branch TEXT NOT NULL,
+            integration_sha TEXT NOT NULL,
+            active_task_id TEXT,
+            resume_at TEXT,
+            state_reason TEXT,
+            tasks_completed INTEGER NOT NULL DEFAULT 0,
+            started_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL,
+            finished_at TEXT
+        )
+        """,
+        "CREATE UNIQUE INDEX runs_one_open_per_project ON runs (project_id) "
+        "WHERE finished_at IS NULL",
+        """
+        CREATE TABLE agent_calls (
+            id TEXT PRIMARY KEY,
+            run_id TEXT NOT NULL REFERENCES runs (id),
+            task_id TEXT NOT NULL REFERENCES tasks (id),
+            idempotency_key TEXT NOT NULL UNIQUE,
+            role TEXT NOT NULL,
+            harness TEXT NOT NULL,
+            requested_model TEXT,
+            observed_model TEXT,
+            effort TEXT,
+            session_id TEXT,
+            status TEXT NOT NULL,
+            error_category TEXT,
+            error_detail TEXT,
+            exit_code INTEGER,
+            log_path TEXT,
+            started_at TEXT NOT NULL,
+            finished_at TEXT
+        )
+        """,
+        """
+        CREATE TABLE revisions (
+            id TEXT PRIMARY KEY,
+            task_id TEXT NOT NULL REFERENCES tasks (id),
+            run_id TEXT NOT NULL REFERENCES runs (id),
+            attempt INTEGER NOT NULL,
+            kind TEXT NOT NULL,
+            base_sha TEXT NOT NULL,
+            head_sha TEXT NOT NULL,
+            branch TEXT NOT NULL,
+            created_at TEXT NOT NULL,
+            UNIQUE (task_id, attempt)
+        )
+        """,
+        """
+        CREATE TABLE test_executions (
+            id TEXT PRIMARY KEY,
+            task_id TEXT NOT NULL REFERENCES tasks (id),
+            run_id TEXT NOT NULL REFERENCES runs (id),
+            sha TEXT NOT NULL,
+            command_id TEXT NOT NULL,
+            argv_json TEXT NOT NULL,
+            status TEXT NOT NULL,
+            exit_code INTEGER,
+            log_path TEXT,
+            started_at TEXT NOT NULL,
+            finished_at TEXT NOT NULL
+        )
+        """,
+        """
+        CREATE TABLE reviews (
+            id TEXT PRIMARY KEY,
+            task_id TEXT NOT NULL REFERENCES tasks (id),
+            run_id TEXT NOT NULL REFERENCES runs (id),
+            attempt INTEGER NOT NULL,
+            reviewer_role TEXT NOT NULL,
+            harness TEXT NOT NULL,
+            requested_model TEXT,
+            observed_model TEXT,
+            effort TEXT,
+            session_id TEXT,
+            reviewed_sha TEXT NOT NULL,
+            verdict TEXT NOT NULL,
+            summary TEXT NOT NULL,
+            findings_json TEXT NOT NULL,
+            profile TEXT NOT NULL,
+            settings_version INTEGER NOT NULL,
+            created_at TEXT NOT NULL
+        )
+        """,
+        """
+        CREATE TABLE events (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            project_id TEXT NOT NULL,
+            run_id TEXT,
+            task_id TEXT,
+            dedup_key TEXT NOT NULL UNIQUE,
+            type TEXT NOT NULL,
+            message TEXT NOT NULL,
+            payload_json TEXT NOT NULL,
+            observed_at TEXT NOT NULL
+        )
+        """,
+        "CREATE INDEX events_by_run ON events (run_id, id)",
+        """
+        CREATE TABLE leases (
+            scope TEXT PRIMARY KEY,
+            owner_id TEXT NOT NULL,
+            expires_at TEXT NOT NULL,
+            heartbeat_at TEXT NOT NULL
+        )
+        """,
+        """
+        CREATE TABLE checkpoints (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            run_id TEXT NOT NULL REFERENCES runs (id),
+            payload_json TEXT NOT NULL,
+            created_at TEXT NOT NULL
+        )
+        """,
+    ),
 )
 SCHEMA_VERSION = len(MIGRATIONS)
 

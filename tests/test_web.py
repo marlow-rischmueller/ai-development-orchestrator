@@ -17,6 +17,7 @@ from aido.config import AidoConfig, default_paths
 from aido.doctor import CheckResult, Status
 from aido.git import WorktreeError
 from aido.storage import initialize_database
+from aido.storage.database import SCHEMA_VERSION
 from aido.web.app import allowed_origins, create_app, parse_host_header, parse_origin
 
 LOCAL_BASE_URL = "http://127.0.0.1:8000"  # must match the make_client fixture
@@ -146,7 +147,7 @@ def test_config_endpoint_exposes_only_whitelisted_settings(
     assert data["config_file_found"] is False
     assert data["data_dir"] == str(isolated_aido_env)
     assert data["database_file"] == str(isolated_aido_env / "aido.db")
-    assert data["schema_version"] == 1
+    assert data["schema_version"] == SCHEMA_VERSION
 
 
 def test_no_secrets_in_any_response(

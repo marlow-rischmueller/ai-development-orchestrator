@@ -591,7 +591,10 @@ def test_primary_key_collision_is_not_reported_as_duplicate(
 
 # --- verification before, during and after migrations --------------------------
 
-# Test-only version-2 migration that changes existing user data (Codex scenario).
+# The real current schema version; tests stack a test-only migration on top.
+CURRENT = SCHEMA_VERSION
+
+# Test-only next-version migration that changes existing user data (Codex scenario).
 V2_VIEW = "CREATE VIEW project_names AS SELECT name FROM projects"
 V2_DATA = "UPDATE projects SET name = 'migrated'"
 HARMLESS_TRIGGER = "CREATE TRIGGER audit_delete AFTER DELETE ON projects BEGIN SELECT 1; END"
@@ -661,7 +664,7 @@ def test_valid_older_database_is_migrated(data_dir: Path, monkeypatch: pytest.Mo
     db_path = v1_database_with_project(data_dir)
     apply_v2(monkeypatch)
     database = initialize_database(data_dir)
-    assert read_version(db_path) == (2, APPLICATION_ID)
+    assert read_version(db_path) == (CURRENT + 1, APPLICATION_ID)
     assert "project_names" in table_names(db_path)
     assert project_names(db_path) == ["migrated"]
     with database.connect() as conn:
@@ -671,7 +674,7 @@ def test_valid_older_database_is_migrated(data_dir: Path, monkeypatch: pytest.Mo
 def test_codex_case_unexpected_trigger_is_rejected_before_migration(
     data_dir: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Version-1 database with an unexpected trigger and a data-changing v2 migration."""
+    """Current-version database with an unexpected trigger and a data-changing v2 migration."""
     db_path = v1_database_with_project(data_dir)
     with raw_sqlite(db_path) as conn:
         conn.execute(HARMLESS_TRIGGER)
@@ -680,12 +683,12 @@ def test_codex_case_unexpected_trigger_is_rejected_before_migration(
     statements = trace_statements(monkeypatch)
     with pytest.raises(StorageError, match="unexpected trigger 'audit_delete'") as excinfo:
         initialize_database(data_dir)
-    assert "schema version 1 is inconsistent" in str(excinfo.value)
+    assert f"schema version {CURRENT} is inconsistent" in str(excinfo.value)
     # Rejected before the migration: none of its statements ever ran.
     assert not any(V2_VIEW in s or V2_DATA in s for s in statements)
     assert not any(s.startswith("BEGIN") for s in statements)
     assert db_path.read_bytes() == before
-    assert read_version(db_path) == (1, APPLICATION_ID)
+    assert read_version(db_path) == (CURRENT, APPLICATION_ID)
     assert "project_names" not in table_names(db_path)
     assert project_names(db_path) == ["original"]
 
@@ -709,12 +712,12 @@ def test_older_database_with_extra_objects_is_rejected_before_migration(
     before = db_path.read_bytes()
     apply_v2(monkeypatch)
     statements = trace_statements(monkeypatch)
-    with pytest.raises(StorageError, match="schema version 1 is inconsistent") as excinfo:
+    with pytest.raises(StorageError, match=f"schema version {CURRENT} is inconsistent") as excinfo:
         initialize_database(data_dir)
     assert message in str(excinfo.value)
     assert not any(V2_DATA in s for s in statements)
     assert db_path.read_bytes() == before
-    assert read_version(db_path) == (1, APPLICATION_ID)
+    assert read_version(db_path) == (CURRENT, APPLICATION_ID)
     assert project_names(db_path) == ["original"]
 
 
@@ -756,7 +759,7 @@ def test_failed_migration_keeps_version_and_data(
     with pytest.raises(StorageError, match="left unchanged"):
         initialize_database(data_dir)
     assert db_path.read_bytes() == before
-    assert read_version(db_path) == (1, APPLICATION_ID)
+    assert read_version(db_path) == (CURRENT, APPLICATION_ID)
     assert "project_names" not in table_names(db_path)
     assert project_names(db_path) == ["original"]
 
@@ -771,7 +774,7 @@ def test_failed_verification_after_migration_is_rolled_back(
 
     def failing_after_v2(conn: sqlite3.Connection) -> None:
         real_verify(conn)
-        if schema_version(conn) == 2:
+        if schema_version(conn) == CURRENT + 1:
             raise StorageError("simulated post-migration verification failure")
 
     monkeypatch.setattr(database_module, "verify_schema", failing_after_v2)
@@ -779,6 +782,21 @@ def test_failed_verification_after_migration_is_rolled_back(
         initialize_database(data_dir)
     assert "left unchanged" in str(excinfo.value)
     assert db_path.read_bytes() == before
-    assert read_version(db_path) == (1, APPLICATION_ID)
+    assert read_version(db_path) == (CURRENT, APPLICATION_ID)
     assert "project_names" not in table_names(db_path)
     assert project_names(db_path) == ["original"]
+
+
+def test_real_version_1_database_is_upgraded_without_losing_projects(data_dir: Path) -> None:
+    """A database written by AIDO 0.1.0 (schema 1) keeps its projects after the upgrade."""
+    first = database_module.MIGRATIONS[0]
+    make_database(data_dir, list(first), version=1)
+    db_path = data_dir / DB_FILE_NAME
+    with raw_sqlite(db_path) as conn:
+        conn.execute(
+            "INSERT INTO projects VALUES ('p1', 'legacy', '/legacy', '2026-01-01T00:00:00')"
+        )
+    database = initialize_database(data_dir)
+    assert read_version(db_path) == (SCHEMA_VERSION, APPLICATION_ID)
+    assert [p.name for p in ProjectStore(database).list()] == ["legacy"]
+    assert {"tasks", "runs", "reviews", "events"} <= set(table_names(db_path))
