@@ -167,6 +167,12 @@ function roleCard(role) {
     el("label", {}, "Anbieter", harnessSelect), el("label", {}, "Modell", modelSelect), el("p", { class: "small" }, status),
     el("label", {}, "Effort", effortSelect),
     el("p", { class: "muted small", text: harnessInfo(harness)?.note || "" }),
+    role === "worker" && harness === "codex-cli" && s().isolation === "sandbox"
+      ? el("p", { class: "warn small", text: "Codex als Worker ist mit der Sandbox nicht möglich: Codex 0.164 kann das Lesen persönlicher Dateien nicht sperren. Claude als Worker wählen oder für ein vertrauenswürdiges Projekt „Ohne Isolation“." })
+      : null,
+    role !== "worker" && harness === "codex-cli" && s().isolation === "sandbox"
+      ? el("p", { class: "muted small", text: "Mit Sandbox arbeitet Codex hier ohne Shell (führt nichts aus); AIDO gibt ihm die nötigen Dateiinhalte mit." })
+      : null,
     s().agent_mode === "real" ? check : null);
 }
 

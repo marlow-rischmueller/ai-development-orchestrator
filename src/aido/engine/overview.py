@@ -366,6 +366,27 @@ def attention(orch: Orchestrator, project_id: str) -> list[dict[str, Any]]:
                     ],
                 }
             )
+        if settings.isolation == "sandbox" and settings.worker_harness == "codex-cli":
+            from aido.agents.codex import NOT_ISOLATABLE
+
+            items.append(
+                {
+                    "id": "codex-worker-isolation",
+                    "severity": "action",
+                    "title": "Codex als Worker passt nicht zur Sandbox",
+                    "reason": NOT_ISOLATABLE,
+                    "task": None,
+                    "consequence": "Runs können nicht starten.",
+                    "actions": [
+                        {
+                            "action": "open:settings",
+                            "label": "Einstellungen öffnen",
+                            "explain": "Worker auf Claude Code stellen oder die "
+                            "Sicherheitsstufe ändern.",
+                        },
+                    ],
+                }
+            )
         if orch.catalog is not None:
             for role, label in (("worker", "Worker"), ("reviewer", "Reviewer")):
                 problem = orch.catalog.check_selection(

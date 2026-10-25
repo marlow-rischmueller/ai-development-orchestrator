@@ -5,14 +5,21 @@ prompt is read from stdin (``-``); ``--json`` gives the event stream for the
 live view and the token usage of every turn. On Windows the npm
 ``codex.cmd`` shim is bypassed and ``node codex.js`` is started directly.
 
-Sandboxing of the commands Codex runs:
+Sandboxing of the commands Codex runs (tested live, 2026-10-25):
 
-* isolated projects (``isolation="sandbox"``): AIDO's own permission profile
-  (``-c default_permissions=...`` plus ``-c permissions.<name>...``, see
-  ``aido.sandbox.backend``): the workspace readable (reviewer, planner) or
-  writable (worker), the runtime directories readable, nothing else, no
-  network. ``--sandbox`` is not passed because it would replace the profile.
-* otherwise the legacy modes ``--sandbox read-only`` / ``workspace-write``.
+* Codex's own sandbox modes ``--sandbox read-only`` / ``workspace-write``
+  block writes outside the workspace and the network, but not *reading*
+  personal files. Custom permission profiles with restricted reads, which
+  ``codex sandbox`` enforces, fail in ``codex exec`` on Windows (0.164: the
+  internal file helper starts without ``SYSTEMROOT``; the elevated backend
+  requires ``:root`` read access).
+* Isolated projects (``isolation="sandbox"``) therefore run the reviewer and
+  planner *without the shell tool* (``--disable shell_tool``): Codex cannot
+  execute anything, AIDO puts the changed files (review) or a project
+  overview (plan) into the prompt. Codex as *worker* is refused for isolated
+  projects, because it has to run commands.
+* Browser, computer-use, app and plugin tools are always disabled: AIDO's
+  agents do not need them (less attack surface, fewer context tokens).
 
 Reviews and plans are ``--ephemeral`` (fresh context, nothing stored); worker
 sessions are kept so a correction round can ``exec resume`` them.
@@ -55,11 +62,15 @@ from aido.agents.prompts import (
 )
 from aido.agents.transcript import codex_usage, json_lines
 from aido.models import ErrorCategory, Finding, Verdict
-from aido.sandbox.backend import profile_overrides
 
 Runner = Callable[..., ProcessResult]
-PROFILE_READ = "aido_agent_read_v1"
-PROFILE_WRITE = "aido_agent_write_v1"
+EXTRA_TOOLS = ("browser_use", "computer_use", "in_app_browser", "apps", "plugins")
+_FEATURES: dict[tuple[str, ...], frozenset[str]] = {}
+NOT_ISOLATABLE = (
+    "Codex als Worker lässt sich auf diesem System nicht vollständig isolieren (Codex-CLI "
+    "0.164 kann das Lesen persönlicher Dateien in 'exec' nicht sperren). Bitte Claude Code "
+    "als Worker wählen oder für ein vertrauenswürdiges Projekt 'Ohne Isolation'."
+)
 
 
 class _CodexBase:
@@ -71,10 +82,12 @@ class _CodexBase:
         command: Sequence[str] | None = None,
         runner: Runner = run_process,
         env: Mapping[str, str] | None = None,
+        features: Sequence[str] | None = None,
     ) -> None:
         self._command = list(command) if command else None
         self._runner = runner
         self._env = env
+        self._features = frozenset(features) if features is not None else None
 
     def command(self) -> list[str]:
         if self._command is None:
@@ -83,6 +96,25 @@ class _CodexBase:
             except LaunchError as exc:
                 raise AgentError(ErrorCategory.TOOL_CRASH, str(exc)) from exc
         return self._command
+
+    def features(self) -> frozenset[str]:
+        """Feature flags this Codex version knows (``codex features list``, cached)."""
+        if self._features is None:
+            key = tuple(self.command())
+            if key not in _FEATURES:
+                try:
+                    result = self._runner(
+                        [*self.command(), "features", "list"],
+                        cwd=Path.cwd(),
+                        timeout=60,
+                        env=sanitized_env(self._env),
+                    )
+                    names = {line.split()[0] for line in result.stdout.splitlines() if line.strip()}
+                except (LaunchError, OSError):
+                    names = set()
+                _FEATURES[key] = frozenset(names)
+            self._features = _FEATURES[key]
+        return self._features
 
     def _refuse_api_keys(self) -> None:
         if names := api_key_violations(self._env):
@@ -105,21 +137,24 @@ class _CodexBase:
             )
         raise AgentError(ErrorCategory.AUTH_EXPIRED, "Codex CLI is not logged in with ChatGPT")
 
-    @staticmethod
-    def sandbox_args(
-        isolation: str, access: str, workspace: Path, read_roots: Sequence[Path]
-    ) -> list[str]:
-        if isolation == "sandbox":
-            name = PROFILE_WRITE if access == "write" else PROFILE_READ
-            return [
-                "-c",
-                f'default_permissions="{name}"',
-                *profile_overrides(name, access, read_roots, workspace),
-                "-c",
-                'approval_policy="never"',
-            ]
+    def sandbox_args(self, isolation: str, access: str) -> list[str]:
         mode = "workspace-write" if access == "write" else "read-only"
-        return ["--sandbox", mode, "-c", 'approval_policy="never"']
+        argv = ["--sandbox", mode, "-c", 'approval_policy="never"']
+        known = self.features()
+        for name in EXTRA_TOOLS:
+            if name in known:
+                argv += ["--disable", name]
+        if isolation == "sandbox":
+            if access == "write":
+                raise AgentError(ErrorCategory.POLICY_BLOCK, NOT_ISOLATABLE)
+            if "shell_tool" not in known:
+                raise AgentError(
+                    ErrorCategory.POLICY_BLOCK,
+                    "Diese Codex-Version kann nicht ohne Shell laufen; isolierte Reviews und "
+                    "Planungen mit Codex sind daher nicht möglich.",
+                )
+            argv += ["--disable", "shell_tool"]
+        return argv
 
     @staticmethod
     def model_args(model: str | None, effort: str | None) -> list[str]:
@@ -154,7 +189,7 @@ class _CodexBase:
         argv = [
             *self.command(),
             "exec",
-            *self.sandbox_args(isolation, "read", cwd, read_roots),
+            *self.sandbox_args(isolation, "read"),
             "-C",
             str(cwd),
             "--ephemeral",
@@ -193,7 +228,7 @@ class CodexReviewer(_CodexBase):
         return [
             *self.command(),
             "exec",
-            *self.sandbox_args(request.isolation, "read", request.checkout, request.read_roots),
+            *self.sandbox_args(request.isolation, "read"),
             "-C",
             str(request.checkout),
             "--ephemeral",
@@ -280,9 +315,7 @@ class CodexWorker(_CodexBase):
     live_messages = False
 
     def build_argv(self, request: WorkerRequest, output: Path) -> list[str]:
-        sandbox = self.sandbox_args(
-            request.isolation, "write", request.worktree, request.read_roots
-        )
+        sandbox = self.sandbox_args(request.isolation, "write")
         common = ["--json", "--color", "never", "-o", str(output)]
         if request.resume_session_id:
             # `exec resume` keeps the session's working directory; -C/--sandbox do not apply.

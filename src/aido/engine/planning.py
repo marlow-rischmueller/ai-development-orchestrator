@@ -98,8 +98,12 @@ class PlanningService:
                 for t in self.store.list_tasks(project_id)
                 if t.status is not TaskStatus.CANCELLED
             ]
+            overview = ""
+            if plan["harness"] == "codex-cli" and settings.isolation == "sandbox":
+                overview = _overview(repo, sha)
             request = PlanRequest(
                 project_name=Path(self.store.project_path(project_id)).name,
+                overview=overview,
                 repo=checkout,
                 request_text=plan["request_text"],
                 context_text=plan["context_text"],
@@ -191,6 +195,18 @@ class PlanningService:
 
     def _event(self, project_id: str, plan_id: str, kind: str, message: str) -> None:
         self.store.add_event(project_id, EventIn(kind, message, payload={"plan_id": plan_id}))
+
+
+def _overview(repo: Any, sha: str) -> str:
+    """File list and README excerpt for planners that cannot read the project."""
+    files = repo.tracked_files(sha, limit=400)
+    parts = ["Files:", *files]
+    for name in ("README.md", "README.rst", "README.txt", "readme.md"):
+        if name in files:
+            text = repo.show_file(sha, name, max_bytes=8000) or ""
+            parts += ["", f"{name}:", text]
+            break
+    return "\n".join(parts)
 
 
 def _now() -> Any:

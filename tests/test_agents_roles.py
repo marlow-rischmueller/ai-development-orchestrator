@@ -231,32 +231,36 @@ def test_claude_planner_returns_the_structured_plan(tmp_path: Path) -> None:
 # --- Codex roles and its sandbox profile -------------------------------------------------------
 
 
-def test_isolated_codex_reviewer_uses_aidos_profile_instead_of_legacy_sandbox(
-    tmp_path: Path,
-) -> None:
+FEATURES = ["shell_tool", "browser_use", "computer_use", "in_app_browser", "apps", "plugins"]
+
+
+def test_isolated_codex_reviewer_runs_without_any_shell(tmp_path: Path) -> None:
     verdict = {"verdict": "approved", "summary": "ok", "findings": []}
 
     def write(argv, _kwargs) -> None:  # noqa: ANN001
         Path(argv[argv.index("-o") + 1]).write_text(json.dumps(verdict), encoding="utf-8")
 
     runner = FakeRunner(
-        '{"type":"turn.completed","usage":{"input_tokens":5,"output_tokens":2}}', side_effect=write
+        '{"type":"turn.completed","usage":{"input_tokens":5,"output_tokens":2}}',
+        side_effect=write,
     )
-    result = CodexReviewer(command=["codex"], runner=runner, env={}).review(
-        review(tmp_path, isolation="sandbox", read_roots=(Path("C:/Python313"),))
+    result = CodexReviewer(command=["codex"], runner=runner, env={}, features=FEATURES).review(
+        review(tmp_path, isolation="sandbox", file_contents=(("calc.py", "def f(): pass"),))
     )
     argv = runner.calls[0]["argv"]
-    assert "--sandbox" not in argv
-    assert 'default_permissions="aido_agent_read_v1"' in argv
-    filesystem = next(a for a in argv if a.startswith("permissions.aido_agent_read_v1.filesystem"))
-    assert "':workspace_roots' = 'read'" in filesystem and "C:" in filesystem
-    assert "permissions.aido_agent_read_v1.network.enabled=false" in argv
+    assert argv[argv.index("--sandbox") + 1] == "read-only"
+    assert argv[argv.index("shell_tool") - 1] == "--disable"
+    assert "def f(): pass" in runner.calls[0]["stdin_text"]  # files come with the prompt
     assert result.usage == {
         "input_tokens": 5,
         "output_tokens": 2,
         "turns": 1,
         "source": "codex-cli",
     }
+    old = CodexReviewer(command=["codex"], runner=runner, env={}, features=["apps"])
+    with pytest.raises(AgentError) as excinfo:
+        old.review(review(tmp_path, isolation="sandbox"))
+    assert excinfo.value.category is ErrorCategory.POLICY_BLOCK
 
 
 def test_codex_worker_writes_only_in_its_worktree_and_resumes(tmp_path: Path) -> None:
@@ -265,7 +269,7 @@ def test_codex_worker_writes_only_in_its_worktree_and_resumes(tmp_path: Path) ->
 
     stdout = '{"type":"thread.started","thread_id":"th-7"}\n{"type":"turn.completed","usage":{}}'
     runner = FakeRunner(stdout, side_effect=write)
-    worker = CodexWorker(command=["codex"], runner=runner, env={})
+    worker = CodexWorker(command=["codex"], runner=runner, env={}, features=FEATURES)
     result = worker.implement(request(tmp_path, log_path=tmp_path / "logs" / "w.log"))
     assert result.summary == "Erledigt." and result.session_id == "th-7"
     argv = runner.calls[0]["argv"]
@@ -276,13 +280,14 @@ def test_codex_worker_writes_only_in_its_worktree_and_resumes(tmp_path: Path) ->
             tmp_path,
             kind="correct",
             resume_session_id="th-7",
-            isolation="sandbox",
             log_path=tmp_path / "logs" / "w2.log",
         )
     )
     resumed = runner.calls[1]["argv"]
-    assert resumed[1:4] == ["exec", "resume", "th-7"]
-    assert 'default_permissions="aido_agent_write_v1"' in resumed
+    assert resumed[1:4] == ["exec", "resume", "th-7"] and "--sandbox" not in resumed
+    with pytest.raises(AgentError) as excinfo:
+        worker.implement(request(tmp_path, isolation="sandbox"))
+    assert "nicht vollständig isolieren" in str(excinfo.value)
 
 
 def test_sandbox_profile_refuses_unsafe_paths_and_wraps_commands(tmp_path: Path) -> None:

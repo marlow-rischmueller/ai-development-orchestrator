@@ -946,6 +946,11 @@ class Orchestrator:
             incremental = None
             if previous_sha and repo.is_ancestor(previous_sha, sha):
                 incremental, _ = repo.diff(previous_sha, sha, max_bytes=60_000)
+            contents = (
+                self._changed_file_contents(repo, task.base_sha or "", sha)
+                if reviewer.harness == "codex-cli" and run.settings.isolation == "sandbox"
+                else ()
+            )
             self._event(
                 run,
                 task,
@@ -979,6 +984,7 @@ class Orchestrator:
                 previous_sha=previous_sha,
                 incremental_diff=incremental,
                 test_output=test_output,
+                file_contents=contents,
                 model=run.settings.reviewer_model,
                 effort=run.settings.reviewer_effort,
                 timeout_seconds=run.settings.reviewer_timeout_minutes * 60,
@@ -1074,6 +1080,22 @@ class Orchestrator:
             self._technical_failure(run, task, "; ".join(decision.reasons))
         else:
             self._block(run, task, "; ".join(decision.reasons))
+
+    @staticmethod
+    def _changed_file_contents(
+        repo: GitRepo, base: str, sha: str, budget: int = 120_000
+    ) -> tuple[tuple[str, str], ...]:
+        """Changed files at ``sha`` for reviewers without file access (bounded size)."""
+        contents: list[tuple[str, str]] = []
+        for path in repo.changed_files(base, sha)[:40]:
+            text = repo.show_file(sha, path, max_bytes=min(60_000, budget))
+            if text is None:
+                continue
+            contents.append((path, text))
+            budget -= len(text)
+            if budget <= 0:
+                break
+        return tuple(contents)
 
     def _last_test_output(self, task: Task, sha: str) -> str:
         for event in reversed(self.store.events(task_id=task.id, limit=5000)):
@@ -1431,6 +1453,14 @@ class Orchestrator:
                 "werden: Tests würden agentengeschriebenen Code ungeschützt auf diesem Rechner "
                 "ausführen. Empfohlen: Sicherheitsstufe 'Sandbox'."
             )
+        if (
+            settings.agent_mode == "real"
+            and settings.isolation == "sandbox"
+            and settings.worker_harness == "codex-cli"
+        ):
+            from aido.agents.codex import NOT_ISOLATABLE
+
+            raise RunStartError(NOT_ISOLATABLE)
         if settings.isolation == "sandbox":
             problem = self._sandbox_problem()
             if problem:

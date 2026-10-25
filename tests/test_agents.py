@@ -30,6 +30,7 @@ from aido.engine.window import next_window_start, within_window
 from aido.models import ErrorCategory, Finding, Verdict
 
 NOW = datetime(2026, 10, 25, 12, 0, tzinfo=UTC)
+FEATURES = ["shell_tool", "browser_use", "computer_use", "in_app_browser", "apps", "plugins"]
 
 
 class FakeRunner:
@@ -297,7 +298,7 @@ def test_codex_reviewer_read_only_structured_review(tmp_path: Path) -> None:
         ok('{"type":"thread.started","thread_id":"th-1"}\n'),
         side_effect=write_last_message(verdict),
     )
-    reviewer = CodexReviewer(command=["node", "codex.js"], runner=runner, env={})
+    reviewer = CodexReviewer(command=["node", "codex.js"], runner=runner, env={}, features=FEATURES)
     result = reviewer.review(review_request(tmp_path))
     assert result.verdict is Verdict.CHANGES_REQUESTED
     assert result.findings == (
@@ -310,6 +311,9 @@ def test_codex_reviewer_read_only_structured_review(tmp_path: Path) -> None:
     assert argv[:3] == ["node", "codex.js", "exec"]
     assert argv[argv.index("--sandbox") + 1] == "read-only"
     assert "--ephemeral" in argv
+    for tool in ("browser_use", "computer_use", "plugins"):
+        assert argv[argv.index(tool) - 1] == "--disable"
+    assert "shell_tool" not in argv  # a trusted project's reviewer may read and run tests
     assert "--dangerously-bypass-approvals-and-sandbox" not in argv
     assert argv[-1] == "-"
     assert "model_reasoning_effort=high" in argv
@@ -324,13 +328,18 @@ def test_codex_failures(tmp_path: Path) -> None:
         '{"type":"error","message":"You\'ve hit your usage limit. Try again in 2 hours 5 '
         'minutes."}\n'
     )
-    reviewer = CodexReviewer(command=["codex"], runner=FakeRunner(ok(events, code=1)), env={})
+    reviewer = CodexReviewer(
+        command=["codex"], runner=FakeRunner(ok(events, code=1)), env={}, features=FEATURES
+    )
     with pytest.raises(AgentError) as excinfo:
         reviewer.review(review_request(tmp_path))
     assert excinfo.value.category is ErrorCategory.RATE_LIMIT
     assert excinfo.value.reset_at is not None
     bad = CodexReviewer(
-        command=["codex"], env={}, runner=FakeRunner(ok(), side_effect=write_last_message({"x": 1}))
+        command=["codex"],
+        env={},
+        features=FEATURES,
+        runner=FakeRunner(ok(), side_effect=write_last_message({"x": 1})),
     )
     with pytest.raises(AgentError) as excinfo:
         bad.review(review_request(tmp_path))

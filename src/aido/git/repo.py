@@ -168,6 +168,18 @@ class GitRepo:
         out = self._out("diff", "--name-only", f"{base}..{head}", "--")
         return [line for line in out.splitlines() if line]
 
+    def show_file(self, sha: str, path: str, max_bytes: int = 60_000) -> str | None:
+        """Content of ``path`` at ``sha`` (None for deleted or binary files)."""
+        completed = self.run("show", f"{sha}:{path}", check=False)
+        if completed.returncode != 0 or "\x00" in completed.stdout:
+            return None
+        text = completed.stdout
+        return text if len(text) <= max_bytes else text[:max_bytes] + "\n… (gekürzt)"
+
+    def tracked_files(self, sha: str, limit: int = 400) -> list[str]:
+        out = self._out("ls-tree", "-r", "--name-only", sha)
+        return out.splitlines()[:limit]
+
     def commits_between(self, base: str, head: str) -> list[str]:
         out = self._out("rev-list", "--reverse", f"{base}..{head}")
         return [line for line in out.splitlines() if line]

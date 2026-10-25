@@ -112,6 +112,8 @@ class ReviewRequest:
     previous_sha: str | None = None
     incremental_diff: str | None = None
     test_output: str = ""
+    # Full text of the changed files, for reviewers that cannot read files themselves.
+    file_contents: tuple[tuple[str, str], ...] = ()
     model: str | None = None
     effort: str | None = None
     timeout_seconds: float = 1200.0
@@ -141,6 +143,8 @@ class PlanRequest:
     request_text: str
     context_text: str = ""
     existing_tasks: tuple[str, ...] = ()
+    # File list and README excerpt, for planners that cannot read the project themselves.
+    overview: str = ""
     model: str | None = None
     effort: str | None = None
     timeout_seconds: float = 1200.0

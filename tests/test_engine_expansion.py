@@ -386,3 +386,34 @@ def make_review(request: ReviewRequest) -> ReviewResult:
 
 
 __all__ = ["WorkerRequest", "make_review", "make_worker_result"]
+
+
+def test_codex_worker_is_refused_for_isolated_real_projects(tmp_path: Path) -> None:
+    env = make_env(
+        tmp_path,
+        agent_mode="real",
+        allow_real=True,
+        isolation="sandbox",
+        worker_harness="codex-cli",
+        worker_effort="high",
+    )
+    env.store.create_task(env.project_id, title="A", description="a", acceptance="-")
+    with pytest.raises(RunStartError, match="nicht vollständig isolieren"):
+        env.orchestrator.start_run(env.project_id)
+
+
+def test_reviewer_without_file_access_gets_the_changed_files(tmp_path: Path) -> None:
+    from engine_helpers import ScriptedReviewer
+
+    class NoShellReviewer(ScriptedReviewer):
+        harness = "codex-cli"
+
+    reviewer = NoShellReviewer()
+    isolated = FakeTestRunner()
+    env = make_env(tmp_path, reviewer=reviewer, sandbox_runner=isolated, isolation="sandbox")
+    env.store.create_task(env.project_id, title="A", description="a", acceptance="-")
+    env.orchestrator.start_run(env.project_id)
+    env.run_all()
+    request = reviewer.requests[0]
+    assert [path for path, _ in request.file_contents] == ["aido-mock/T1.md"]
+    assert "attempt 1" in request.file_contents[0][1]

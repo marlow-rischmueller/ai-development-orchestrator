@@ -254,6 +254,14 @@ def review_prompt(request: ReviewRequest) -> str:
             request.incremental_diff,
             "```",
         ]
+    if request.file_contents:
+        parts += [
+            "",
+            "## Full content of the changed files at this commit (you cannot open files; "
+            "everything you need is here)",
+        ]
+        for path, text in request.file_contents:
+            parts += ["", f"### {path}", "```", text, "```"]
     parts += [
         "",
         "## Diff of the whole task (base..commit)"
@@ -280,6 +288,13 @@ def plan_prompt(request: PlanRequest) -> str:
     ]
     if request.context_text.strip():
         parts += ["", "## Additional context from the user", "", request.context_text.strip()]
+    if request.overview.strip():
+        parts += [
+            "",
+            "## Project overview (you cannot open files; plan from this information)",
+            "",
+            request.overview.strip(),
+        ]
     if request.existing_tasks:
         parts += [
             "",
