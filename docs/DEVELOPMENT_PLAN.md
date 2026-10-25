@@ -1,19 +1,20 @@
-# Incremental development plan
+# Development plan
 
-## TASK-001 — Foundation
-Package/CLI, doctor command, configuration, unit tests and cross-platform smoke checks. No real model calls.
+The binding scope and priority is defined in
+`docs/AIDO_Produktauftrag_und_technische_Spezifikation_2026-10-25.md`. The original TASK-001…004
+plan is superseded; TASK-001 and TASK-002 were completed in 0.1.0, TASK-003/004 were implemented
+together along the end-to-end chain.
 
-## TASK-002 — Local dashboard
-FastAPI loopback server, basic UI, health endpoint, project registration and SQLite storage with tests.
+| Phase | Content | State |
+|---|---|---|
+| 0 | Baseline, Windows test fixes (DB path check, malformed IPv6 Host), rules aligned | done |
+| 1 | Persistent backlog, dependencies, state machine, mock three-task chain with correction, restart idempotency | done |
+| 2 | Real Claude Code worker and Codex reviewer adapters (verified flags, subscription login, API-key refusal), live run | done (see `IMPLEMENTATION_CHECKPOINT.md`) |
+| 3 | Scheduler service with lease and recovery, limits/backoff, integration branch, time window, stop-after-current, reports | done |
+| 4 | GUI for daily use, backlog import, Windows guide, demo fixtures | done (first version) |
+| P1 | Windows Task Scheduler autostart helper, config export/import, GitHub PR creation via separate trusted step | open |
+| P2 | Optional second reviewer (dual-review profile), opt-in merge to `main`, multi-project scheduling, macOS validation | open |
 
-## TASK-003 — Agent adapters
-Mock agent first, then Claude and Codex CLI adapters with explicit real-run opt-in; safe subprocess management and read-only Codex review. Tests mock subprocesses.
-
-## TASK-004 — Task engine and reports
-Persistent task states, bounded retries, approved test execution, Git checkpoints, Markdown reports and browser controls. No overnight mode yet.
-
-## Follow-on milestones
-Usage adapter (best effort), robust pause/resume, nightly mode, skills, portable handoff and Windows CI validation.
-
-## Definition of done for every task
-Tests pass, lint passes, no secrets or paid APIs, docs updated, error paths covered, acceptance criteria demonstrated and known limitations listed.
+## Definition of done for every change
+Tests pass (`pytest`), lint passes (`ruff check .`), no secrets or paid APIs, docs updated, error
+paths covered, known limitations listed honestly.

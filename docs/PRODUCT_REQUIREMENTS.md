@@ -1,5 +1,12 @@
 # Product requirements — AIDO
 
+> Superseded in scope and priority by
+> `docs/AIDO_Produktauftrag_und_technische_Spezifikation_2026-10-25.md` (AIDO 1.0 specification):
+> the core requirement is an autonomous chain of several tasks with tests, independent Codex
+> review, at most 2 (configurable 3) automatic correction rounds and automatic start of the next
+> task after integration into a dedicated `aido/integration/<run>` branch. The goals and
+> boundaries below remain valid where they do not conflict.
+
 ## Goal
 A locally installed tool that registers multiple independent Git projects and orchestrates Claude Code as developer and Codex CLI as reviewer, with a local web UI. Support macOS and Windows 11 with the same codebase. No new subscriptions or API billing.
 
