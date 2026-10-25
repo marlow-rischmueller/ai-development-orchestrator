@@ -9,8 +9,7 @@ Read this first in a new Claude Code session, then `CLAUDE.md`, `IMPLEMENTATION_
 - Branch `feat/autonomous-orchestrator`, pushed to `origin`. Last code/docs commit before this
   file: `98b3c50`. `main` (local and `origin/main` = `7f876b3`) untouched – never change it without
   the user's explicit approval (see `CLAUDE.md`).
-- Untracked in the repo root: `2026-10-25-213430-AIDO_Claude_Session.txt` (the user's session
-  export) – do not commit it.
+- Session exports (`*_AIDO_Claude_Session.txt`) are the user's files – never commit them.
 - Expansion commits: `2433788` requirements → `6989c6d` engine → `bd12f48` API → `e2df8f9` GUI →
   `31a8314` Codex isolation fix → `1f68500`/`33b7ae5` docs + fixes → `98b3c50` evidence.
 
