@@ -69,6 +69,9 @@ def test_serve_starts_on_configured_loopback_port(
 def test_serve_keeps_existing_database(
     monkeypatch: pytest.MonkeyPatch, isolated_aido_env: Path
 ) -> None:
+    # The background scheduler writes its lease; without it the file must stay identical.
+    isolated_aido_env.mkdir(parents=True, exist_ok=True)
+    (isolated_aido_env / "config.yaml").write_text("scheduler_enabled: false\n", encoding="utf-8")
     monkeypatch.setenv("AIDO_PORT", str(free_port()))
     monkeypatch.setattr(aido.cli, "run_server", FakeRunServer())
     assert runner.invoke(app, ["serve"]).exit_code == 0

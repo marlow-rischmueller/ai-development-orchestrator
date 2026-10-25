@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import contextlib
+import time
 from typing import Annotated
 
 import typer
@@ -10,6 +11,8 @@ import typer
 from aido import __version__
 from aido.config import ConfigError, default_paths, load_config
 from aido.doctor import CheckResult, Status, has_blocking_failure, run_checks
+from aido.engine.factory import build_orchestrator
+from aido.engine.service import SchedulerService
 from aido.storage import StorageError, initialize_database
 from aido.web.app import create_app
 from aido.web.server import ServerError, bind_socket, run_server, server_url
@@ -104,14 +107,58 @@ def serve() -> None:
             typer.echo(f"Error: {exc}", err=True)
             raise typer.Exit(code=1) from None
 
-        web_app = create_app(config=config, paths=paths, database=database)
+        orchestrator = build_orchestrator(config, paths, database)
+        service = SchedulerService(orchestrator) if config.scheduler_enabled else None
+        web_app = create_app(
+            config=config,
+            paths=paths,
+            database=database,
+            orchestrator=orchestrator,
+            service=service,
+        )
         typer.echo(f"AIDO dashboard: {server_url(config.host, config.port)}")
         typer.echo(f"Database: {database.path}")
+        if service is not None:
+            service.start()
+            typer.echo("Scheduler: running (open runs continue automatically)")
+        else:
+            typer.echo("Scheduler: disabled (scheduler_enabled: false)")
         typer.echo("Press Ctrl+C to stop.")
-        # Uvicorn re-raises SIGINT after its graceful shutdown.
-        with contextlib.suppress(KeyboardInterrupt):
-            run_server(web_app, sock, config.host, config.port)
+        try:
+            # Uvicorn re-raises SIGINT after its graceful shutdown.
+            with contextlib.suppress(KeyboardInterrupt):
+                run_server(web_app, sock, config.host, config.port)
+        finally:
+            if service is not None:
+                typer.echo("Stopping scheduler; a running step is repeated on the next start.")
+                service.stop()
     typer.echo("AIDO dashboard stopped.")
+
+
+@app.command()
+def scheduler() -> None:
+    """Run only the background scheduler (no dashboard), e.g. from Windows Task Scheduler.
+
+    Continues all open runs from their persisted state. Stop with Ctrl+C.
+    """
+    try:
+        config = load_config()
+        paths = default_paths()
+        database = initialize_database(paths.data_dir)
+    except (ConfigError, StorageError) as exc:
+        typer.echo(f"Error: {exc}", err=True)
+        raise typer.Exit(code=1) from None
+    service = SchedulerService(build_orchestrator(config, paths, database))
+    service.start()
+    typer.echo("AIDO scheduler running. Press Ctrl+C to stop.")
+    try:
+        while True:
+            time.sleep(1)
+    except KeyboardInterrupt:
+        pass
+    finally:
+        service.stop()
+    typer.echo("AIDO scheduler stopped.")
 
 
 def _format_check(result: CheckResult) -> str:

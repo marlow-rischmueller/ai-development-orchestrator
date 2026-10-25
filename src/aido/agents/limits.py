@@ -16,8 +16,9 @@ from aido.models import ErrorCategory
 
 _WEEKLY = re.compile(r"weekly (usage )?limit|limit .{0,20}week|7-day limit", re.IGNORECASE)
 _LIMIT = re.compile(
-    r"usage limit|rate[ _-]?limit|hit your limit|limit reached|too many requests|"
-    r"\b429\b|quota exceeded|usage_limit_reached|out of (credits|usage)",
+    r"usage limit|rate[ _-]?limit|hit your (\w+ )?limit|limit reached|too many requests|"
+    r"\b429\b|quota exceeded|usage_limit_reached|out of (credits|usage)|weekly limit|"
+    r"\d+-hour limit",
     re.IGNORECASE,
 )
 _AUTH = re.compile(

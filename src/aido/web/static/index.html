@@ -10,26 +10,117 @@
 <body>
   <header class="topbar">
     <h1>AIDO <span class="subtitle">AI Development Orchestrator</span></h1>
+    <label class="project-picker">Project
+      <select id="project-select"><option value="">(none)</option></select>
+    </label>
+    <span id="scheduler-status" class="pill pill-unknown">scheduler?</span>
     <span id="system-status" class="pill pill-unknown">checking…</span>
   </header>
 
   <main>
-    <section class="card" aria-labelledby="status-heading">
+    <section class="card wide" aria-labelledby="run-heading">
       <div class="card-head">
-        <h2 id="status-heading">System status</h2>
-        <button type="button" id="refresh-doctor">Re-run checks</button>
+        <h2 id="run-heading">Development run</h2>
+        <span id="run-state" class="pill pill-unknown">no run</span>
       </div>
-      <p id="status-summary" class="muted">Loading…</p>
-      <table class="checks">
-        <thead><tr><th>Check</th><th>Status</th><th>Version</th><th>Details</th></tr></thead>
-        <tbody id="checks-body"></tbody>
-      </table>
-      <p class="muted small">Checks only run <code>--version</code> queries. No model calls are made.</p>
+      <dl id="run-details" class="kv"><dt>Status</dt><dd class="muted">Select a project.</dd></dl>
+      <div class="controls">
+        <button type="button" id="run-pause">Pause</button>
+        <button type="button" id="run-resume">Resume</button>
+        <button type="button" id="run-stop-after">Stop after current task</button>
+        <button type="button" id="run-stop" class="danger">Stop now</button>
+        <button type="button" id="run-close">Close run</button>
+      </div>
+      <form id="run-form" class="inline-form" autocomplete="off">
+        <h3>Start a new run</h3>
+        <label>Window start (Berlin) <input type="time" name="window_start"></label>
+        <label>Window end <input type="time" name="window_end"></label>
+        <label>Max tasks <input type="number" name="max_tasks" min="1" max="100"></label>
+        <label>Max minutes <input type="number" name="max_duration_minutes" min="1"></label>
+        <button type="submit" class="primary">Start run</button>
+      </form>
+      <p id="run-message" class="message" role="status" aria-live="polite"></p>
+      <p class="muted small">AIDO works on its own branches <code>aido/task/*</code> and fast-forwards
+        <code>aido/integration/&lt;run&gt;</code> only after tests and an independent review of the exact
+        commit passed. The base branch (main) is never changed. Windows sleep mode stops autonomous work.</p>
+      <h3>Live events</h3>
+      <ol id="events" class="events"></ol>
     </section>
 
-    <section class="card" aria-labelledby="config-heading">
-      <h2 id="config-heading">Active configuration</h2>
-      <dl id="config-list" class="kv"><dt>Status</dt><dd class="muted">Loading…</dd></dl>
+    <section class="card wide" aria-labelledby="tasks-heading">
+      <h2 id="tasks-heading">Tasks</h2>
+      <div id="tasks-list"><p class="empty">No tasks yet.</p></div>
+      <details>
+        <summary>Add a task</summary>
+        <form id="task-form" class="task-form" autocomplete="off">
+          <label>Title <input type="text" name="title" required maxlength="200"></label>
+          <label>Description <textarea name="description" rows="4" maxlength="20000"></textarea></label>
+          <label>Acceptance criteria <textarea name="acceptance" rows="3" maxlength="20000"></textarea></label>
+          <label>Priority (lower runs first) <input type="number" name="priority" value="100" min="0" max="10000"></label>
+          <label>Depends on (keys, comma separated, e.g. T1, T2) <input type="text" name="depends_on" maxlength="500"></label>
+          <button type="submit" class="primary">Add task</button>
+        </form>
+      </details>
+      <details>
+        <summary>Import backlog (Markdown or JSON)</summary>
+        <form id="import-form" class="task-form" autocomplete="off">
+          <label>Format
+            <select name="format"><option value="markdown">Markdown</option><option value="json">JSON</option></select>
+          </label>
+          <label>Content <textarea name="content" rows="8" maxlength="200000"
+            placeholder="## Title&#10;Description…&#10;Acceptance: …&#10;Depends: T1&#10;Priority: 1"></textarea></label>
+          <button type="submit">Import</button>
+        </form>
+      </details>
+      <p id="task-message" class="message" role="status" aria-live="polite"></p>
+    </section>
+
+    <section class="card wide" aria-labelledby="reviews-heading">
+      <div class="card-head">
+        <h2 id="reviews-heading">Reviews and tests</h2>
+        <div>
+          <button type="button" id="report-load">Show report</button>
+          <a id="report-download" class="button" href="#" download>Download report (.md)</a>
+        </div>
+      </div>
+      <div id="reviews-list"><p class="empty">No reviews yet.</p></div>
+      <pre id="report-view" class="report" hidden></pre>
+    </section>
+
+    <section class="card" aria-labelledby="settings-heading">
+      <h2 id="settings-heading">Project settings</h2>
+      <form id="settings-form" class="task-form" autocomplete="off">
+        <label>Agent mode
+          <select name="agent_mode">
+            <option value="mock">mock (no model usage)</option>
+            <option value="real">real (Claude Code worker + Codex reviewer, subscription login)</option>
+          </select>
+        </label>
+        <label>Base branch (empty = checked-out branch) <input type="text" name="base_branch" maxlength="200"></label>
+        <label>Approved test command <select name="test_command_id"></select></label>
+        <label class="checkbox"><input type="checkbox" name="trusted_local_code">
+          I trust this local project: tests may run agent-written code on this computer
+          (no verified isolation).</label>
+        <label>Max correction rounds <input type="number" name="max_correction_rounds" min="0" max="3"></label>
+        <label>Max technical retries <input type="number" name="max_technical_retries" min="0" max="5"></label>
+        <label>Worker model <input type="text" name="worker_model" maxlength="64"></label>
+        <label>Worker effort
+          <select name="worker_effort">
+            <option>low</option><option>medium</option><option>high</option><option>xhigh</option><option>max</option>
+          </select>
+        </label>
+        <label>Reviewer model <input type="text" name="reviewer_model" maxlength="64"></label>
+        <label>Reviewer effort
+          <select name="reviewer_effort">
+            <option>minimal</option><option>low</option><option>medium</option><option>high</option><option>xhigh</option>
+          </select>
+        </label>
+        <label>Worker timeout (min) <input type="number" name="worker_timeout_minutes" min="1" max="240"></label>
+        <label>Reviewer timeout (min) <input type="number" name="reviewer_timeout_minutes" min="1" max="120"></label>
+        <label>Test timeout (min) <input type="number" name="test_timeout_minutes" min="1" max="120"></label>
+        <button type="submit" class="primary">Save settings</button>
+        <p id="settings-message" class="message" role="status" aria-live="polite"></p>
+      </form>
     </section>
 
     <section class="card" aria-labelledby="projects-heading">
@@ -38,7 +129,7 @@
       <form id="project-form" class="project-form" autocomplete="off">
         <h3>Register an existing Git repository</h3>
         <label>Absolute path to the working-tree root
-          <input type="text" name="path" required maxlength="4096" placeholder="/Users/you/code/my-repo">
+          <input type="text" name="path" required maxlength="4096" placeholder="C:\Users\you\code\my-repo">
         </label>
         <label>Display name (optional)
           <input type="text" name="name" maxlength="100">
@@ -49,9 +140,23 @@
       </form>
     </section>
 
-    <section class="card" aria-labelledby="tasks-heading">
-      <h2 id="tasks-heading">Tasks</h2>
-      <p class="empty">No tasks yet. Task management is not available in this version.</p>
+    <section class="card" aria-labelledby="status-heading">
+      <div class="card-head">
+        <h2 id="status-heading">System status</h2>
+        <button type="button" id="refresh-doctor">Re-run checks</button>
+      </div>
+      <p id="status-summary" class="muted">Loading…</p>
+      <table class="checks">
+        <thead><tr><th>Check</th><th>Status</th><th>Version</th><th>Details</th></tr></thead>
+        <tbody id="checks-body"></tbody>
+      </table>
+      <p class="muted small">Checks only run <code>--version</code> queries. No model calls are made.
+        Quota and remaining usage are unknown to AIDO and are not shown.</p>
+    </section>
+
+    <section class="card" aria-labelledby="config-heading">
+      <h2 id="config-heading">Active configuration</h2>
+      <dl id="config-list" class="kv"><dt>Status</dt><dd class="muted">Loading…</dd></dl>
     </section>
   </main>
 

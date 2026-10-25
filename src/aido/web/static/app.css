@@ -105,3 +105,39 @@ button:disabled { opacity: 0.6; cursor: progress; }
 code { font-family: ui-monospace, Menlo, Consolas, monospace; }
 
 footer { text-align: center; padding: 1rem; }
+
+/* --- task engine views --- */
+.wide { grid-column: 1 / -1; }
+.topbar { flex-wrap: wrap; }
+.project-picker { font-size: 0.9rem; margin-left: auto; }
+.project-picker select { margin-left: 0.4rem; }
+select, textarea, .task-form input, .inline-form input {
+  font: inherit; padding: 0.35rem 0.5rem; border: 1px solid var(--border); border-radius: 4px;
+  background: var(--bg); color: var(--text);
+}
+.task-form label { display: block; margin-bottom: 0.6rem; font-size: 0.9rem; }
+.task-form input:not([type=checkbox]), .task-form textarea, .task-form select { display: block; width: 100%; margin-top: 0.2rem; }
+.task-form .checkbox { display: flex; gap: 0.5rem; align-items: flex-start; }
+.inline-form { display: flex; flex-wrap: wrap; gap: 0.6rem; align-items: flex-end; margin-top: 0.75rem; }
+.inline-form h3 { flex-basis: 100%; margin: 0; }
+.inline-form label { display: flex; flex-direction: column; font-size: 0.85rem; }
+.controls { display: flex; flex-wrap: wrap; gap: 0.5rem; margin: 0.75rem 0; }
+.controls button, .small-button, a.button { background: transparent; color: var(--accent); }
+.small-button { padding: 0.15rem 0.5rem; font-size: 0.8rem; margin: 0 0.2rem 0.2rem 0; }
+a.button { display: inline-block; padding: 0.35rem 0.8rem; border: 1px solid var(--accent); border-radius: 4px; text-decoration: none; font-size: 0.9rem; }
+button.primary { background: var(--accent); color: #fff; }
+button.danger { border-color: var(--error); color: var(--error); }
+.mono { font-family: ui-monospace, Menlo, Consolas, monospace; font-size: 0.8rem; }
+.events { list-style: none; padding: 0; margin: 0; max-height: 22rem; overflow-y: auto; font-size: 0.85rem; }
+.events li { display: grid; grid-template-columns: 9.5rem 9rem 1fr; gap: 0.5rem; padding: 0.25rem 0; border-bottom: 1px solid var(--border); }
+.event-type { font-family: ui-monospace, Menlo, Consolas, monospace; color: var(--muted); overflow-wrap: anywhere; }
+.review { border-left: 3px solid var(--border); padding: 0.25rem 0.75rem; margin: 0.5rem 0; }
+.review ul { margin: 0.25rem 0; padding-left: 1.2rem; font-size: 0.85rem; }
+.review-line { margin: 0.2rem 0; }
+.report { white-space: pre-wrap; background: var(--bg); border: 1px solid var(--border); border-radius: 4px; padding: 0.75rem; max-height: 30rem; overflow: auto; font-size: 0.8rem; }
+.pill[class*="state-"] { color: var(--muted); }
+.state-running, .state-implementing, .state-correcting, .state-testing, .state-reviewing, .state-integrating { color: var(--accent) !important; }
+.state-completed, .state-approved, .state-integrated, .state-passed, .state-ready { color: var(--ok) !important; }
+.state-waiting_limit, .state-waiting_window, .state-paused, .state-stopped, .state-changes_requested, .state-needs_user { color: var(--warn) !important; }
+.state-blocked, .state-failed, .state-cancelled, .state-timeout, .state-error { color: var(--error) !important; }
+@media (max-width: 40rem) { .events li { grid-template-columns: 1fr; } }

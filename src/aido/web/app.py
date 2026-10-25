@@ -43,10 +43,14 @@ from starlette.datastructures import Headers
 from aido import __version__
 from aido.config import AidoConfig, AidoPaths, is_loopback_host
 from aido.doctor import CheckResult, Status, has_blocking_failure, run_checks
+from aido.engine.factory import build_orchestrator
+from aido.engine.scheduler import Orchestrator
+from aido.engine.service import SchedulerService
 from aido.git import WorktreeError, resolve_worktree_root
 from aido.git.worktree import MAX_PATH_LENGTH
 from aido.storage import Database, DuplicateProjectError, Project, ProjectStore, StorageError
 from aido.storage.database import schema_version
+from aido.web.engine_api import engine_router
 from aido.web.server import bind_address
 
 logger = logging.getLogger("aido.web")
@@ -135,6 +139,8 @@ def create_app(
     database: Database,
     checks: ChecksProvider = run_checks,
     validate_path: PathValidator = resolve_worktree_root,
+    orchestrator: Orchestrator | None = None,
+    service: SchedulerService | None = None,
 ) -> FastAPI:
     """Build the dashboard app; dependencies are injectable for tests."""
     # No /docs, /redoc or /openapi.json: they would load assets from a public CDN.
@@ -237,6 +243,10 @@ def create_app(
         except DuplicateProjectError as exc:
             return JSONResponse({"detail": str(exc)}, status_code=409)
         return _project_out(project)
+
+    if orchestrator is None:
+        orchestrator = build_orchestrator(config, paths, database)
+    app.include_router(engine_router(orchestrator, service))
 
     app.mount("/static", StaticFiles(directory=STATIC_DIR), name="static")
     return app
