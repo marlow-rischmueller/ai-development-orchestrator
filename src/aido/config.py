@@ -31,6 +31,15 @@ CONFIG_FILE_NAME = "config.yaml"
 DEFAULT_HOST = "127.0.0.1"
 DEFAULT_PORT = 8000
 
+# Built-in test commands; config.yaml may add more under ``test_commands``. Projects
+# reference them by id, so no command line can ever come from a web request.
+BUILTIN_TEST_COMMANDS: dict[str, tuple[str, ...]] = {
+    "python-unittest": ("python", "-m", "unittest", "discover", "-v"),
+    "python-pytest": ("python", "-m", "pytest", "-q"),
+    "npm-test": ("npm", "test"),
+}
+_COMMAND_ID = re.compile(r"[a-z0-9][a-z0-9_\-]{0,39}")
+
 ENV_HOME = "AIDO_HOME"
 ENV_HOST = "AIDO_HOST"
 ENV_PORT = "AIDO_PORT"
@@ -81,6 +90,25 @@ class AidoConfig(BaseModel):
     port: int = Field(default=DEFAULT_PORT, ge=1, le=65535)
     # Real Claude/Codex calls stay disabled unless the user opts in explicitly.
     allow_real_agent_calls: StrictBool = False
+    # Additional allowlisted test commands: id -> argument list (no shell).
+    test_commands: dict[str, list[str]] = Field(default_factory=dict)
+    # Run the background scheduler inside ``aido serve``.
+    scheduler_enabled: StrictBool = True
+
+    @field_validator("test_commands")
+    @classmethod
+    def _valid_test_commands(cls, value: dict[str, list[str]]) -> dict[str, list[str]]:
+        for command_id, argv in value.items():
+            if not _COMMAND_ID.fullmatch(command_id):
+                raise ValueError(f"invalid test command id {command_id!r}")
+            if not argv or not all(isinstance(a, str) and a and "\x00" not in a for a in argv):
+                raise ValueError(f"test command {command_id!r} must be a non-empty argument list")
+        return value
+
+    def allowed_test_commands(self) -> dict[str, tuple[str, ...]]:
+        merged = dict(BUILTIN_TEST_COMMANDS)
+        merged.update({k: tuple(v) for k, v in self.test_commands.items()})
+        return merged
 
     @field_validator("host")
     @classmethod

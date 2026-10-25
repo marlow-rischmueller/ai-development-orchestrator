@@ -1,0 +1,130 @@
+"""Background scheduler loop with a database lease.
+
+Exactly one process drives runs: the holder of the ``scheduler`` lease. The
+lease expires if the holder dies, so a restarted ``aido serve`` takes over,
+marks interrupted agent calls and continues every open run from its
+persisted state. A watcher thread renews the lease during long agent calls
+and turns a "stop now" request into cancellation of the running process.
+"""
+
+from __future__ import annotations
+
+import contextlib
+import logging
+import os
+import socket
+import threading
+import uuid
+from datetime import timedelta
+
+from aido.engine.scheduler import Orchestrator
+from aido.models import RunControl
+from aido.storage.database import StorageError
+
+logger = logging.getLogger("aido.scheduler")
+
+LEASE_SCOPE = "scheduler"
+LEASE_TTL = timedelta(seconds=90)
+HEARTBEAT_SECONDS = 15.0
+IDLE_SECONDS = 2.0
+
+
+class SchedulerService:
+    def __init__(self, orchestrator: Orchestrator, *, idle_seconds: float = IDLE_SECONDS) -> None:
+        self.orchestrator = orchestrator
+        self.owner_id = f"{socket.gethostname()}:{os.getpid()}:{uuid.uuid4().hex[:8]}"
+        self._idle = idle_seconds
+        self._stop = threading.Event()
+        self._wake = threading.Event()
+        self._cancel = threading.Event()
+        self._thread: threading.Thread | None = None
+        self._watcher: threading.Thread | None = None
+        self.holds_lease = False
+        self.last_error: str | None = None
+
+    def start(self) -> None:
+        self._thread = threading.Thread(target=self._loop, name="aido-scheduler", daemon=True)
+        self._watcher = threading.Thread(target=self._watch, name="aido-watch", daemon=True)
+        self._thread.start()
+        self._watcher.start()
+
+    def wake(self) -> None:
+        self._wake.set()
+
+    def stop(self, timeout: float = 30.0) -> None:
+        """Stop the loop; a running agent call is cancelled and repeated on next start."""
+        self._stop.set()
+        self._cancel.set()
+        self._wake.set()
+        for thread in (self._thread, self._watcher):
+            if thread is not None:
+                thread.join(timeout)
+        if self.holds_lease:
+            with contextlib.suppress(StorageError):
+                self.orchestrator.store.release_lease(LEASE_SCOPE, self.owner_id)
+
+    def run_until_idle(self, max_ticks: int = 10_000) -> int:
+        """Synchronous driver for CLI and tests: tick until nothing changes."""
+        if not self._acquire():
+            raise RuntimeError("another AIDO process holds the scheduler lease")
+        ticks = 0
+        try:
+            while ticks < max_ticks and self._tick_all():
+                ticks += 1
+        finally:
+            self.orchestrator.store.release_lease(LEASE_SCOPE, self.owner_id)
+            self.holds_lease = False
+        return ticks
+
+    def _acquire(self) -> bool:
+        store = self.orchestrator.store
+        acquired, previous = store.acquire_lease(LEASE_SCOPE, self.owner_id, LEASE_TTL)
+        if acquired and not self.holds_lease:
+            if previous:
+                logger.warning("taking over the scheduler lease from %s", previous)
+            # Whatever was "running" belongs to a process that no longer holds the lease.
+            self.orchestrator.recover()
+        self.holds_lease = acquired
+        return acquired
+
+    def _tick_all(self) -> bool:
+        progressed = False
+        for run in self.orchestrator.store.open_runs():
+            if self._stop.is_set():
+                break
+            self._cancel.clear()
+            try:
+                progressed |= self.orchestrator.tick(run.id, self._cancel)
+            except StorageError as exc:
+                self.last_error = str(exc)
+                logger.error("storage error while processing run %s: %s", run.id, exc)
+            except Exception as exc:  # keep the scheduler alive; the state stays persisted
+                self.last_error = f"{type(exc).__name__}: {exc}"
+                logger.exception("unexpected error while processing run %s", run.id)
+        return progressed
+
+    def _loop(self) -> None:
+        while not self._stop.is_set():
+            try:
+                if not self._acquire():
+                    self._stop.wait(5)
+                    continue
+                progressed = self._tick_all()
+            except StorageError as exc:
+                self.last_error = str(exc)
+                logger.error("scheduler storage error: %s", exc)
+                progressed = False
+            if not progressed:
+                self._wake.wait(self._idle)
+                self._wake.clear()
+
+    def _watch(self) -> None:
+        store = self.orchestrator.store
+        while not self._stop.wait(min(HEARTBEAT_SECONDS, 2.0)):
+            try:
+                if self.holds_lease:
+                    store.acquire_lease(LEASE_SCOPE, self.owner_id, LEASE_TTL)
+                if any(r.control is RunControl.STOP_NOW for r in store.open_runs()):
+                    self._cancel.set()
+            except StorageError as exc:
+                logger.error("scheduler heartbeat failed: %s", exc)
