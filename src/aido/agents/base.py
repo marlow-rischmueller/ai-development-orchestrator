@@ -81,6 +81,8 @@ class WorkerRequest:
     read_roots: tuple[Path, ...] = ()  # runtime directories for sandbox profiles
     user_notes: tuple[str, ...] = ()
     messages: MessageChannel | None = None
+    # The agent works through a general shell (Codex) rather than file tools (Claude Code).
+    shell_worker: bool = False
     cancel: threading.Event = field(default_factory=threading.Event)
 
 

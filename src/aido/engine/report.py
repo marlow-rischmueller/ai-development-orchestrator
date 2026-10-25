@@ -118,7 +118,7 @@ def build_report(
                         "reviewer": r.harness,
                         "role": r.reviewer_role,
                         "requested_model": r.requested_model,
-                        "observed_model": r.observed_model or "unknown (not reported by CLI)",
+                        "observed_model": r.observed_model or "nicht gemeldet",
                         "session_id": r.session_id,
                         "sha": r.reviewed_sha,
                         "verdict": r.verdict.value,

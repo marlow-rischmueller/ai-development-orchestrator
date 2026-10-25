@@ -285,6 +285,8 @@ def test_codex_worker_writes_only_in_its_worktree_and_resumes(tmp_path: Path) ->
     )
     resumed = runner.calls[1]["argv"]
     assert resumed[1:4] == ["exec", "resume", "th-7"] and "--sandbox" not in resumed
+    assert "Use shell commands to read and edit files" in runner.calls[0]["stdin_text"]
+    assert "exactly this command" not in runner.calls[0]["stdin_text"]
     with pytest.raises(AgentError) as excinfo:
         worker.implement(request(tmp_path, isolation="sandbox"))
     assert "nicht vollständig isolieren" in str(excinfo.value)

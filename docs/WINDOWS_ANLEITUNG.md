@@ -1,6 +1,7 @@
 # AIDO unter Windows 11 – Einrichtung und Bedienung
 
-Diese Anleitung beschreibt den normalen Weg: einmal einrichten, danach alles im Browser.
+Einmal einrichten, danach alles im Browser. Die Oberfläche ist deutsch; zu jeder Einstellung gibt
+es eine „Erklärung“ direkt daneben, Begriffe erklärt „System & Hilfe“.
 
 ## 1. Voraussetzungen (einmalig)
 
@@ -9,31 +10,33 @@ Diese Anleitung beschreibt den normalen Weg: einmal einrichten, danach alles im 
 | Python 3.13 | `py -3.13 --version` | von python.org |
 | Git | `git --version` | Git for Windows |
 | Claude Code CLI | `claude --version`, dann `claude auth status` | muss `"authMethod": "claude.ai"` zeigen (Pro-Abo) |
-| Codex CLI | `codex --version`, dann `codex login status` | muss „Logged in using ChatGPT“ zeigen (Plus-Abo) |
-| Node.js | `node --version` | wird für die npm-Installation von Codex gebraucht |
+| Codex CLI | `codex --version`, dann `codex login status` | muss „Logged in using ChatGPT“ zeigen (Plus-Abo); stellt auch die Sandbox bereit |
+| Node.js | `node --version` | für die npm-Installation von Codex |
 
-**Keine API-Schlüssel.** Sind `ANTHROPIC_API_KEY`, `ANTHROPIC_AUTH_TOKEN`, `OPENAI_API_KEY` oder
-`CODEX_API_KEY` gesetzt, verweigert AIDO echte Läufe (Schutz vor Pay-as-you-go-Abrechnung).
-Prüfen: `Get-ChildItem Env: | Where-Object Name -match 'API_KEY|AUTH_TOKEN'`.
+**Keine API-Schlüssel.** Sind `ANTHROPIC_API_KEY`, `OPENAI_API_KEY` o. Ä. gesetzt, verweigert AIDO
+echte Läufe (Schutz vor Pay-as-you-go-Abrechnung) und zeigt das unter „Meine Aufmerksamkeit
+erforderlich“ an.
 
-## 2. AIDO installieren
+## 2. Installieren
 
 ```powershell
-cd C:\Users\<du>\Projects\AIDO
+cd C:\Users\<Sie>\Projects\AIDO
 py -3.13 -m venv .venv
 .venv\Scripts\python.exe -m pip install -e ".[dev]"
 .venv\Scripts\aido.exe doctor
 ```
 
-## 3. Echte Agentenläufe freischalten (einmalig)
+## 3. Echte Agenten erlauben (einmalig)
 
-Datei `%APPDATA%\AIDO\config.yaml` anlegen (Ordner ggf. erstellen):
+Datei `%APPDATA%\AIDO\config.yaml` anlegen:
 
 ```yaml
 allow_real_agent_calls: true
 ```
 
-Ohne diese Zeile läuft AIDO nur im Mock-Modus (keine Modellnutzung).
+Ohne diese Zeile läuft AIDO nur im Mock-Modus (Abläufe ausprobieren ohne Kontingent). Weitere
+Testbefehle (`test_commands:`), zusätzliche Modellnamen (`extra_models:`) und Lesepfade für die
+Sandbox (`sandbox_read_roots:`) gehören ebenfalls in diese Datei, nie in den Browser.
 
 ## 4. Starten
 
@@ -41,105 +44,78 @@ Ohne diese Zeile läuft AIDO nur im Mock-Modus (keine Modellnutzung).
 .venv\Scripts\aido.exe serve
 ```
 
-Dann im Browser `http://127.0.0.1:8000` öffnen. Das Fenster offen lassen; `Strg+C` beendet
-AIDO. Ein laufender Schritt wird beim nächsten Start automatisch wiederholt.
+Im Browser `http://127.0.0.1:8000` öffnen. Fenster offen lassen; `Strg+C` beendet AIDO, ein
+laufender Schritt wird beim nächsten Start wiederholt. Solange ein Run aktiv ist, hält AIDO den
+Rechner wach (kein Eingriff in Ihre Energieeinstellungen, endet mit AIDO). Zuklappen oder
+manuelles Schlafen stoppt die Arbeit trotzdem; „System & Hilfe“ zeigt Ihre Schlafeinstellung.
 
-Optional ohne Fenster: in der Windows-Aufgabenplanung eine Aufgabe „Bei Anmeldung“ mit
-`C:\...\AIDO\.venv\Scripts\aido.exe serve` anlegen. **Energiesparmodus:** Schläft der Rechner,
-ruht auch AIDO. Für Nachtläufe in den Energieoptionen den Ruhezustand während des Fensters
-deaktivieren – AIDO ändert diese Einstellung nicht selbst.
+## 5. Erste Schritte in der Oberfläche
 
-## 5. Projekt einrichten (im Browser)
+„System & Hilfe → Erste Schritte“ zeigt, was noch fehlt:
 
-1. **Projects → Register:** absoluten Pfad des Git-Repositorys eintragen (z. B.
-   `C:\Users\<du>\Projects\meine-app`). Das Repository wird dabei nicht verändert.
-2. Oben rechts das Projekt auswählen.
-3. **Project settings:**
-   - *Agent mode* `real` (Claude Code entwickelt, Codex reviewt) oder `mock` zum Ausprobieren.
-   - *Approved test command*, z. B. `python-unittest` oder `python-pytest`. Weitere Befehle nur
-     über `config.yaml` (`test_commands:`), nie über den Browser.
-   - Haken bei *I trust this local project*: Tests führen von der KI geschriebenen Code auf
-     diesem Rechner aus; eine geprüfte Sandbox gibt es unter Windows nicht.
-   - *Max correction rounds* 2 (Standard) oder 3.
-   - Modelle: Worker `sonnet` (oder `opus` für schwierige Aufgaben), Reviewer `gpt-6.1-sol`.
-4. **Tasks:** mindestens drei Aufgaben anlegen oder als Markdown importieren:
+1. **Projekt registrieren** (Ordner eines Git-Repositorys). Das Repository wird dabei nicht
+   verändert.
+2. **Einstellungen:**
+   - *Verbrauchsprofil* „Ausgewogen“ ist ein guter Start.
+   - *Agentenmodus* „Echte Agenten“.
+   - *Rollen und Modelle*: Worker, Reviewer, Planer jeweils Claude Code oder Codex; die
+     Auswahllisten zeigen nur Modelle, die die CLI für Ihr Konto meldet oder die AIDO getestet
+     hat, und nur passende Effort-Stufen. „Verfügbarkeit testen“ macht einen winzigen echten
+     Aufruf.
+   - *Sicherheit*: „Sandbox (empfohlen)“. AIDO weist die Isolation vor jedem Run mit 12 Proben
+     nach (Tabelle in den Einstellungen). Mit Sandbox muss der Worker Claude Code sein.
+   - *Testbefehl* wählen (z. B. `python-unittest`).
+   - *Git*: Standard „Nur Integrationsbranch“ – main ändert sich nur nach Ihrer Bestätigung.
+3. **Aufgaben** anlegen – eine von drei Möglichkeiten:
+   - *Planen & Importieren → Vorhaben beschreiben*: AIDO plant die Aufgaben, Sie prüfen und
+     bearbeiten den Entwurf und übernehmen ihn.
+   - *Planen & Importieren → Aufgaben importieren*: Vorlage (Markdown oder JSON) herunterladen,
+     ausfüllen, „Vorschau“, dann „Importieren“.
+   - *Board → + Aufgabe anlegen*.
+4. **Übersicht → Run starten** (optional Zeitfenster, maximale Aufgaben/Minuten).
 
-```markdown
-## Titel der Aufgabe
-Beschreibung …
-Acceptance: konkrete, prüfbare Kriterien
-Priority: 1
+## 6. Während des Runs
 
-## Zweite Aufgabe
-Beschreibung …
-Depends: T1
-Priority: 2
-```
+- **Übersicht**: oben „Meine Aufmerksamkeit erforderlich“ (nur echte Entscheidungen, sonst
+  „Nichts zu tun“), darunter der aktuelle Stand in einem Satz, Fortschritt, die Agenten-Spalten
+  (Orchestrator, Worker, Reviewer, Planer) und der Verlauf in Alltagssprache. „Technisch“ oben
+  rechts zeigt zusätzlich Ereigniscodes und Rohdaten.
+- **Board**: Spalten Geplant, Bereit, In Arbeit, Prüfung, Blockiert, Erledigt. Karte anklicken
+  für Details, Bearbeiten, Verlauf und „Nachricht an den Agenten“. Ziehen ist nur dort möglich,
+  wo es sicher ist (sperren/freigeben, neu einplanen, abbrechen).
+- **Agenten**: jede Sitzung wie im Terminal, live. Eine Nachricht an einen laufenden
+  Claude-Worker kommt in der laufenden Sitzung an; sonst wird sie beim nächsten Agentenlauf der
+  Aufgabe mitgegeben – AIDO zeigt jeweils an, was passiert.
+- **Steuerung**: Pausieren, Fortsetzen, Nach aktueller Aufgabe stoppen, Sofort stoppen, Run
+  schließen – jeweils mit Erklärung der Folgen.
+- **Rückfragen**: Braucht ein Worker eine Entscheidung, erscheint sie unter „Meine Aufmerksamkeit
+  erforderlich“; „Antworten und fortsetzen“ plant die Aufgabe mit Ihrer Antwort neu ein.
+- **Limits**: Bei einem Nutzungslimit wartet AIDO bis zum gemeldeten Reset (Claude meldet ihn
+  selbst; die Topbar zeigt die 5-Stunden-Auslastung) und macht dann allein weiter.
 
-Abhängige Aufgaben starten erst, wenn ihre Vorgänger geprüft **und integriert** sind.
+## 7. Nach dem Run
 
-## 6. Entwicklungslauf
+- Die Übersicht zeigt automatisch „Run beendet – was ist passiert?“; den vollständigen Bericht
+  gibt es unter **Berichte** (auch als Markdown).
+- **In main übernehmen**: Die Übersicht bietet die Entscheidung an, ebenso **Git**. Übernommen
+  wird nur per Fast-Forward auf den getesteten und geprüften Stand; bei ungespeicherten
+  Änderungen in Ihrem Projektordner bricht AIDO ohne Änderung ab. Gepusht wird nichts.
+- **Git → Branches aufräumen** löscht nur AIDO-Branches, deren Inhalt schon im Basis- oder
+  Integrationsbranch steckt.
 
-**Start run** im Abschnitt *Development run*. Optional: Zeitfenster (Berliner Zeit, z. B.
-22:00–06:00), maximale Aufgaben, maximale Minuten.
+## 8. Fehlerbehebung
 
-Was dann automatisch passiert, pro Aufgabe:
-
-1. Eigener Branch `aido/task/<key>-<run>-a<n>` und Worktree im AIDO-Datenordner.
-2. Claude Code implementiert (nur Dateiänderungen im Worktree, keine Web-Zugriffe, Bash nur für
-   den freigegebenen Testbefehl). AIDO committet selbst.
-3. AIDO führt den freigegebenen Testbefehl in einer frischen Kopie genau dieses Commits aus.
-4. Codex prüft genau diesen Commit schreibgeschützt und liefert ein strukturiertes Urteil.
-5. Bei Befunden oder roten Tests: **ein** zusammengefasster Korrekturauftrag, neuer Commit, neue
-   Tests und neuer Review – höchstens so viele Runden wie eingestellt, danach `blocked`.
-6. Freigabe nur, wenn Tests **und** Review für dieselbe vollständige SHA vorliegen. Dann wird
-   `aido/integration/<run>` auf genau diesen Commit vorgespult (fast-forward).
-7. Die nächste bereite Aufgabe startet ohne Eingabe.
-
-`main` wird nie verändert. Übernehmen Sie geprüfte Arbeit selbst, z. B.:
-
-```powershell
-git switch main
-git merge --ff-only aido/integration/<run-id>
-```
-
-Ein neuer Lauf setzt automatisch auf dem letzten Integrationsstand auf, solange dieser noch nicht
-in `main` ist.
-
-### Bedienknöpfe
-
-| Knopf | Wirkung |
+| Meldung | Abhilfe |
 |---|---|
-| Pause | nach dem aktuellen Schritt keine neuen Agentenaufrufe |
-| Resume | weiter ab gespeichertem Stand (auch nach Limit, Login-Problem, Stop) |
-| Stop after current task | aktuelle Aufgabe fertigstellen, keine neue beginnen |
-| Stop now | laufenden Agentenprozess abbrechen; der Schritt wird bei Resume wiederholt |
-| Close run | Lauf beenden; eine unfertige Aufgabe wird `blocked` (Branch bleibt erhalten) |
+| „Echte Agentenaufrufe sind ausgeschaltet“ | `allow_real_agent_calls: true` in `config.yaml`, AIDO neu starten |
+| „Anmeldeprüfung fehlgeschlagen“ | `claude auth status` / `codex login status` prüfen, ggf. neu anmelden, dann „Fortsetzen“ |
+| „Sandbox nicht nachgewiesen“ | Einstellungen → „Sicherheitsprüfung jetzt ausführen“; Codex CLI aktuell halten |
+| „Codex als Worker passt nicht zur Sandbox“ | Worker auf Claude Code stellen oder für ein vertrauenswürdiges Projekt „Ohne Isolation“ |
+| Modell „nicht bestätigt“ | „Verfügbarkeit testen“ oder ein von der CLI gemeldetes Modell wählen |
+| Port belegt | in `config.yaml` `port: 8010` setzen |
 
-### Zustände
+## 9. Sichern und Fortsetzen
 
-`running`, `waiting_limit` (Nutzungslimit: Zeitpunkt wird in UTC und Berliner Zeit angezeigt;
-bekannt nur, wenn die CLI ihn meldet, sonst vorsichtiger Backoff), `waiting_window`
-(außerhalb des Zeitfensters), `paused`, `stopped`, `needs_user` (z. B. Login abgelaufen –
-in PowerShell `claude auth login` bzw. `codex login`, dann **Resume**), `completed`.
-
-Aufgaben: `queued`/`ready`, `implementing`, `testing`, `reviewing`, `changes_requested`,
-`correcting`, `approved`, `integrating`, `integrated`, `completed`, `blocked`, `cancelled`.
-Eine blockierte Aufgabe kann mit **Re-queue** neu angestoßen werden.
-
-## 7. Berichte
-
-*Reviews and tests* zeigt jedes Review mit vollständiger SHA, Urteil und Befunden sowie jeden
-Testlauf. **Show report** / **Download report** liefert den Laufbericht; er liegt außerdem unter
-`%LOCALAPPDATA%\AIDO\reports\<run-id>\run-report.md|json`. Logs der Agenten- und Testaufrufe:
-`%LOCALAPPDATA%\AIDO\logs\<run-id>\`.
-
-## 8. Grenzen (ehrlich)
-
-- Kontingent/Tokens sind AIDO unbekannt und werden nicht angezeigt.
-- Das tatsächlich verwendete Codex-Modell meldet die CLI nicht; angezeigt wird das angeforderte.
-- Tests laufen ohne Sandbox; nur für vertrauenswürdige eigene Projekte verwenden.
-- Ein abgebrochener Agentenaufruf wird neu gestartet (auf dem vorhandenen Worktree-Stand), nicht
-  innerhalb derselben Sitzung fortgesetzt.
-- Ein Prozess derselben Windows-Benutzerkennung könnte AIDOs Datenbank verändern; das Gate
-  schützt gegen Agentenbehauptungen, nicht gegen Manipulation durch den eigenen Benutzer.
+Alle Daten liegen in `%LOCALAPPDATA%\AIDO` (Datenbank `aido.db`, Protokolle, Berichte,
+Arbeitsverzeichnisse). Für ein Backup AIDO beenden und den Ordner kopieren. Nach einem Neustart
+setzt AIDO offene Runs am gespeicherten Stand fort.

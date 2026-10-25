@@ -1,150 +1,112 @@
 # AIDO — AI Development Orchestrator
 
-Local-first, cross-platform orchestration of Claude Code (implementation) and Codex CLI (review), using existing CLI sign-ins. No paid API integration is required.
+Local-first orchestration of AI coding agents with the CLI subscription logins you already have
+(Claude Code with Claude Pro, Codex CLI with ChatGPT Plus). No API keys, no paid API calls.
 
 ## Status
-Version 0.2 development (branch `feat/autonomous-orchestrator`). Implemented:
+Version 0.3 development (branch `feat/autonomous-orchestrator`). Implemented and live-tested on
+Windows 11:
 
-- Persistent backlog with priorities, dependencies (cycle check), locking, Markdown/JSON import.
-- Deterministic scheduler: implement → approved tests on the exact commit → independent review of
-  that commit → one consolidated correction per round (default max 2, configurable 0–3) → gate →
-  fast-forward of `aido/integration/<run>` → next ready task starts automatically.
-- Review gate bound to the full SHA, built only from AIDO's own Git/test/review records.
-- Real adapters: Claude Code CLI worker (claude.ai login) and Codex CLI reviewer (ChatGPT login,
-  read-only sandbox, structured output). Mock agents for tests and demos.
-- Usage limits → `waiting_limit` (reported reset time or conservative backoff), login/policy
-  problems → `needs_user`, technical retries separate from correction rounds, pause / resume /
-  stop after current / stop now / close, night window and run limits, crash recovery via a
-  scheduler lease, Markdown/JSON run reports.
-- Dashboard (`aido serve`) with run controls, live events, tasks, reviews, settings.
+- **Autonomous chain**: backlog with dependencies → worker → approved tests on the exact commit →
+  independent review of that commit → one consolidated correction per round (max 2, configurable
+  0–3) → SHA-bound gate → fast-forward of `aido/integration/<run>` → next ready task.
+- **Free roles**: worker, reviewer and planner can each be Claude Code or Codex; model and effort
+  dropdowns list only what the installed CLI reports for the account (or what AIDO verified);
+  same-provider reviews are allowed and labelled.
+- **Verified sandbox**: project code (tests, the worker's self-tests) runs in the Codex CLI's
+  Windows sandbox with an AIDO permission profile – no network, no personal files, writes only to
+  the checkout – proven by 12 probes before a run. See `docs/SECURITY.md`.
+- **Live agent sessions**: terminal-like live output, messages into a running Claude session,
+  notes for the next agent call, worker questions to the user.
+- **Planning from free text** (editable draft, then tasks) and **import** with templates,
+  preview, precise German errors, duplicate detection, all-or-nothing creation.
+- **German dashboard**: overview with "Meine Aufmerksamkeit erforderlich", Kanban board, agent
+  lanes, readable timeline (simple/technical), reports, Git view, settings with explanations.
+- **Git completion**: fast-forward into main or a target branch only after confirmation (or with
+  explicit project permission), safe clean-up of integrated AIDO branches.
+- **Efficiency**: corrections resume the worker session, reviewers get AIDO's test result and the
+  incremental diff, restricted tool sets, token usage per call and per completed task, Claude's
+  5-hour/weekly windows shown and used as exact reset times.
+- Limits → wait and continue, login problems → `needs_user`, pause/resume/stop, night window,
+  crash recovery via a scheduler lease, keep-awake while a run is active.
 
-See `docs/WINDOWS_ANLEITUNG.md` for setup and daily use on Windows 11 and
-`IMPLEMENTATION_CHECKPOINT.md` for the verified state, live-run evidence and known limitations.
+Evidence and limitations: `IMPLEMENTATION_CHECKPOINT.md`. Daily use: `docs/WINDOWS_ANLEITUNG.md`.
 
 ## Requirements
-- Python 3.13 on Windows 11 (primary) or macOS
-- Git
-- For real runs: Claude Code CLI (`claude`, signed in with Claude Pro/Max) and Codex CLI
-  (`codex`, signed in with ChatGPT). No API keys: if `ANTHROPIC_API_KEY`, `ANTHROPIC_AUTH_TOKEN`,
-  `OPENAI_API_KEY` or `CODEX_API_KEY` is set, real runs are refused.
+- Python 3.13 on Windows 11 (primary) or macOS, Git
+- For real runs: Claude Code CLI (`claude`, claude.ai login) and/or Codex CLI (`codex`, ChatGPT
+  login; also provides the sandbox). If `ANTHROPIC_API_KEY`, `OPENAI_API_KEY` or similar is set,
+  real runs are refused.
 
 ## Setup
 
-macOS (zsh/bash):
-
-```bash
-python3.13 -m venv .venv
-source .venv/bin/activate
-python -m pip install -e '.[dev]'
-```
-
-Windows 11 (PowerShell):
-
 ```powershell
 py -3.13 -m venv .venv
-.venv\Scripts\Activate.ps1
-python -m pip install -e ".[dev]"
+.venv\Scripts\python.exe -m pip install -e ".[dev]"
+.venv\Scripts\aido.exe doctor
+.venv\Scripts\aido.exe serve        # http://127.0.0.1:8000
 ```
 
-If PowerShell blocks the activation script, run `Set-ExecutionPolicy -Scope CurrentUser RemoteSigned` once, or call `.venv\Scripts\python.exe` directly.
+macOS: `python3.13 -m venv .venv && source .venv/bin/activate && pip install -e '.[dev]'`.
+The sandbox is currently verified on Windows only; elsewhere choose "Ohne Isolation" for trusted
+projects.
 
-## Usage
+## Commands
 
-```bash
-aido --help       # list commands
-aido --version    # show the installed version
-aido doctor       # check Python, Git, Claude Code and Codex CLI
-python -m aido doctor   # same, without relying on the entry-point script
-```
+| Command | Purpose |
+|---|---|
+| `aido doctor` | checks Python, Git, Claude Code, Codex (version queries only, no model calls) |
+| `aido serve` | dashboard on the loopback address plus the background scheduler |
+| `aido scheduler` | scheduler only (e.g. Windows Task Scheduler) |
+| `aido sandbox-test` | for the worker agent: runs the prepared tests in the sandbox (no arguments) |
 
-`aido doctor` locates each tool with `shutil.which` (on Windows this includes `.cmd`/`.exe` wrappers via `PATHEXT`) and runs only `<tool> --version` with a timeout — never a model call. AIDO never uses `shell=True`; note, however, that Windows itself starts `.cmd`/`.bat` wrappers (e.g. npm-installed CLIs) through `cmd.exe`. The arguments passed are fixed and never contain user or agent input. It prints the path and version of every tool, the configuration file location and the effective server settings.
-
-Exit codes: `0` if Python ≥ 3.13 is running, Git is found **and** answers `git --version` successfully, and the configuration is valid; `1` otherwise (Git missing, timing out, not executable or failing counts as an error). Claude/Codex CLIs are optional: if they are missing, time out or fail, `doctor` shows a warning but still exits with `0`.
-
-> **Windows 11:** the test suite and a live run were executed natively on Windows 11 (Python 3.13.16, Claude Code 2.1.310, codex-cli 0.164.0). For agent runs the npm `codex.cmd` shim is bypassed: AIDO starts `node <codex.js>` directly so no prompt or argument passes through `cmd.exe`.
-
-### Web dashboard
-
-```bash
-aido serve        # start the dashboard; open the printed URL, stop with Ctrl+C
-```
-
-`aido serve` listens on the configured `host`/`port` (default `http://127.0.0.1:8000`). Only loopback addresses are accepted; `localhost` is bound as `127.0.0.1`. The dashboard shows the development run (state, active task, running process, resume time in UTC and Berlin time, integration branch/SHA, next step, controls, live events), tasks, reviews and test evidence, the run report, project settings, projects, system status and configuration. It loads no external resources. `aido serve` also runs the background scheduler that drives open runs; `aido scheduler` runs only the scheduler (e.g. from Windows Task Scheduler). Only one process drives runs at a time (database lease, 90 s expiry); a restarted process takes over and repeats an interrupted step from the persisted Git state.
-
-On first start `aido serve` creates the data directory and the SQLite database `aido.db` in it (see table below). An existing database is opened and migrated, never replaced. Its tables, columns, indexes, triggers and views (plus `PRAGMA quick_check`) are compared with the schema the migrations produce for its stored version before any migration runs, and again inside each migration's transaction afterwards; a failed check rolls that migration back completely. A file that is not an AIDO database, or whose schema is inconsistent, is rejected and left untouched. `aido doctor`, `--help`, `--version` and loading the configuration never create files.
-
-Storage safety rules (`aido serve` stops with an error message if they are violated; AIDO never changes permissions of existing files itself):
-
-- The data directory, `aido.db` and any SQLite companion file (`aido.db-journal`, `-wal`, `-shm`) must not be symbolic links.
-- On macOS (POSIX) they must be owned by the current user and must not be accessible to group or others. New ones are created as `0700` (directory) and `0600` (database). If you created the directory yourself, e.g. to place `config.yaml` there, restrict it with `chmod 700 "<data directory>"`.
-- On Windows these POSIX mode checks are skipped; access is governed by the ACLs of the user profile folders, which AIDO does not inspect.
-- Residual risk: SQLite opens the database by path. AIDO checks the directory and file before opening and verifies afterwards (and on every request) that they are still the same objects, but a process running as the same user or as root could still swap them in between. Such a process already has full access to the data. Symbolic links in parent directories (e.g. `/var` → `/private/var` on macOS) are allowed.
-
-API (JSON, loopback only):
-
-| Method | Path | Purpose |
-|---|---|---|
-| GET | `/api/health` | liveness and version |
-| GET | `/api/doctor` | tool checks (only `<tool> --version`) |
-| GET | `/api/config` | effective settings and local AIDO paths (no secrets) |
-| GET | `/api/projects` | registered projects |
-| POST | `/api/projects` | register `{"path": "<absolute path>", "name": "<optional>"}` |
-| GET/PATCH | `/api/projects/{id}/settings` | project settings; PATCH needs the current `version` (409 on conflict) |
-| GET/POST | `/api/projects/{id}/tasks` | list (with `ready`) / create tasks |
-| POST | `/api/projects/{id}/tasks/import` | import `{"format": "markdown"\|"json", "content": "..."}` |
-| PATCH | `/api/tasks/{id}` | edit, re-prioritise, lock, change dependencies (cycle → 422) |
-| POST | `/api/tasks/{id}/requeue\|cancel` | re-queue a blocked task / cancel |
-| GET/POST | `/api/projects/{id}/runs` | list runs / start a run with optional `limits` (409 if one is open) |
-| GET | `/api/runs/{id}` | run state, active task, running process, last checkpoint |
-| POST | `/api/runs/{id}/pause\|resume\|stop-after-current\|stop\|close` | run controls |
-| GET | `/api/runs/{id}/events?after=N`, `/reviews`, `/report?format=json\|md` | evidence and report |
-| GET | `/api/test-commands`, `/api/scheduler` | allowlisted test commands, scheduler lease |
-
-A project path must be absolute, local (no UNC/network paths) and the top-level directory of an existing, non-bare Git working tree. AIDO checks this with `git rev-parse` (argument list, no shell, 10 s timeout) and stores the path in its own database only; the repository itself is never modified.
-
-Request rules:
-
-- Every request needs exactly one `Host` header naming a loopback address with an optional port 1–65535; otherwise `400` (protects against DNS rebinding).
-- A `POST` that carries an `Origin` header is accepted only if there is exactly one, of the exact form `http://host[:port]` (no path, query, fragment or user info), equal to the server's own origin (configured port; the bound address, or `localhost` when bound to `127.0.0.1`) and to the `Host` header. `Origin: null`, `Sec-Fetch-Site: cross-site`/`same-site` and anything else get `403`.
-- A `POST` without `Origin` is accepted: browsers always send it on such requests, so its absence means a non-browser local client such as `curl`.
-- Error responses contain short generic messages; SQLite/Git details and local paths are written only to the server log.
-
-## Configuration
-
-AIDO reads an optional YAML file; a missing file means the safe defaults apply. Nothing is created automatically.
-
-| Platform | Config file | Data directory |
-|---|---|---|
-| macOS | `~/Library/Application Support/AIDO/config.yaml` | `~/Library/Application Support/AIDO` |
-| Windows 11 | `%APPDATA%\AIDO\config.yaml` | `%LOCALAPPDATA%\AIDO` |
-
-Setting `AIDO_HOME` places both config and data in that directory instead. It must be an absolute path (`~` is expanded); relative values are rejected rather than resolved against the current directory.
+## Configuration (`%APPDATA%\AIDO\config.yaml`, or `AIDO_HOME`)
 
 ```yaml
-host: 127.0.0.1               # loopback only; other addresses are rejected
+host: 127.0.0.1               # loopback only
 port: 8000
 allow_real_agent_calls: false # explicit opt-in for real Claude/Codex runs
-scheduler_enabled: true       # run the background scheduler inside `aido serve`
+scheduler_enabled: true
+keep_awake: true              # keep Windows awake while a run is active
 test_commands:                # extra allowlisted test commands (argument lists, no shell)
   my-tests: ["python", "-m", "pytest", "-q", "tests"]
+extra_models:                 # usable after "Verfügbarkeit testen"
+  claude-code: ["claude-opus-5-5"]
+sandbox_read_roots: []        # extra read-only folders for sandboxed tests
 ```
 
-Built-in test commands: `python-unittest` (`python -m unittest discover -v`), `python-pytest`
-(`python -m pytest -q`), `npm-test` (`npm test`). A project selects one by id; the web API cannot
-define or change command lines. Tests run agent-written code: a project must be explicitly marked
-as *trusted local code* (there is no verified sandbox on Windows), otherwise runs do not start.
+Built-in test commands: `python-unittest`, `python-pytest`, `npm-test`. The web API cannot define
+command lines; projects select a command by id.
 
-`allow_real_agent_calls` accepts only the YAML booleans `true` and `false`. Values such as `"true"`, `yes`, `on`, `1` or `0` are rejected.
+## API (JSON, loopback only, same-origin for writes)
 
-Precedence: defaults < `config.yaml` < environment variables `AIDO_HOST` / `AIDO_PORT`. Unknown keys, invalid ports and non-loopback hosts are rejected with an error. AIDO does not read `.env` files; `.env.example` only documents the variable names.
+| Area | Endpoints |
+|---|---|
+| System | `/api/health`, `/api/doctor`, `/api/config`, `/api/scheduler`, `/api/quota`, `/api/power`, `/api/profiles`, `/api/templates/{name}` |
+| Models | `GET /api/catalog`, `POST /api/catalog/check` (one tiny real call) |
+| Sandbox | `GET /api/sandbox`, `POST /api/sandbox/verify` |
+| Projects | `GET/POST /api/projects`, `GET/PATCH /api/projects/{id}/settings` (versioned) |
+| Overview | `/api/projects/{id}/overview`, `/board`, `/attention`, `/timeline?run_id=&after=` |
+| Tasks | `GET/POST /api/projects/{id}/tasks`, `POST .../tasks/import/preview`, `POST .../tasks/import`, `GET/PATCH /api/tasks/{id}`, `POST /api/tasks/{id}/messages`, `/answer`, `/move`, `/requeue`, `/cancel` |
+| Runs | `GET/POST /api/projects/{id}/runs`, `GET /api/runs/{id}`, `POST /api/runs/{id}/pause\|resume\|stop-after-current\|stop\|close\|finalize`, `/events`, `/reviews`, `/report?format=json\|md` |
+| Agents | `/api/projects/{id}/agent-calls`, `/api/agent-calls/{id}/output?after=`, `/api/agent-calls/{id}/log` |
+| Plans | `POST/GET /api/projects/{id}/plans`, `GET /api/plans/{id}`, `/output`, `POST /preview`, `/apply`, `/discard`, `/cancel` |
+| Git | `GET /api/projects/{id}/git`, `POST /api/projects/{id}/git/cleanup` |
+
+Request rules: exactly one loopback `Host`; writes with an `Origin` only from the server's own
+origin; error texts are short and German, details go to the server log.
 
 ## Development
 
 ```bash
-pytest            # tests; agent CLIs are always mocked, Git runs only in temporary repos
-ruff check .      # lint
-ruff format .     # format
+pytest            # unit, API and engine tests; agent CLIs mocked, Git only in temp repos
+pip install -e ".[e2e]" && pytest tests/test_gui_e2e.py   # browser test with installed Edge
+ruff check . && ruff format --check src tests
+python scripts/live_correction_demo.py <empty dir>         # live: guaranteed correction round
 ```
 
 ## Documents
-Binding specification: `docs/AIDO_Produktauftrag_und_technische_Spezifikation_2026-10-25.md`. Also `docs/ARCHITECTURE.md`, `docs/SECURITY.md`, `docs/WINDOWS_ANLEITUNG.md` and `IMPLEMENTATION_CHECKPOINT.md`. Claude Code follows `CLAUDE.md`.
+Specifications: `docs/AIDO_Produktauftrag_und_technische_Spezifikation_2026-10-25.md`,
+`docs/AIDO_Anforderungen_Ausbauphase_2026-10-25.md`. Also `docs/ARCHITECTURE.md`,
+`docs/SECURITY.md`, `docs/WINDOWS_ANLEITUNG.md`, `IMPLEMENTATION_CHECKPOINT.md`. Claude Code
+follows `CLAUDE.md`.

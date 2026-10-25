@@ -100,6 +100,19 @@ def format_findings(findings: Sequence[Finding]) -> str:
 
 
 def _self_test_hint(request: WorkerRequest) -> str:
+    if request.shell_worker:
+        # Codex works through its shell; its own sandbox limits what commands can do.
+        test = (
+            f" Check your work with the approved test command: {' '.join(request.self_test)}."
+            if request.self_test
+            else ""
+        )
+        return (
+            "Use shell commands to read and edit files in this directory as needed."
+            + test
+            + " Do not use the network, install packages or touch files outside this directory."
+            " AIDO runs the tests again independently afterwards."
+        )
     if not request.self_test:
         return (
             "Do not run tests or other programs yourself; AIDO runs the project's approved "

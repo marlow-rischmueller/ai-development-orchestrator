@@ -29,6 +29,7 @@ from __future__ import annotations
 
 import json
 from collections.abc import Callable, Mapping, Sequence
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
@@ -353,7 +354,7 @@ class CodexWorker(_CodexBase):
                 self.build_argv(request, output),
                 cwd=request.worktree,
                 timeout=request.timeout_seconds,
-                stdin_text=worker_prompt(request),
+                stdin_text=worker_prompt(replace(request, shell_worker=True)),
                 env=sanitized_env(self._env, request.extra_env),
                 cancel=request.cancel,
                 log_path=request.log_path,
