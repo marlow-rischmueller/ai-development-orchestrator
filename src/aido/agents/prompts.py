@@ -56,7 +56,8 @@ def format_findings(findings: Sequence[Finding]) -> str:
 def worker_prompt(request: WorkerRequest) -> str:
     test_hint = (
         f"The project's approved test command is: {' '.join(request.test_command)}\n"
-        "You may run it to check your work. AIDO runs it again independently afterwards."
+        "You may run exactly this command (no pipes, redirections or other commands; those are "
+        "denied) to check your work. AIDO runs it again independently afterwards."
         if request.test_command
         else "AIDO runs the project's approved tests after you finish."
     )

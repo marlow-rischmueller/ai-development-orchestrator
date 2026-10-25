@@ -471,3 +471,21 @@ def test_worker_without_changes_blocks(tmp_path: Path) -> None:
     env.run_all()
     assert env.task("T1").status is TaskStatus.BLOCKED
     assert "no changes" in (env.task("T1").status_reason or "")
+
+
+def test_diff_ranges_are_never_mistaken_for_paths(tmp_path: Path) -> None:
+    """Regression (live run on Windows): 'a..b' was stat-ed as a file and failed on long paths."""
+    from aido.git.repo import GitRepo
+
+    env = make_env(tmp_path)
+    base = git(env.repo, "rev-parse", "HEAD")
+    (env.repo / "x.txt").write_text("x\n", encoding="utf-8")
+    git(env.repo, "add", "-A")
+    git(env.repo, "commit", "-q", "-m", "x")
+    head = git(env.repo, "rev-parse", "HEAD")
+    # A file literally named like the range makes an undisambiguated 'git diff a..b' fail.
+    (env.repo / f"{base}..{head}").write_text("trap\n", encoding="utf-8")
+    repo = GitRepo(env.repo, hooks_dir=tmp_path / "hooks")
+    assert repo.changed_files(base, head) == ["x.txt"]
+    assert "x.txt" in repo.diff_stat(base, head)
+    assert "+x" in repo.diff(base, head)[0]

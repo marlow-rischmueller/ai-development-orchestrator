@@ -94,8 +94,11 @@ class ClaudeCodeWorker:
         allowed = list(READ_EDIT_TOOLS)
         if request.test_command:
             command = shlex.join(request.test_command)
-            allowed += [f"Bash({command})", f"Bash({command} *)"]
-        allowed += ["Bash(git status*)", "Bash(git diff*)", "Bash(git log*)"]
+            # On Windows Claude Code may use its PowerShell tool instead of Bash.
+            for tool in ("Bash", "PowerShell"):
+                allowed += [f"{tool}({command})", f"{tool}({command} *)"]
+        for tool in ("Bash", "PowerShell"):
+            allowed += [f"{tool}(git status*)", f"{tool}(git diff*)", f"{tool}(git log*)"]
         argv = [*self.command(), "-p", "--output-format", "json"]
         if request.model:
             argv += ["--model", request.model]

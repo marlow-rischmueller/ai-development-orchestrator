@@ -85,6 +85,8 @@ class GitRepo:
             "-c",
             "core.fsmonitor=false",
             "-c",
+            "core.longpaths=true",
+            "-c",
             "credential.helper=",
             "-C",
             str(self.path),
@@ -151,17 +153,17 @@ class GitRepo:
         return not self.status_porcelain()
 
     def diff(self, base: str, head: str, max_bytes: int = 150_000) -> tuple[str, bool]:
-        text = self.run("diff", "--no-color", "--no-ext-diff", f"{base}..{head}").stdout
+        text = self.run("diff", "--no-color", "--no-ext-diff", f"{base}..{head}", "--").stdout
         encoded = text.encode("utf-8", errors="replace")
         if len(encoded) <= max_bytes:
             return text, False
         return encoded[:max_bytes].decode("utf-8", errors="ignore"), True
 
     def diff_stat(self, base: str, head: str) -> str:
-        return self._out("diff", "--no-color", "--stat", f"{base}..{head}")
+        return self._out("diff", "--no-color", "--stat", f"{base}..{head}", "--")
 
     def changed_files(self, base: str, head: str) -> list[str]:
-        out = self._out("diff", "--name-only", f"{base}..{head}")
+        out = self._out("diff", "--name-only", f"{base}..{head}", "--")
         return [line for line in out.splitlines() if line]
 
     def commits_between(self, base: str, head: str) -> list[str]:
