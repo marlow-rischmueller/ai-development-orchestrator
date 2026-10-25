@@ -155,13 +155,13 @@ def create_app(
         else:
             response = await call_next(request)
         response.headers.update(SECURITY_HEADERS)
-        if request.url.path.startswith("/api/"):
+        if _request_path(request).startswith("/api/"):
             response.headers["Cache-Control"] = "no-store"
         return response
 
     @app.exception_handler(StorageError)
     async def storage_error_handler(request: Request, exc: StorageError) -> JSONResponse:
-        logger.error("storage error during %s %s: %s", request.method, request.url.path, exc)
+        logger.error("storage error during %s %s: %s", request.method, _request_path(request), exc)
         return JSONResponse({"detail": STORAGE_UNAVAILABLE}, status_code=503)
 
     @app.exception_handler(RequestValidationError)
@@ -179,7 +179,7 @@ def create_app(
     async def internal_error_handler(request: Request, exc: Exception) -> JSONResponse:
         # Runs outside the middleware above, so it sets the security headers itself.
         logger.error(
-            "unexpected error during %s %s", request.method, request.url.path, exc_info=exc
+            "unexpected error during %s %s", request.method, _request_path(request), exc_info=exc
         )
         return JSONResponse({"detail": INTERNAL_ERROR}, status_code=500, headers=SECURITY_HEADERS)
 
@@ -310,6 +310,15 @@ def _loopback_host_port(match: re.Match[str]) -> HostPort | None:
         if not 1 <= port <= 65535:
             return None
     return host, port
+
+
+def _request_path(request: Request) -> str:
+    """The request path without rebuilding ``request.url``.
+
+    ``request.url`` re-parses the ``Host`` header and raises ``ValueError`` for
+    malformed IPv6 literals such as ``[::1``; the ASGI scope path never does.
+    """
+    return str(request.scope.get("path", ""))
 
 
 def _project_name(requested: str | None, local_path: Path) -> str:

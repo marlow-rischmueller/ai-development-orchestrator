@@ -338,6 +338,10 @@ def _create_private_file(path: Path) -> None:
     except FileExistsError:
         return  # existing files (and symlinks) are checked, never replaced
     except OSError as exc:
+        # Windows reports an existing directory as "Permission denied"; the
+        # following type check then gives the precise reason.
+        if os.path.lexists(path):
+            return
         raise StorageError(f"cannot create database {path}: {_reason(exc)}") from exc
     os.close(fd)
 

@@ -445,6 +445,21 @@ def test_invalid_host_header_is_rejected(make_client: ClientFactory, host: str) 
     assert response.json() == {"detail": "invalid Host header"}
 
 
+@pytest.mark.parametrize("host", ["[::1", "[::1]x"])
+def test_malformed_ipv6_host_is_rejected_on_post_and_unknown_paths(
+    make_client: ClientFactory, host: str
+) -> None:
+    # Regression: building request.url for these headers raises "Invalid IPv6 URL".
+    client = make_client()
+    for response in (
+        client.post("/api/projects", json={"path": "/x"}, headers={"Host": host}),
+        client.get("/api/does-not-exist", headers={"Host": host}),
+    ):
+        assert response.status_code == 400
+        assert response.json() == {"detail": "invalid Host header"}
+        assert response.headers["cache-control"] == "no-store"
+
+
 @pytest.mark.parametrize(
     "host", ["127.0.0.1:8000", "localhost:8000", "[::1]:8000", "localhost", "127.0.0.1:65535"]
 )
