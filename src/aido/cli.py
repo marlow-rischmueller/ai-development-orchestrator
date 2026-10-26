@@ -112,6 +112,20 @@ def serve() -> None:
         raise typer.Exit(code=1) from None
 
     paths = default_paths()
+    install_root = os.environ.get("AIDO_INSTALL_ROOT")
+    server_lock = None
+    if install_root:
+        # Started by the launcher of the stable installation: hold its server lock for the
+        # whole lifetime, so an interrupted switch is never restored under a running server.
+        from aido.updater.launcher import hold_server_lock
+
+        try:
+            server_lock = hold_server_lock(Path(install_root))
+        except OSError:
+            typer.echo(
+                "Error: another AIDO server of this installation is still running.", err=True
+            )
+            raise typer.Exit(code=1) from None
     with sock:
         try:
             database = initialize_database(paths.data_dir)
@@ -151,6 +165,8 @@ def serve() -> None:
                 typer.echo("Stopping scheduler; a running step is repeated on the next start.")
                 service.stop()
     typer.echo("AIDO dashboard stopped.")
+    if server_lock is not None:
+        server_lock.close()
     if lifecycle.restart_requested:
         # The launcher of the stable installation switches the version and starts it again.
         typer.echo("Restart requested (update/rollback) - the launcher continues.")

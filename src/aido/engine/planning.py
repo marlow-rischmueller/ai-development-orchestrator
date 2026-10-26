@@ -70,7 +70,31 @@ class PlanningService:
             if settings.agent_mode == "real"
             else None
         )
-        plan = self.store.create_plan(
+        with self.orch.work_lock:
+            if self.orch.maintenance:
+                raise ValidationFailed(self.orch.maintenance + " Bitte danach erneut planen.")
+            plan = self._create(
+                project_id, request_text, context_text, harness, decision, settings, version, pause
+            )
+        if pause is not None:
+            # Saved, not rejected: the scheduler starts it after the reset (resume_due).
+            self._event(project_id, plan["id"], "plan_waiting", _pause_text(pause))
+            return plan
+        return self._launch(plan["id"], wait=wait)
+
+    def _create(
+        self,
+        project_id: str,
+        request_text: str,
+        context_text: str,
+        harness: str,
+        decision: Any,
+        settings: Any,
+        version: int,
+        pause: Any,
+    ) -> dict[str, Any]:
+        real = settings.agent_mode == "real"
+        return self.store.create_plan(
             project_id,
             request_text=request_text,
             context_text=context_text,
@@ -90,11 +114,6 @@ class PlanningService:
                 "settings_version": version,
             },
         )
-        if pause is not None:
-            # Saved, not rejected: the scheduler starts it after the reset (resume_due).
-            self._event(project_id, plan["id"], "plan_waiting", _pause_text(pause))
-            return plan
-        return self._launch(plan["id"], wait=wait)
 
     def _launch(
         self, plan_id: str, *, wait: bool = False, cancel: threading.Event | None = None

@@ -177,6 +177,9 @@ class Orchestrator:
         self.routing = RoutingService(self)
         # Set by the updater while it prepares a switch: no run starts or takes a step.
         self.maintenance: str | None = None
+        # Held while new work is admitted (run start, plan start) and while the updater reserves
+        # its maintenance window, so the two cannot interleave.
+        self.work_lock = threading.Lock()
 
     def agents_for(self, settings: ProjectSettings) -> AgentSet:
         return self._agents(settings)
@@ -252,6 +255,19 @@ class Orchestrator:
                     ),
                     stops,
                 )
+        with self.work_lock:
+            return self._create_run(project_id, settings, version, limits, project_path)
+
+    def _create_run(
+        self,
+        project_id: str,
+        settings: ProjectSettings,
+        version: int,
+        limits: RunLimits,
+        project_path: Path,
+    ) -> Run:
+        if self.maintenance:
+            raise RunStartError(self.maintenance + " Bitte danach erneut starten.")
         if self.store.open_run_for_project(project_id) is not None:
             raise RunStartError(
                 "Für dieses Projekt läuft bereits ein Run. Beenden oder schließen Sie ihn zuerst."
@@ -1729,6 +1745,13 @@ class Orchestrator:
         sha = task.head_sha or ""
         current = repo.try_rev_parse(f"refs/heads/{run.integration_branch}")
         if current != sha:
+            # Before the first fast-forward the current gate must hold again - a task left in
+            # "integrating" by a crash (or by an older AIDO without review coverage) is not
+            # integrated on an approval that no longer counts.
+            decision = self._gate(run, task, self._agents(run.settings))
+            if decision.outcome != "approved":
+                self._block(run, task, "gate re-check failed: " + "; ".join(decision.reasons))
+                return
             if current != run.integration_sha:
                 self._block(
                     run,

@@ -106,3 +106,20 @@ ein Worker, der im registrierten Entwicklungsrepository arbeitet, kann sie nicht
 Siehe `docs/evidence/phase5/README.md`: echter Ablauf über die GUI mit zwei freigegebenen
 Testversionen aus einem lokalen Git-Repository, einer defekten dritten Version (automatische
 Rückkehr) und einem manuellen Zurück; Unit-Tests in `tests/test_updater.py`.
+
+## Grenzen (ehrlich)
+
+- Ein Server der Installation hält während seiner ganzen Laufzeit eine exklusive Sperre
+  (`<root>\server.lock`). Wurde der Launcher mitten im Umschalten beendet, stellt der nächste Start
+  die Sicherung erst wieder her, wenn diese Sperre frei ist und auf dem Port niemand antwortet
+  (bis zu 15 s Wartezeit), sonst fordert er Sie auf, das alte AIDO-Fenster zu schließen. Ein
+  Prozess, der nach mehr als 15 s noch nicht einmal die Sperre genommen hat, wird nicht erkannt.
+- Statusdateien (`update-state.json`, `install.json`) können bei vollem Datenträger fehlen oder
+  veralten; der Launcher startet dann trotzdem die funktionierende Version und wiederholt eine
+  unvollständige Rückkehr beim nächsten Start.
+- Ein neuer Launcher aus einem Update übernimmt beim nächsten Neustart (er führt den Wechsel dann
+  selbst aus). Der allererste Wechsel durch einen Launcher ohne Sicherungsverzeichnis (vor dieser
+  Version) legt keine Sicherungsdaten an – ein späterer Rückweg über eine Schema-Grenze wird dann
+  abgelehnt statt riskiert.
+- Ohne `update_require_signature` gilt das Vertrauensmodell „nur Sie können Tags und `main` der
+  Quelle schreiben“.

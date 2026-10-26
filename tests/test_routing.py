@@ -469,3 +469,54 @@ def test_manual_choices_are_no_evidence_for_the_automatic_regime() -> None:
         )
         is None
     )
+
+
+def test_fixed_model_with_auto_effort_is_no_evidence_for_full_auto() -> None:
+    mixed = [
+        {**o, "selection": "mixed", "model": "opus", "effort": "low"} for o in _o("ffffff", 0, 3)
+    ]
+    assert (
+        evaluate(role="worker", profile=STANDARD, offset=0, outcomes=mixed, lowered_last=False)
+        is None
+    )
+
+
+def test_reused_effort_respects_todays_limit_and_removed_exceptions() -> None:
+    old = Decision("worker", "claude-code", "sonnet", "high", "task", 3, "standard/normal")
+    capped = _auto("worker", "claude-code", previous=old, max_effort="medium")
+    assert capped.effort in ("low", "medium") and capped.selection != "task"
+    plain = Decision("worker", "claude-code", "sonnet", "high", "auto", 3, "standard/normal")
+    assert _auto("worker", "claude-code", previous=plain).effort == "high"  # still reused
+
+
+def test_integration_rechecks_the_gate_for_tasks_approved_without_coverage(tmp_path: Path) -> None:
+    from aido.models import TaskStatus, Verdict
+
+    env = make_env(tmp_path)
+    env.store.create_task(env.project_id, title="A", description="", acceptance="- a")
+    run = env.orchestrator.start_run(env.project_id)
+    env.tick_until(run.id, "T1", TaskStatus.REVIEWING)
+    task = env.task("T1")
+    # An approval of the previous AIDO version (no coverage record), then a crash in INTEGRATING.
+    env.store.add_review(
+        task_id=task.id,
+        run_id=run.id,
+        attempt=task.attempt,
+        reviewer_role="reviewer",
+        harness="mock-reviewer",
+        requested_model=None,
+        observed_model=None,
+        effort=None,
+        session_id=None,
+        reviewed_sha=task.head_sha or "",
+        verdict=Verdict.APPROVED,
+        summary="old",
+        findings=[],
+        profile="single-review",
+        settings_version=run.settings_version,
+    )
+    env.store.transition_task(task.id, TaskStatus.REVIEWING, TaskStatus.INTEGRATING, run_id=run.id)
+    env.orchestrator.tick(run.id)
+    task = env.task("T1")
+    assert task.status is TaskStatus.BLOCKED
+    assert "gate re-check failed" in (task.status_reason or "")

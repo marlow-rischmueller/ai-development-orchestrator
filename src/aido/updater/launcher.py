@@ -63,6 +63,13 @@ def write_json(path: Path, data: dict[str, Any]) -> None:
     os.replace(tmp, path)
 
 
+def _read(path: Path) -> bytes:
+    try:
+        return path.read_bytes()
+    except OSError:
+        return b""
+
+
 def health_host(host: str) -> str:
     """URL host for the configured loopback address (``localhost`` is bound as 127.0.0.1)."""
     host = (host or "127.0.0.1").strip()
@@ -80,6 +87,66 @@ def port_answers(host: str, port: int) -> bool:
         return sock.connect_ex((address, int(port))) == 0
 
 
+LOCK_FILE = "server.lock"
+RECOVERY_WAIT = 15.0  # a surviving server may still be importing before it takes the lock
+
+
+def hold_server_lock(root: Path) -> Any:
+    """Called by `aido serve` of an installed version: hold an exclusive lock until exit.
+
+    The operating system releases it when the process ends, whatever the reason; a launcher
+    that finds it taken knows that a server of this installation still runs.
+    """
+    handle = open(root / LOCK_FILE, "a+b")  # noqa: SIM115 - kept open for the process lifetime
+    try:
+        _lock(handle)
+    except OSError:
+        handle.close()
+        raise
+    return handle
+
+
+def server_lock_free(root: Path) -> bool:
+    path = root / LOCK_FILE
+    try:
+        handle = open(path, "a+b")  # noqa: SIM115
+    except OSError:
+        return False
+    try:
+        _lock(handle)
+    except OSError:
+        return False
+    else:
+        _unlock(handle)
+        return True
+    finally:
+        handle.close()
+
+
+def _lock(handle: Any) -> None:
+    if os.name == "nt":
+        import msvcrt
+
+        handle.seek(0)
+        msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
+    else:
+        import fcntl
+
+        fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+
+
+def _unlock(handle: Any) -> None:
+    if os.name == "nt":
+        import msvcrt
+
+        handle.seek(0)
+        msvcrt.locking(handle.fileno(), msvcrt.LK_UNLCK, 1)
+    else:
+        import fcntl
+
+        fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
+
+
 def version_python(root: Path, tag: str) -> Path:
     venv = root / "versions" / tag / "venv"
     return venv / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
@@ -90,6 +157,9 @@ class Launcher:
         self, root: Path, args: list[str] | None = None, env: dict[str, str] | None = None
     ):
         self.root = root
+        # The launcher file this process runs; a newer one (installed by an update) takes over
+        # at the next restart, so its fixes apply to the switch itself.
+        self.code = _read(root / "launcher.py")
         self.args = list(args or [])
         self.env = dict(os.environ if env is None else env)
         self.install_file = root / "install.json"
@@ -101,6 +171,13 @@ class Launcher:
         return read_json(self.install_file)
 
     def state(self, **fields: Any) -> None:
+        """Progress for the GUI; a failed write (full disk, lock) must never stop a recovery."""
+        try:
+            self._state(**fields)
+        except OSError:
+            print(f"AIDO launcher: {fields.get('message', '')}")
+
+    def _state(self, **fields: Any) -> None:
         data = read_json(self.state_file)
         if fields.get("phase") == "switching":
             data = {}
@@ -262,17 +339,24 @@ class Launcher:
         address = restore_from if restore_from and restore_from.get("port") else pending
         install.setdefault("backups", []).append(backup)
         install["backups"] = install["backups"][-20:]
+        # AIDO_HOST/AIDO_PORT of the launcher environment win over any config file (same order
+        # as aido.config), so they also win for the health check.
         install["switching"] = {
             "from": current,
             "to": target,
             "kind": kind,
             "backup": backup,
             "data_dir": str(data_dir),
-            "host": address.get("host") or "127.0.0.1",
-            "port": int(address.get("port") or 8000),
+            "host": self.env.get("AIDO_HOST") or address.get("host") or "127.0.0.1",
+            "port": int(self.env.get("AIDO_PORT") or address.get("port") or 8000),
         }
         install.pop("pending", None)
-        write_json(self.install_file, install)
+        try:
+            write_json(self.install_file, install)
+        except OSError as exc:
+            # Without a recorded transaction no switch may start: the old version runs again.
+            print(f"AIDO launcher: switch not recorded ({exc}); starting {current} again")
+            return None
         self.state(backup=backup["path"], message=f"data snapshot in {backup['path']}")
         try:
             if pending.get("restore_backup"):
@@ -307,7 +391,12 @@ class Launcher:
         # "current"/"previous" were never changed: the rollback target stays what it was.
         install.pop("switching", None)
         install["failed"] = failed
-        write_json(self.install_file, install)
+        try:
+            write_json(self.install_file, install)
+        except OSError as exc:
+            # Starting the working version matters more; "switching" stays and the next start
+            # repeats this same rollback.
+            print(f"AIDO launcher: install.json not updated ({exc})")
         if not previous:
             self.state(phase="done", result="failed", message="no previous version to return to")
             return None
@@ -321,6 +410,22 @@ class Launcher:
         )
         return process
 
+    def no_server_left(self, switching: dict[str, Any]) -> bool:
+        """True once no server of this installation runs (lock free and port silent)."""
+        deadline = time.monotonic() + RECOVERY_WAIT
+        while True:
+            alive = not server_lock_free(self.root) or port_answers(
+                switching.get("host", "127.0.0.1"), switching.get("port", 8000)
+            )
+            if not alive:
+                return True
+            if time.monotonic() >= deadline:
+                return False
+            time.sleep(1.0)
+
+    def renewed(self) -> bool:
+        return bool(self.code) and _read(self.root / "launcher.py") not in (b"", self.code)
+
     def run(self) -> int:
         install = self.install()
         process: subprocess.Popen[bytes] | None = None
@@ -329,7 +434,7 @@ class Launcher:
             # outlive the launcher on Windows), restoring the data under it would be unsafe and
             # killing by a stored pid could hit an unrelated process: ask the user instead.
             switching = install["switching"]
-            if port_answers(switching.get("host", "127.0.0.1"), switching.get("port", 8000)):
+            if not self.no_server_left(switching):
                 self.state(
                     phase="done",
                     result="failed",
@@ -357,6 +462,12 @@ class Launcher:
                 return 0
             if code != RESTART_EXIT_CODE:
                 return code
+            if self.renewed():
+                # An update installed a newer launcher: it performs this switch (nested, so the
+                # console window and its exit code stay the same).
+                return subprocess.call(  # noqa: S603 - our own launcher file
+                    [sys.executable, str(self.root / "launcher.py"), *self.args], env=self.env
+                )
             process = self.switch() or self.start(self.install()["current"])
 
 

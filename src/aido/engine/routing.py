@@ -416,6 +416,14 @@ def decide(
         effort = previous.effort if effort_auto else effort_setting
         if option is not None and effort not in option.efforts:
             option = None  # the CLI no longer offers it: choose afresh
+        if (
+            option is not None
+            and effort_auto
+            and EFFORT_ORDER.index(effort) > EFFORT_ORDER.index(ceiling)
+        ):
+            option = None  # above today's automatic limit (e.g. an exception was removed)
+        if option is not None and previous.selection == "task" and selection != "task":
+            option = None  # the task exception that chose it is gone: choose afresh
         tier = tier_of(option, tier_overrides).tier if option is not None else None
         if option is not None and escalate and effort_auto:
             allowed = _allowed_efforts(option, ceiling)

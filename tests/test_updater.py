@@ -476,3 +476,155 @@ def test_a_plan_started_during_preparation_cancels_the_switch(tmp_path: Path) ->
         effort=None,
     )
     assert service._work_in_flight() is True  # noqa: SLF001
+
+
+def test_server_lock_is_exclusive_and_released_with_the_holder(tmp_path: Path) -> None:
+    from aido.updater.launcher import hold_server_lock, server_lock_free
+
+    assert server_lock_free(tmp_path)
+    handle = hold_server_lock(tmp_path)
+    assert not server_lock_free(tmp_path)
+    with pytest.raises(OSError):
+        hold_server_lock(tmp_path)
+    handle.close()
+    assert server_lock_free(tmp_path)
+
+
+def test_interrupted_switch_is_not_restored_while_a_server_holds_the_lock(
+    tmp_path: Path, monkeypatch
+) -> None:  # noqa: ANN001
+    import aido.updater.launcher as launcher_module
+
+    monkeypatch.setattr(launcher_module, "RECOVERY_WAIT", 0.0)
+    monkeypatch.setattr(launcher_module, "port_answers", lambda host, port: False)
+    root, data = tmp_path / "install", _data(tmp_path)
+    backup = Launcher.snapshot(data, None, data / "update-backups" / "b1")
+    root.mkdir(exist_ok=True)
+    Installation(root).save(
+        {
+            "current": "v1.0.0",
+            "switching": {
+                "from": "v1.0.0",
+                "to": "v1.1.0",
+                "backup": backup,
+                "data_dir": str(data),
+                "port": 1,
+            },
+        }
+    )
+    held = launcher_module.hold_server_lock(root)  # the surviving new server, still importing
+    try:
+        assert Launcher(root).run() == 2
+        assert "switching" in Installation(root).data()
+    finally:
+        held.close()
+
+
+def test_a_renewed_launcher_takes_over_the_switch(tmp_path: Path, monkeypatch) -> None:  # noqa: ANN001
+    import subprocess as sp
+
+    root = tmp_path / "install"
+    root.mkdir()
+    (root / "launcher.py").write_text("# old\n", encoding="utf-8")
+    calls: list[list[str]] = []
+
+    class Restarting(Launcher):
+        def start(self, tag):  # noqa: ANN001, ANN202 - test double
+            class Exit75(_Done):
+                def wait(self, *_a: object) -> int:
+                    return 75
+
+            return Exit75()
+
+    Installation(root).save({"current": "v1.0.0"})
+    launcher = Restarting(root)
+    (root / "launcher.py").write_text("# new launcher from the update\n", encoding="utf-8")
+    monkeypatch.setattr(sp, "call", lambda argv, env=None: calls.append(argv) or 0)
+    assert launcher.run() == 0
+    assert calls and calls[0][-1].endswith("launcher.py")
+
+
+def test_health_check_follows_the_effective_port(tmp_path: Path) -> None:
+    root, data = tmp_path / "install", _data(tmp_path)
+    (root / "versions" / "v2.0.0").mkdir(parents=True)
+    (root / "versions" / "v2.0.0" / "aido-version.json").write_text("{}", encoding="utf-8")
+    seen: list[int] = []
+
+    class Probe(Launcher):
+        def start(self, tag):  # noqa: ANN001, ANN202 - test double
+            return _Done()
+
+        def healthy(self, process, host, port, version):  # noqa: ANN001, ANN202
+            seen.append(port)
+            return True, "ok"
+
+    inst = Installation(root)
+    inst.save({"current": "v1.0.0"})
+    inst.request_switch("v2.0.0", kind="update", data_dir=data, config_file=None, port=8000)
+    Probe(root, env={"AIDO_PORT": "8001"}).switch()
+    assert seen == [8001]
+
+
+def test_rollback_still_starts_the_old_version_when_install_json_cannot_be_written(
+    tmp_path: Path, monkeypatch
+) -> None:  # noqa: ANN001
+    import aido.updater.launcher as launcher_module
+
+    root, data = tmp_path / "install", _data(tmp_path)
+    backup = Launcher.snapshot(data, None, data / "update-backups" / "b1")
+    started: list[str] = []
+
+    class Quiet(Launcher):
+        def start(self, tag):  # noqa: ANN001, ANN202 - test double
+            started.append(tag)
+            return _Done()
+
+    Installation(root).save(
+        {
+            "current": "v1.0.0",
+            "switching": {
+                "from": "v1.0.0",
+                "to": "v1.1.0",
+                "backup": backup,
+                "data_dir": str(data),
+            },
+        }
+    )
+
+    def full_disk(*_a: object) -> None:
+        raise OSError(28, "No space left on device")
+
+    monkeypatch.setattr(launcher_module, "write_json", full_disk)
+    assert Quiet(root)._rollback("test") is not None  # noqa: SLF001
+    assert started == ["v1.0.0"]
+
+
+def test_aborted_switch_keeps_the_lock_if_it_cannot_be_withdrawn(tmp_path: Path) -> None:
+    from aido.config import AidoConfig, AidoPaths
+    from aido.updater.service import UpdateService
+
+    from engine_helpers import make_env
+
+    env = make_env(tmp_path)
+    service = UpdateService(
+        env.orchestrator,
+        AidoConfig(),
+        AidoPaths(config_dir=tmp_path, data_dir=tmp_path),
+        None,
+        env={},
+    )
+
+    class Stuck:
+        def cancel_switch(self) -> None:
+            raise OSError("install.json locked")
+
+    service._reserve()  # noqa: SLF001
+    service._abort(Stuck())  # noqa: SLF001
+    assert env.orchestrator.maintenance and "neu starten" in env.orchestrator.maintenance
+
+    class Fine:
+        def cancel_switch(self) -> None:
+            pass
+
+    service._abort(Fine())  # noqa: SLF001
+    assert env.orchestrator.maintenance is None

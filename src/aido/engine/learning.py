@@ -104,7 +104,7 @@ def evaluate(
     # highest effort may run tasks lower than the plan, they must not hide the results.
     # Only automatic choices are evidence for the automatic regime: a task the user ran with a
     # fixed (maybe much stronger) model says nothing about what "auto" would have picked.
-    automatic = ("auto", "mixed")
+    automatic = ("auto",)  # a fixed model or effort ("mixed") is no evidence for full auto
     here = [
         o for o in outcomes if o.get("rule_offset", 0) == offset and o.get("selection") in automatic
     ]

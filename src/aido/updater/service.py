@@ -98,12 +98,29 @@ class UpdateService:
 
     def _reserve(self) -> None:
         """Check for running work and reserve the operation in one step; blocks new work."""
-        with self._lock:
+        # work_lock: the same lock admits new runs and plans, so none can slip in between.
+        with self.orch.work_lock, self._lock:
             if blockers := self.blockers():
                 raise UpdateError(" ".join(blockers))
             self._busy = True
             # Maintenance: no run starts, continues or plans while the update is prepared.
             self.orch.maintenance = "Ein AIDO-Update wird vorbereitet."
+
+    def _abort(self, inst: Installation) -> None:
+        """Undo a reservation; keep the lock if a requested switch cannot be withdrawn.
+
+        A switch that is still recorded would run at the next launcher start; releasing the
+        maintenance lock then would let new work begin that the switch could overwrite.
+        """
+        try:
+            inst.cancel_switch()
+        except OSError:
+            self.orch.maintenance = (
+                "Ein abgebrochener Versionswechsel konnte nicht zurückgenommen werden "
+                "(install.json nicht schreibbar) - bitte AIDO neu starten."
+            )
+            return
+        self._release()
 
     def _release(self) -> None:
         with self._lock:
@@ -229,7 +246,6 @@ class UpdateService:
                 restarting = False
                 # e.g. a full disk: the release in `finally` must happen anyway
                 with contextlib.suppress(OSError):
-                    inst.cancel_switch()
                     inst.progress(
                         phase="done",
                         result="failed",
@@ -238,7 +254,7 @@ class UpdateService:
                     )
             finally:
                 if not restarting:
-                    self._release()
+                    self._abort(inst)
             if restarting and self.lifecycle is not None:
                 self.lifecycle.request_restart()
 
@@ -252,7 +268,7 @@ class UpdateService:
         try:
             return self._rollback(inst, confirm_restore)
         except BaseException:
-            self._release()
+            self._abort(inst)
             raise
 
     def _rollback(self, inst: Installation, confirm_restore: bool) -> dict[str, Any]:

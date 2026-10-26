@@ -127,4 +127,4 @@
     after the old server exited; a new version that does not answer its health check with its
     own version is stopped and the snapshot restored. Updates are refused while work is in
     flight. The update endpoints are loopback-only like all others (Host/Origin guard); a local
-    process could start an update, but only to a released version.
+    process could start an update, but only to a released version. Limits (stale state files on a full disk, interrupted switches, launcher renewal, trust model without signatures) are listed in `docs/UPDATER.md` under "Grenzen".
