@@ -38,6 +38,13 @@ def test_scrubber_removes_tokens_home_and_project_paths(tmp_path: Path) -> None:
     )
     assert "<Projekt>" in text and home not in text and "~" in text
     assert "ghp_abcdefghij" not in text and "sk-ant-abcdef" not in text
+    more = scrub(
+        "DATABASE_PASSWORD=synthetic-password-123 api_key: 'abc def' "
+        "postgres://admin:hunter2@db.local/x C:\\Users\\someone\\notes.txt /home/bob/x"
+    )
+    for leaked in ("synthetic-password-123", "abc def", "hunter2", "someone", "bob"):
+        assert leaked not in more, more
+    assert "DATABASE_PASSWORD=[ENTFERNT]" in more and "postgres://[ENTFERNT]@db.local" in more
 
 
 def done_env(tmp_path: Path):  # noqa: ANN201
@@ -85,6 +92,8 @@ def test_handoff_is_portable_and_its_tasks_import_safely(tmp_path: Path) -> None
     block = re.search(r"```json\n(.*?)\n```", text, re.S)
     assert block is not None
     items, issues = backlog.parse_json(block.group(1))
+    download = handoff.import_payload(data)
+    assert backlog.parse_json(json.dumps(download))[1] == []  # the import file is importable
     # Importing into the same project creates nothing new: existing tasks are never overwritten.
     again = backlog.preview(items, issues, env.store.list_tasks(env.project_id))
     assert again["create_count"] == 0

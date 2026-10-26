@@ -180,6 +180,31 @@ def entries_for(harness: str, text: str) -> list[Entry]:
 # --- usage ------------------------------------------------------------------------
 
 
+def token_totals(usage: dict[str, Any] | None) -> dict[str, int] | None:
+    """Comparable token numbers of one reported call, or None if nothing was reported.
+
+    The CLIs count differently: Codex' ``input_tokens`` already contain the cached part,
+    Claude Code reports cache reads and cache writes separately from ``input_tokens``.
+    ``input`` here is always the whole input, ``cached`` the reused part of it.
+    """
+    if not usage:
+        return None
+    numbers = {k: v for k, v in usage.items() if isinstance(v, int) and not isinstance(v, bool)}
+    if "input_tokens" not in numbers and "output_tokens" not in numbers:
+        return None  # e.g. only "turns": no token report at all
+    raw_in = numbers.get("input_tokens", 0)
+    cached = numbers.get("cached_input_tokens", 0)
+    if usage.get("source") == "codex-cli":
+        total_in = raw_in
+    else:  # Claude Code (and older records without a source, which were Claude)
+        total_in = raw_in + cached + numbers.get("cache_write_tokens", 0)
+    return {
+        "input": total_in,
+        "cached": min(cached, total_in),
+        "output": numbers.get("output_tokens", 0),
+    }
+
+
 def claude_usage(events: Iterable[dict[str, Any]]) -> dict[str, Any] | None:
     """Token numbers of all result events (one per turn), as reported by Claude Code."""
     total: dict[str, Any] = {}

@@ -25,6 +25,7 @@ from __future__ import annotations
 import json
 import logging
 import os
+import re
 import shutil
 import threading
 import time
@@ -184,12 +185,21 @@ class Orchestrator:
                 for t in self.store.list_tasks(project_id)
                 if t.status not in (TaskStatus.QUEUED, TaskStatus.CANCELLED)
             ],
+            include_identical=True,
         )
         report = []
         for task in queued:
             _, marker, listed = task.description.partition("Relevante Dateien:")
-            files = len([f for f in listed.split(",") if f.strip()]) if marker else 0
-            found = check_task(task.title, task.description, task.acceptance, relevant_files=files)
+            first = listed.splitlines()[0] if marker and listed.strip() else ""
+            files = len([f for f in first.split(",") if f.strip()])
+            size = re.search(r"Geschätzte Größe: ([SML])\b", task.description)
+            found = check_task(
+                task.title,
+                task.description,
+                task.acceptance,
+                size=size.group(1) if size else None,
+                relevant_files=files,
+            )
             if task.key in similar:
                 found.append(duplicate_issue(similar[task.key]))
             if found:
@@ -369,6 +379,13 @@ class Orchestrator:
     def recover(self) -> None:
         """After a scheduler restart: calls left running were interrupted by the crash."""
         self._heal_worktrees()
+        from aido.engine.checkpoints import reconcile
+
+        try:
+            for run_id in reconcile(self):
+                logger.warning("finished an interrupted checkpoint restore of run %s", run_id)
+        except Exception:  # recovery must never stop the scheduler
+            logger.exception("checking for interrupted restores failed")
         for call in self.store.interrupt_running_calls(self._clock()):
             try:
                 task = self.store.get_task(call.task_id)
@@ -406,7 +423,16 @@ class Orchestrator:
             text = marker.read_text(encoding="utf-8", errors="replace").strip()
             if not text.startswith("gitdir:"):
                 continue
-            lock = Path(text.removeprefix("gitdir:").strip()) / "index.lock"
+            gitdir = Path(text.removeprefix("gitdir:").strip())
+            # Only a registered linked worktree: its metadata dir lives in ".../worktrees/" and
+            # points back to exactly this marker (never a repository's own index).
+            try:
+                back = (gitdir / "gitdir").read_text(encoding="utf-8").strip()
+            except OSError:
+                continue
+            if gitdir.parent.name != "worktrees" or Path(back).resolve() != marker.resolve():
+                continue
+            lock = gitdir / "index.lock"
             try:
                 if now - lock.stat().st_mtime < max_age_seconds:
                     continue

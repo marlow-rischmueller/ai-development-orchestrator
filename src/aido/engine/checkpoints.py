@@ -23,6 +23,7 @@ as the branch still points at what AIDO put there.
 
 from __future__ import annotations
 
+import threading
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -35,6 +36,17 @@ if TYPE_CHECKING:
 
 class RestoreError(Exception):
     """Restoring was refused; the message is safe to show to the user (German)."""
+
+
+# Restores and undos change a branch and AIDO's state together; one at a time per process.
+_LOCK = threading.Lock()
+
+
+def _checked_out_at(repo: GitRepo, branch: str) -> str | None:
+    holder = next(
+        (w for w in repo.worktrees() if w.get("branch") == branch and w.get("path")), None
+    )
+    return str(holder["path"]) if holder else None
 
 
 def _repo(orch: Orchestrator, project_id: str) -> GitRepo:
@@ -135,6 +147,12 @@ def _plan(orch: Orchestrator, run: Run, sha: str) -> tuple[GitRepo, str, list[di
         raise RestoreError(
             f"{run.integration_branch} wurde außerhalb von AIDO verändert – kein Zurücksetzen."
         )
+    if (path := _checked_out_at(repo, run.integration_branch)) is not None:
+        raise RestoreError(
+            f"{run.integration_branch} ist in {path} ausgecheckt. Bitte dort zuerst einen anderen "
+            "Branch auschecken – sonst stünden die zurückgenommenen Änderungen als ungespeichert "
+            "im Ordner."
+        )
     points = run_checkpoints(orch, run)
     shas = [p["sha"] for p in points]
     if sha not in shas:
@@ -179,6 +197,11 @@ def restore(
 ) -> dict[str, Any]:
     if not confirm:
         raise RestoreError("Bitte das Zurücksetzen ausdrücklich bestätigen.")
+    with _LOCK:
+        return _restore(orch, run_id, sha, expected_head)
+
+
+def _restore(orch: Orchestrator, run_id: str, sha: str, expected_head: str) -> dict[str, Any]:
     run = orch.store.get_run(run_id)
     repo, head, undone = _plan(orch, run, sha)
     if expected_head != head:
@@ -199,6 +222,33 @@ def restore(
         )
     except GitError as exc:
         raise RestoreError(f"Git hat das Zurücksetzen abgelehnt: {exc}") from exc
+    try:
+        _record(orch, run, head, sha, backup, undone)
+    except Exception as exc:
+        # Keep Git and AIDO's state together: move the branch back (compare-and-set).
+        repo.run(
+            "update-ref",
+            "-m",
+            "aido: undo incomplete restore",
+            f"refs/heads/{run.integration_branch}",
+            head,
+            sha,
+            check=False,
+        )
+        raise RestoreError(
+            "Der Zustand konnte nicht gespeichert werden; der Branch wurde zurückgestellt."
+        ) from exc
+    return {
+        "from_sha": head,
+        "to_sha": sha,
+        "backup": backup,
+        "requeued": [p["task_key"] for p in undone],
+    }
+
+
+def _record(
+    orch: Orchestrator, run: Run, head: str, sha: str, backup: str, undone: list[dict[str, Any]]
+) -> None:
     orch.store.restore_run_checkpoint(
         run.id,
         sha,
@@ -212,18 +262,55 @@ def restore(
             "tasks": [p["task_key"] for p in undone],
         },
     )
-    return {
-        "from_sha": head,
-        "to_sha": sha,
-        "backup": backup,
-        "requeued": [p["task_key"] for p in undone],
-    }
+
+
+def reconcile(orch: Orchestrator) -> list[str]:
+    """After a crash between moving the branch and saving the state: finish the restore.
+
+    Recognised only when the branch stands on one of the run's own checkpoints *and* a
+    backup ref of this run holds exactly the head AIDO still has on record - the trace a
+    restore leaves before it saves the state. Anything else is left alone (and shows up as
+    "changed outside AIDO").
+    """
+    done = []
+    for project in orch.store.list_project_ids():
+        run = orch.store.last_finished_run(project)
+        if run is None or orch.store.open_run_for_project(project) is not None:
+            continue
+        repo = _repo(orch, project)
+        head = repo.try_rev_parse(f"refs/heads/{run.integration_branch}")
+        if head is None or head == run.integration_sha:
+            continue
+        refs = repo.run(
+            "for-each-ref",
+            "--format=%(objectname) %(refname)",
+            f"refs/aido/backup/{run.id}/",
+            check=False,
+        ).stdout.splitlines()
+        backups = [
+            ref
+            for line in refs
+            for sha, _, ref in [line.partition(" ")]
+            if sha == run.integration_sha
+        ]
+        points = run_checkpoints(orch, run)
+        shas = [p["sha"] for p in points]
+        if not backups or head not in shas:
+            continue
+        _record(orch, run, run.integration_sha, head, backups[-1], points[shas.index(head) + 1 :])
+        done.append(run.id)
+    return done
 
 
 def undo_finalize(orch: Orchestrator, run_id: str, *, confirm: bool) -> dict[str, Any]:
     """Move the target branch back to where it was before AIDO's last completion."""
     if not confirm:
         raise RestoreError("Bitte das Rückgängigmachen ausdrücklich bestätigen.")
+    with _LOCK:
+        return _undo_finalize(orch, run_id)
+
+
+def _undo_finalize(orch: Orchestrator, run_id: str) -> dict[str, Any]:
     run = orch.store.get_run(run_id)
     done = [f for f in orch.store.finalizations(run.id) if f["status"] == "done"]
     if not done:
@@ -238,23 +325,14 @@ def undo_finalize(orch: Orchestrator, run_id: str, *, confirm: bool) -> dict[str
             f"{target} steht nicht mehr auf dem von AIDO übernommenen Stand – kein automatisches "
             "Rückgängigmachen (es würde fremde Commits verwerfen)."
         )
-    holder = next(
-        (w for w in repo.worktrees() if w.get("branch") == target and w.get("path")), None
-    )
+    if (path := _checked_out_at(repo, target)) is not None:
+        # Moving a checked-out branch cannot be a compare-and-set together with the files.
+        raise RestoreError(
+            f"{target} ist in {path} ausgecheckt. Bitte dort kurz einen anderen Branch "
+            f"auschecken und dann erneut versuchen (oder selbst: git reset --keep {before[:12]})."
+        )
     try:
-        if holder is not None:
-            worktree = repo.at(Path(str(holder["path"])))
-            if worktree.is_dirty(include_untracked=False):
-                raise RestoreError(
-                    f"{target} ist in {holder['path']} ausgecheckt und hat ungespeicherte "
-                    "Änderungen. Bitte zuerst committen oder verwerfen."
-                )
-            # --keep refuses instead of overwriting anything local.
-            worktree.run("reset", "--keep", before)
-        else:
-            repo.run(
-                "update-ref", "-m", "aido: undo completion", f"refs/heads/{target}", before, after
-            )
+        repo.run("update-ref", "-m", "aido: undo completion", f"refs/heads/{target}", before, after)
     except GitError as exc:
         raise RestoreError(f"Git hat das Rückgängigmachen abgelehnt: {exc}") from exc
     orch.store.add_finalization(

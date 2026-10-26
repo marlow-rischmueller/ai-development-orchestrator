@@ -14,8 +14,9 @@ from collections.abc import Sequence
 from statistics import median
 from typing import Any
 
+from aido.agents.transcript import token_totals
 from aido.engine.narrative import reason_de
-from aido.models import Run, TaskStatus
+from aido.models import Run
 from aido.storage.engine import EngineStore
 
 
@@ -32,6 +33,7 @@ def efficiency(store: EngineStore, runs: Sequence[Run]) -> dict[str, Any]:
     calls = [c for rid in run_ids for c in store.list_agent_calls(run_id=rid)]
     reviews = [r for rid in run_ids for r in store.reviews(run_id=rid)]
     events = [e for rid in run_ids for e in store.events(run_id=rid, limit=5000)]
+    keys = {t.id: t.key for t in tasks}
 
     started = {e.task_id: e.observed_at for e in events if e.type == "task_started" and e.task_id}
     completed_at = {
@@ -39,9 +41,22 @@ def efficiency(store: EngineStore, runs: Sequence[Run]) -> dict[str, Any]:
     }
     touched = {c.task_id for c in calls if c.task_id} | set(started)
     in_scope = [t for t in tasks if t.id in touched]
+    # History comes from the run's events, not from today's task state (a later re-queue
+    # or restore must not rewrite what happened in these runs).
+    rounds_done = {
+        e.task_id: int(e.payload.get("rounds") or 0)
+        for e in events
+        if e.type == "task_completed" and e.task_id
+    }
     completed = [t for t in in_scope if t.id in completed_at]
-    blocked = [t for t in in_scope if t.status is TaskStatus.BLOCKED]
-    first_pass = [t for t in completed if t.correction_rounds == 0]
+    blocked_events = {
+        e.task_id: e
+        for e in events
+        if e.type in ("task_blocked", "corrections_exhausted") and e.task_id
+    }
+    blocked_events = {k: v for k, v in blocked_events.items() if k not in completed_at}
+    first_pass = [t for t in completed if rounds_done.get(t.id, 0) == 0]
+    retries = sum(1 for e in events if e.type in ("technical_retry", "call_interrupted"))
 
     minutes = [
         (completed_at[t.id] - started[t.id]).total_seconds() / 60
@@ -49,10 +64,10 @@ def efficiency(store: EngineStore, runs: Sequence[Run]) -> dict[str, Any]:
         if t.id in started
     ]
     agent_seconds = sum(c.duration_seconds or 0 for c in calls)
-    reported = [c for c in calls if c.usage]
-    tokens_in = sum(int(c.usage.get("input_tokens") or 0) for c in reported)
-    cached = sum(int(c.usage.get("cached_input_tokens") or 0) for c in reported)
-    tokens_out = sum(int(c.usage.get("output_tokens") or 0) for c in reported)
+    reported = [n for n in (token_totals(c.usage) for c in calls) if n is not None]
+    total_in = sum(n["input"] for n in reported)
+    cached = sum(n["cached"] for n in reported)
+    tokens_out = sum(n["output"] for n in reported)
     by_role = Counter(c.role for c in calls)
     # Reviews of a commit that had already been reviewed with the same settings (should be 0).
     seen: Counter[tuple[str, str, str, int]] = Counter(
@@ -61,19 +76,17 @@ def efficiency(store: EngineStore, runs: Sequence[Run]) -> dict[str, Any]:
     repeated = sum(n - 1 for n in seen.values() if n > 1)
     pauses = [e for e in events if e.type == "waiting_limit"]
     n_done = len(completed)
-    total_in = tokens_in + cached
+    rounds = sum(rounds_done.get(t.id, 0) for t in completed)
     return {
         "runs": len(runs),
         "tasks": len(in_scope),
         "completed": n_done,
-        "blocked": len(blocked),
+        "blocked": len(blocked_events),
         "completion_rate": _rate(n_done, len(in_scope)),
         "first_pass_rate": _rate(len(first_pass), n_done),
-        "correction_rounds": sum(t.correction_rounds for t in completed),
-        "avg_correction_rounds": round(sum(t.correction_rounds for t in completed) / n_done, 2)
-        if n_done
-        else None,
-        "technical_retries": sum(t.technical_retries for t in in_scope),
+        "correction_rounds": rounds,
+        "avg_correction_rounds": round(rounds / n_done, 2) if n_done else None,
+        "technical_retries": retries,
         "median_minutes_per_task": round(median(minutes), 1) if minutes else None,
         "agent_minutes": round(agent_seconds / 60, 1),
         "calls": len(calls),
@@ -91,7 +104,11 @@ def efficiency(store: EngineStore, runs: Sequence[Run]) -> dict[str, Any]:
         "limit_pauses": len(pauses),
         "precaution_pauses": sum(1 for e in pauses if e.payload.get("precaution")),
         "blocked_reasons": [
-            {"key": t.key, "reason": reason_de(t.status_reason) or "–"} for t in blocked
+            {
+                "key": keys.get(task_id, "?"),
+                "reason": reason_de(str(e.payload.get("reason") or "")) or e.message,
+            }
+            for task_id, e in blocked_events.items()
         ],
         "note": (
             f"Grundlage: {len(in_scope)} bearbeitete, {n_done} abgeschlossene Aufgabe(n). "

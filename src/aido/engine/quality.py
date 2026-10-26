@@ -82,6 +82,19 @@ class QualityIssue:
     message: str
 
 
+_MARKER = re.compile(r"^\s*(?:[-*•]|\d+[.)]|\[[ xX]\])\s+")
+
+
+def _vague_criteria(acceptance: str) -> list[str]:
+    """Criteria (one per line, list markers removed) that are vague and name nothing concrete."""
+    found = []
+    for line in acceptance.splitlines():
+        text = _MARKER.sub("", line).strip()
+        if text and _VAGUE.search(text) and not _CONCRETE.search(text):
+            found.append(text[:60])
+    return found
+
+
 def criteria_count(acceptance: str) -> int:
     bullets = len(_BULLET.findall(acceptance))
     if bullets:
@@ -137,12 +150,12 @@ def check_task(
                 "wahrscheinlich.",
             )
         )
-    elif not _CONCRETE.search(acceptance) and _VAGUE.search(acceptance):
+    elif vague := _vague_criteria(acceptance):
         issues.append(
             QualityIssue(
                 "untestable",
                 "warning",
-                "Akzeptanzkriterien sind vage (z. B. „funktioniert gut“) – besser beobachtbares "
+                f"Vage Akzeptanzkriterien ({'; '.join(vague[:2])}) – besser beobachtbares "
                 "Verhalten, Ein-/Ausgaben oder einen Test nennen.",
             )
         )
@@ -159,9 +172,16 @@ def check_task(
 
 
 def near_duplicates(
-    titles: Sequence[tuple[str, str]], existing: Iterable[tuple[str, str]] = ()
+    titles: Sequence[tuple[str, str]],
+    existing: Iterable[tuple[str, str]] = (),
+    *,
+    include_identical: bool = False,
 ) -> dict[str, list[str]]:
-    """Map label -> similar labels (titles that share most words, but are not identical)."""
+    """Map label -> similar labels (titles that share most words).
+
+    Identical titles are left out by default because the import skips them itself; tasks
+    created on the board have no such step, so the run check includes them.
+    """
     pool = list(existing)
     result: dict[str, list[str]] = {}
     for index, (label, title) in enumerate(titles):
@@ -169,8 +189,11 @@ def near_duplicates(
         similar = [
             other_label
             for other_label, other in others
-            if other.strip().lower() != title.strip().lower()
-            and similarity(title, other) >= NEAR_DUPLICATE
+            if (include_identical or other.strip().lower() != title.strip().lower())
+            and (
+                other.strip().lower() == title.strip().lower()
+                or similarity(title, other) >= NEAR_DUPLICATE
+            )
         ]
         if similar:
             result[label] = similar

@@ -108,7 +108,24 @@ class SandboxedTestRunner:
         started = datetime.now(UTC)
         try:
             wrapped = self.sandbox.wrap(argv, SandboxSpec(workspace=cwd, workspace_access="write"))
-            env = minimal_env(extra={"PYTHONDONTWRITEBYTECODE": "1", "CI": "1"})
+            # The sandbox's own temp folder is not writable; tests that use temp files get one
+            # inside the (discarded) checkout - the only place they may write anyway.
+            temp = cwd / ".aido-tmp"
+            temp.mkdir(exist_ok=True)
+            env = minimal_env(
+                extra={
+                    "PYTHONDONTWRITEBYTECODE": "1",
+                    "CI": "1",
+                    "TMP": str(temp),
+                    "TEMP": str(temp),
+                    "TMPDIR": str(temp),
+                    # A home inside the checkout: tools such as Git need one, the real
+                    # profile stays out of reach.
+                    "HOME": str(temp),
+                    # Git's system config lives outside the readable roots; tests do not need it.
+                    "GIT_CONFIG_NOSYSTEM": "1",
+                }
+            )
             result = run_process(
                 wrapped, cwd=cwd, timeout=timeout, env=env, cancel=cancel, log_path=log_path
             )

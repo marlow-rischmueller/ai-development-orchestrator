@@ -16,6 +16,7 @@ from typing import Any
 from zoneinfo import ZoneInfo
 
 from aido.agents.process import redact
+from aido.agents.transcript import token_totals
 from aido.engine.metrics import efficiency, efficiency_lines
 from aido.engine.narrative import (
     STATE_LABELS,
@@ -37,13 +38,16 @@ def _fmt(value: datetime | None) -> str:
 
 
 def _usage_sum(calls: list[Any]) -> dict[str, int]:
+    """Totals with the cached part split out: input_tokens + cached = whole input."""
     total = {"input_tokens": 0, "output_tokens": 0, "cached_input_tokens": 0, "reported": 0}
     for call in calls:
-        usage = call.usage or {}
-        if usage:
-            total["reported"] += 1
-        for name in ("input_tokens", "output_tokens", "cached_input_tokens"):
-            total[name] += int(usage.get(name) or 0)
+        numbers = token_totals(call.usage)
+        if numbers is None:
+            continue
+        total["reported"] += 1
+        total["input_tokens"] += numbers["input"] - numbers["cached"]
+        total["cached_input_tokens"] += numbers["cached"]
+        total["output_tokens"] += numbers["output"]
     return total
 
 

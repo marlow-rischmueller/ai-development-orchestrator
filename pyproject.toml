@@ -29,6 +29,9 @@ packages = ["src/aido"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+# Always test the code of this checkout (also in AIDO's frozen test checkouts), not an
+# editable install elsewhere.
+pythonpath = ["src"]
 
 [tool.ruff]
 target-version = "py313"

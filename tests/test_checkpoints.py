@@ -111,16 +111,83 @@ def test_undo_finalize_only_while_the_target_is_unchanged(tmp_path: Path) -> Non
         checkpoints.undo_finalize(env.orchestrator, run.id, confirm=True)
 
 
-def test_undo_finalize_keeps_local_changes_of_a_checked_out_target(tmp_path: Path) -> None:
+def test_undo_finalize_refuses_a_checked_out_target_and_keeps_its_files(
+    tmp_path: Path,
+) -> None:
     env, run = three_tasks(tmp_path)
     finalize_run(env.orchestrator, run.id)  # main is checked out in the project folder
     (env.repo / "README.md").write_text("local edit\n", encoding="utf-8")
-    with pytest.raises(RestoreError, match="ungespeicherte"):
+    with pytest.raises(RestoreError, match="ausgecheckt"):
         checkpoints.undo_finalize(env.orchestrator, run.id, confirm=True)
     assert (env.repo / "README.md").read_text(encoding="utf-8") == "local edit\n"
-    git(env.repo, "checkout", "--", "README.md")
+    assert git(env.repo, "rev-parse", "main") == run.integration_sha
+    git(env.repo, "stash", "--quiet")
+    git(env.repo, "checkout", "--quiet", "-b", "elsewhere")
     checkpoints.undo_finalize(env.orchestrator, run.id, confirm=True)
-    assert git(env.repo, "rev-parse", "HEAD") == run.base_sha
+    assert git(env.repo, "rev-parse", "main") == run.base_sha
+
+
+def test_restore_refuses_a_checked_out_integration_branch(tmp_path: Path) -> None:
+    env, run = three_tasks(tmp_path)
+    points = checkpoints.run_checkpoints(env.orchestrator, run)
+    wt = tmp_path / "look"
+    git(env.repo, "worktree", "add", "--quiet", str(wt), run.integration_branch)
+    with pytest.raises(RestoreError, match="ausgecheckt"):
+        checkpoints.restore_preview(env.orchestrator, run.id, points[1]["sha"])
+
+
+def test_failed_state_save_moves_the_branch_back(tmp_path: Path) -> None:
+    env, run = three_tasks(tmp_path)
+    points = checkpoints.run_checkpoints(env.orchestrator, run)
+
+    def broken(*_a, **_k):  # noqa: ANN002, ANN003, ANN202
+        raise RuntimeError("database is gone")
+
+    env.store.restore_run_checkpoint = broken  # type: ignore[method-assign]
+    with pytest.raises(RestoreError, match="zurückgestellt"):
+        checkpoints.restore(
+            env.orchestrator,
+            run.id,
+            points[1]["sha"],
+            confirm=True,
+            expected_head=run.integration_sha,
+        )
+    assert git(env.repo, "rev-parse", run.integration_branch) == run.integration_sha
+    assert env.task("T3").status is TaskStatus.COMPLETED
+
+
+def test_crash_between_branch_move_and_state_save_is_finished_on_recover(
+    tmp_path: Path,
+) -> None:
+    env, run = three_tasks(tmp_path)
+    points = checkpoints.run_checkpoints(env.orchestrator, run)
+    # What a restore leaves behind if the process dies right after moving the branch:
+    git(env.repo, "update-ref", f"refs/aido/backup/{run.id}/1", run.integration_sha)
+    git(env.repo, "update-ref", f"refs/heads/{run.integration_branch}", points[1]["sha"])
+    env.orchestrator.recover()
+    assert env.store.get_run(run.id).integration_sha == points[1]["sha"]
+    assert env.task("T2").status is TaskStatus.QUEUED
+    assert env.task("T3").status is TaskStatus.QUEUED
+    # Without the backup trace nothing is "repaired": a foreign change stays visible.
+    env2, run2 = three_tasks(tmp_path / "second")
+    points2 = checkpoints.run_checkpoints(env2.orchestrator, run2)
+    git(env2.repo, "update-ref", f"refs/heads/{run2.integration_branch}", points2[1]["sha"])
+    env2.orchestrator.recover()
+    assert env2.store.get_run(run2.id).integration_sha == run2.integration_sha
+
+
+def test_heal_ignores_markers_that_point_into_a_users_repository(tmp_path: Path) -> None:
+    env = make_env(tmp_path)
+    fake = env.orchestrator.data_dir / "worktrees" / env.project_id / "fake"
+    fake.mkdir(parents=True)
+    (fake / ".git").write_text(f"gitdir: {env.repo / '.git'}\n", encoding="utf-8")
+    lock = env.repo / ".git" / "index.lock"
+    lock.write_text("", encoding="utf-8")
+    old = time.time() - 3600
+    os.utime(lock, (old, old))
+    env.orchestrator.recover()
+    assert lock.exists()
+    lock.unlink()
 
 
 def test_stale_git_lock_in_aido_worktrees_is_removed_on_recover(tmp_path: Path) -> None:

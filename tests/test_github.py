@@ -360,3 +360,18 @@ def test_api_requires_confirmation(tmp_path: Path) -> None:
     assert response.status_code == 422
     response = client.post(f"/api/runs/{run.id}/github/merge", json={"confirm": True})
     assert response.status_code == 422  # the SHA the user saw is required
+
+
+def test_every_push_url_must_be_the_displayed_repository(tmp_path: Path) -> None:
+    env, run, bare, _gh, service = setup(tmp_path)
+    git(env.repo, "config", "--add", "remote.origin.pushurl", URL)
+    git(
+        env.repo,
+        "config",
+        "--add",
+        "remote.origin.pushurl",
+        "https://github.com/acme/demo-mirror.git",
+    )
+    with pytest.raises(RemoteError):
+        service.push(env.project_id, run.integration_branch, confirm=True)
+    assert remote_head(bare, run.integration_branch) is None

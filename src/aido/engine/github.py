@@ -220,12 +220,14 @@ class GitHubService:
                 f"Remote „{name}“ hat eine abweichende Push-Adresse ({', '.join(pushurls)}). "
                 "AIDO pusht nur dorthin, wo es auch liest – bitte remote.<name>.pushurl prüfen."
             )
-        fetch = repo.run("remote", "get-url", name, check=False).stdout.strip()
-        push = repo.run("remote", "get-url", "--push", name, check=False).stdout.strip()
-        if fetch != push:
+        # Effective URLs after insteadOf/pushInsteadOf rewriting; Git pushes to *all* of them.
+        fetch = repo.run("remote", "get-url", name, check=False).stdout.split()
+        push = repo.run("remote", "get-url", "--push", "--all", name, check=False).stdout.split()
+        if not fetch or not push or any(url != fetch[0] for url in push):
             raise RemoteError(
-                f"Remote „{name}“ liest von {fetch}, pusht aber nach {push} (pushInsteadOf?). "
-                "AIDO pusht nur dorthin, wo es auch liest."
+                f"Remote „{name}“ liest von {fetch[0] if fetch else '?'}, pusht aber nach "
+                f"{', '.join(push) or '?'} (pushInsteadOf oder mehrere Push-Adressen?). AIDO "
+                "pusht nur dorthin, wo es auch liest."
             )
 
     def _remote_heads(self, repo: GitRepo, remote: str) -> dict[str, str]:

@@ -1062,11 +1062,17 @@ def engine_router(
     @router.get("/projects/{project_id}/handoff", response_model=None)
     @guard
     def project_handoff(
-        project_id: str, format: Literal["json", "md"] = Query(default="md")
+        project_id: str, format: Literal["json", "md", "import"] = Query(default="md")
     ) -> Response | dict[str, Any]:
         if not store.project_exists(project_id):
             return _error(404, "Projekt nicht gefunden.")
         data = handoff.export_project(orchestrator, project_id)
+        if format == "import":
+            return PlainTextResponse(
+                json.dumps(handoff.import_payload(data), ensure_ascii=False, indent=2),
+                media_type="application/json; charset=utf-8",
+                headers={"Content-Disposition": 'attachment; filename="aido-offene-aufgaben.json"'},
+            )
         if format == "json":
             return PlainTextResponse(
                 json.dumps(data, ensure_ascii=False, indent=2),

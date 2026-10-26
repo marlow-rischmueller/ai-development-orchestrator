@@ -52,8 +52,24 @@ _INTERRUPTIONS = {
 }
 
 
+_ASSIGNED_SECRET = re.compile(
+    r"(?i)\b([A-Z0-9_.-]*(?:PASSWORD|PASSWD|SECRET|TOKEN|API[_-]?KEY|PRIVATE[_-]?KEY|"
+    r"CREDENTIALS?)[A-Z0-9_.-]*)(\s*[=:]\s*)(\"[^\"]*\"|'[^']*'|\S+)"
+)
+_URL_CREDENTIALS = re.compile(r"(?i)\b([a-z][a-z0-9+.-]*://)[^\s/@:]+:[^\s/@]+@")
+_PERSONAL_PATH = re.compile(
+    r"(?i)(?:[a-z]:[\\/](?:users|dokumente und einstellungen|documents and settings)"
+    r"[\\/][^\\/\s\"'`]+|/(?:home|users)/[^/\s\"'`]+)"
+)
+
+
 class Scrubber:
-    """Removes secrets and personal paths from text meant to leave the machine."""
+    """Removes secrets and personal paths from text meant to leave the machine.
+
+    Known token formats (``redact``), ``NAME_PASSWORD=value``-style assignments, passwords in
+    URLs, the project folder, the user's home and any other user profile path are replaced.
+    This is pattern-based: it cannot recognise every secret, so exports say so.
+    """
 
     def __init__(self, project_path: str) -> None:
         self._replacements: list[tuple[re.Pattern[str], str]] = []
@@ -66,9 +82,11 @@ class Scrubber:
     def __call__(self, value: Any) -> Any:
         if isinstance(value, str):
             text = redact(value)
+            text = _ASSIGNED_SECRET.sub(lambda m: f"{m.group(1)}{m.group(2)}[ENTFERNT]", text)
+            text = _URL_CREDENTIALS.sub(lambda m: f"{m.group(1)}[ENTFERNT]@", text)
             for pattern, label in self._replacements:
                 text = pattern.sub(label, text)
-            return text
+            return _PERSONAL_PATH.sub("<Benutzerordner>", text)
         if isinstance(value, list):
             return [self(v) for v in value]
         if isinstance(value, dict):
@@ -125,14 +143,19 @@ def period_report(
             task = tasks.get(event.task_id or "")
             text = describe(event, task.key if task else None, task.title if task else "")
             if event.type == "task_completed" and task is not None:
-                finished.append((run, task, at))
+                finished.append((run, task, at, str(event.payload.get("sha") or "")))
             elif event.type in _INTERRUPTIONS:
                 interruptions.append({"at": at.isoformat(), "text": text["title"]})
             elif event.type.startswith("github_"):
                 remote.append({"at": at.isoformat(), "text": text["title"]})
+    restored: set[str] = set()
+    for run in runs:
+        for event in store.events(run_id=run.id, limit=5000):
+            if event.type == "checkpoint_restored":
+                restored |= set(event.payload.get("tasks") or [])
     done = []
-    for run, task, at in finished:
-        sha = task.integrated_sha or task.head_sha or ""
+    for run, task, at, sha in finished:
+        # Evidence of the commit that was completed then, not of a later attempt.
         latest: dict[str, str] = {}
         for test in store.test_executions(task_id=task.id, sha=sha):
             latest[test.command_id] = test.status + (f" ({test.summary})" if test.summary else "")
@@ -169,6 +192,7 @@ def period_report(
                 ),
                 "summary": (summaries[-1] if summaries else "")[:600],
                 "files": files[:20],
+                "restored_later": task.key in restored,
             }
         )
     open_items = [
@@ -251,8 +275,9 @@ def render_period(report: dict[str, Any]) -> str:
         lines.append("Keine Aufgabe in diesem Zeitraum abgeschlossen.")
     for task in report["done"]:
         tests = ", ".join(f"{k}: {v}" for k, v in task["tests"].items()) or "–"
+        later = " (später per Checkpoint zurückgesetzt)" if task.get("restored_later") else ""
         lines += [
-            f"### {task['key']}: {task['title']}",
+            f"### {task['key']}: {task['title']}{later}",
             f"- Commit `{task['sha'][:12]}` · Tests: {tests} · Review: {task['review']} · "
             f"Korrekturrunden: {task['corrections']}",
         ]
@@ -276,7 +301,8 @@ def render_period(report: dict[str, Any]) -> str:
         "",
         "---",
         "Erstellt von AIDO aus den eigenen Aufzeichnungen (ohne KI-Aufruf). Enthält keine "
-        "Protokolle und keine Zugangsdaten; persönliche Pfade sind gekürzt.",
+        "Protokolle; bekannte Geheimnis-Muster und persönliche Pfade sind entfernt. Vor dem "
+        "Weitergeben kurz prüfen – frei formulierte Texte können Unerwartetes enthalten.",
     ]
     return "\n".join(lines) + "\n"
 
@@ -399,8 +425,26 @@ def export_project(orch: Orchestrator, project_id: str) -> dict[str, Any]:
     return scrub(data)
 
 
-def render_handoff(data: dict[str, Any]) -> str:
+def import_payload(data: dict[str, Any]) -> dict[str, Any]:
+    """The open tasks of a handoff in AIDO's import format (only fields the importer knows)."""
     open_tasks = [t for t in data["tasks"] if t["status"] not in ("completed", "cancelled")]
+    refs = {t["ref"] for t in open_tasks}
+    return {
+        "tasks": [
+            {
+                "ref": t["ref"],
+                "title": t["title"],
+                "description": t["description"],
+                "acceptance": t["acceptance"],
+                "priority": t["priority"],
+                "depends_on": [d for d in t["depends_on"] if d in refs],
+            }
+            for t in open_tasks
+        ]
+    }
+
+
+def render_handoff(data: dict[str, Any]) -> str:
     lines = [
         f"# Projektübergabe: {data['project']}",
         "",
@@ -412,8 +456,9 @@ def render_handoff(data: dict[str, Any]) -> str:
         "",
         "- Enthalten: Anforderungen/Pläne, Aufgaben mit Abhängigkeiten und Status, Test- und "
         "Reviewnachweise je Commit, Git-Stand, relevante Einstellungen, offene Entscheidungen.",
-        "- Nicht enthalten: Quellcode, Protokolle, Prompts, Zugangsdaten. Den Code liefert das "
-        "Git-Repository (Branches und Commits unten).",
+        "- Nicht enthalten: Quellcode, Protokolle, Prompts. Bekannte Geheimnis-Muster und "
+        "persönliche Pfade werden entfernt; frei formulierte Aufgabentexte bitte vor dem "
+        "Weitergeben prüfen. Den Code liefert das Git-Repository (Branches und Commits unten).",
         "- Übernahme in ein anderes AIDO: den JSON-Teil unter „Planen & Importieren“ als JSON "
         "importieren – nur neue Aufgaben werden angelegt, nichts wird überschrieben. Nachweise "
         "werden nicht übernommen; jede Aufgabe wird dort neu getestet und geprüft.",
@@ -470,13 +515,7 @@ def render_handoff(data: dict[str, Any]) -> str:
     lines += ["", "## Offene Entscheidungen", ""]
     lines += [f"- {d['title']}: {d['detail'] or ''}" for d in data["open_decisions"]] or ["- keine"]
     lines += ["", "## Effizienz bisher", "", *efficiency_lines(data["efficiency"])]
-    importable = {
-        "tasks": [
-            {k: t[k] for k in ("ref", "title", "description", "acceptance", "priority")}
-            | {"depends_on": [d for d in t["depends_on"] if d in {o["ref"] for o in open_tasks}]}
-            for t in open_tasks
-        ]
-    }
+    importable = import_payload(data)
     lines += [
         "",
         "## Offene Aufgaben im AIDO-Importformat (JSON)",

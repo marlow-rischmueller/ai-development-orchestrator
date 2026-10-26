@@ -535,6 +535,9 @@ def items_from_plan(plan: dict[str, Any]) -> tuple[list[Item], list[Issue]]:
         files = [str(f) for f in task.get("relevant_files") or [] if str(f).strip()]
         if files:
             description += "\n\nRelevante Dateien: " + ", ".join(files[:20])
+        if task.get("size") in ("S", "M", "L"):
+            # Kept in the task so the check before a run sees the planner's estimate too.
+            description += f"\nGeschätzte Größe: {task['size']}"
         try:
             priority = int(task.get("priority", (index + 1) * 10))
         except (TypeError, ValueError):

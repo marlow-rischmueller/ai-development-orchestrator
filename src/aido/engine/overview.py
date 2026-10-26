@@ -18,6 +18,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from aido.agents.process import api_key_violations
+from aido.agents.transcript import token_totals
 from aido.engine.finalize import run_git_state
 from aido.engine.narrative import (
     HARNESS,
@@ -510,10 +511,13 @@ def usage_totals(orch: Orchestrator, run_id: str) -> dict[str, Any]:
             },
         )
         bucket["calls"] += 1
-        if usage:
+        numbers = token_totals(usage)
+        if numbers is not None:
             bucket["reported"] += 1
-        for name in ("input_tokens", "output_tokens", "cached_input_tokens"):
-            bucket[name] += int(usage.get(name) or 0)
+            # Stored split: input_tokens + cached_input_tokens = whole input of the call.
+            bucket["input_tokens"] += numbers["input"] - numbers["cached"]
+            bucket["cached_input_tokens"] += numbers["cached"]
+            bucket["output_tokens"] += numbers["output"]
     run = orch.store.get_run(run_id)
     total_in = sum(b["input_tokens"] + b["cached_input_tokens"] for b in by_role.values())
     total_out = sum(b["output_tokens"] for b in by_role.values())

@@ -62,14 +62,18 @@ function checkpointCard(points) {
   return el("section", { class: "card" }, el("h2", { text: "Geprüfte Checkpoints" }),
     el("p", {}, last ? `Letzter geprüfter Stand: ${last.label} (${short(last.sha)}, Run ${last.run_id}) – Tests ${Object.entries(last.tests).map(([k, v]) => `${k}: ${v}`).join(", ")}, Review ${last.review}.` : "Noch kein geprüfter Stand."),
     help("Ein Checkpoint ist ein Commit, den AIDO selbst getestet und unabhängig geprüft hat. Zurücksetzen geht nur für den zuletzt beendeten Run; der bisherige Stand bleibt als Sicherung erhalten, und die betroffenen Aufgaben kommen zurück in die Warteschlange. Basis-Branch und Arbeitskopie bleiben unverändert."),
-    ...runs.map((run) => el("details", {}, el("summary", { text: `Run ${run.run_id} (${run.checkpoints.length - 1} geprüfte Aufgabe(n))` }),
-      el("ol", { class: "small" }, ...run.checkpoints.map((p) => el("li", {},
+    ...runs.map((run) => {
+      // Restorable are points after the last one already contained in the base branch.
+      const lastInBase = run.checkpoints.reduce((at, p, i) => (p.in_base ? i : at), -1);
+      return el("details", {}, el("summary", { text: `Run ${run.run_id} (${run.checkpoints.length - 1} geprüfte Aufgabe(n))` }),
+      el("ol", { class: "small" }, ...run.checkpoints.map((p, index) => el("li", {},
         `${p.label} `, el("code", { text: short(p.sha) }),
         p.current ? chip("aktuell", "progress") : null,
         p.in_base ? chip("im Basis-Branch", "success") : null,
         p.kind === "task" && !p.verified ? chip("Nachweis unvollständig", "error") : null,
-        run.restorable && !p.current && !p.in_base ? button("Hierher zurücksetzen", () => restore(run, p), "ghost small") : null))),
-      run.finalizations.some((f) => f.status === "done") ? button("Letzte Übernahme rückgängig machen", () => undoFinalize(run), "ghost small") : null)));
+        run.restorable && !p.current && index >= lastInBase ? button("Hierher zurücksetzen", () => restore(run, p), "ghost small") : null))),
+      run.finalizations.some((f) => f.status === "done") ? button("Letzte Übernahme rückgängig machen", () => undoFinalize(run), "ghost small") : null);
+    }));
 }
 
 async function restore(run, point) {

@@ -19,7 +19,8 @@ export function render(view) {
       download("Letzte 24 Stunden", `${base}/reports/period?preset=24h&format=md`),
       download("Letzte 7 Tage", `${base}/reports/period?preset=7d&format=md`),
       download("Projektübergabe (Markdown)", `${base}/handoff?format=md`),
-      download("Projektübergabe (JSON)", `${base}/handoff?format=json`)));
+      download("Projektübergabe (JSON-Daten)", `${base}/handoff?format=json`),
+      download("Offene Aufgaben (Importdatei)", `${base}/handoff?format=import`)));
   clear(view, el("div", { class: "toolbar" }, el("h1", { text: "Berichte" })), periodBar, el("div", { class: "reports-layout" }, root.list, root.report));
   selected = state.reportRun || "";
   state.reportRun = "";

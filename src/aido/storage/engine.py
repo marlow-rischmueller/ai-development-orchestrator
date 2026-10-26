@@ -172,6 +172,10 @@ class EngineStore:
             row = conn.execute("SELECT 1 FROM projects WHERE id = ?", (project_id,)).fetchone()
         return row is not None
 
+    def list_project_ids(self) -> list[str]:
+        with self._read() as conn:
+            return [row["id"] for row in conn.execute("SELECT id FROM projects ORDER BY id")]
+
     def project_path(self, project_id: str) -> str:
         with self._read() as conn:
             row = conn.execute(
