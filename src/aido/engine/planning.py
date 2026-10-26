@@ -50,6 +50,8 @@ class PlanningService:
     def start(
         self, project_id: str, request_text: str, context_text: str = "", *, wait: bool = False
     ) -> dict[str, Any]:
+        if self.orch.maintenance:
+            raise ValidationFailed(self.orch.maintenance + " Bitte danach erneut planen.")
         settings, version = self.store.get_settings(project_id)
         real = settings.agent_mode == "real"
         harness = settings.planner_harness if real else "mock-planner"
@@ -111,6 +113,8 @@ class PlanningService:
     def resume_due(self, *, wait: bool = False) -> int:
         """Start plans whose usage window has reset; called by the scheduler loop."""
         started = 0
+        if self.orch.maintenance:
+            return 0
         for plan in self.store.due_plans(self.orch._clock()):  # noqa: SLF001
             settings, _ = self.store.get_settings(plan["project_id"])
             pause = None

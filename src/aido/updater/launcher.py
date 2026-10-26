@@ -62,6 +62,14 @@ def write_json(path: Path, data: dict[str, Any]) -> None:
     os.replace(tmp, path)
 
 
+def health_host(host: str) -> str:
+    """URL host for the configured loopback address (``localhost`` is bound as 127.0.0.1)."""
+    host = (host or "127.0.0.1").strip()
+    if host.lower() == "localhost":
+        return "127.0.0.1"
+    return f"[{host}]" if ":" in host else host
+
+
 def version_python(root: Path, tag: str) -> Path:
     venv = root / "versions" / tag / "venv"
     return venv / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
@@ -104,10 +112,10 @@ class Launcher:
         return subprocess.Popen([str(python), "-m", "aido", "serve", *self.args], env=env)  # noqa: S603
 
     def healthy(
-        self, process: subprocess.Popen[bytes], port: int, version: str
+        self, process: subprocess.Popen[bytes], host: str, port: int, version: str
     ) -> tuple[bool, str]:
         deadline = time.monotonic() + HEALTH_TIMEOUT
-        url = f"http://127.0.0.1:{port}/api/health"
+        url = f"http://{health_host(host)}:{port}/api/health"
         last = "no answer"
         while time.monotonic() < deadline:
             if process.poll() is not None:
@@ -137,9 +145,11 @@ class Launcher:
     # --- data snapshot ------------------------------------------------------------------
 
     @staticmethod
-    def snapshot(data_dir: Path, config_file: Path | None, target: Path) -> Path:
+    def snapshot(data_dir: Path, config_file: Path | None, target: Path) -> dict[str, Any]:
+        """Database (SQLite backup API) and config file; returns the backup record."""
         target.mkdir(parents=True, exist_ok=True)
         source = data_dir / DB_FILE_NAME
+        schema = None
         if source.is_file():
             # closing(): sqlite3's own context manager only commits; an open handle would keep
             # the file locked on Windows and make a later restore fail.
@@ -148,28 +158,47 @@ class Launcher:
                 closing(sqlite3.connect(target / DB_FILE_NAME)) as dst,
             ):
                 src.backup(dst)
-        if config_file is not None and config_file.is_file():
-            shutil.copy2(config_file, target / config_file.name)
+                schema = int(src.execute("PRAGMA user_version").fetchone()[0])
+        config_existed = config_file is not None and config_file.is_file()
+        if config_existed and config_file is not None:
+            shutil.copy2(config_file, target / "config.yaml")
         if os.name == "posix":
             for item in target.iterdir():
                 item.chmod(0o600)
-        return target
+        return {
+            "path": str(target),
+            "schema": schema,
+            "database": source.is_file(),
+            "config_file": str(config_file) if config_file else None,
+            "config_existed": config_existed,
+        }
 
     @staticmethod
-    def restore(backup: Path, data_dir: Path) -> None:
-        saved = backup / DB_FILE_NAME
-        if not saved.is_file():
-            return
-        for suffix in ("-wal", "-shm", "-journal"):
-            (data_dir / (DB_FILE_NAME + suffix)).unlink(missing_ok=True)
-        target = data_dir / DB_FILE_NAME
-        tmp = data_dir / (DB_FILE_NAME + ".restore")
-        shutil.copy2(saved, tmp)
-        if os.name == "posix":
-            tmp.chmod(0o600)
-        os.replace(tmp, target)
+    def restore(backup: dict[str, Any], data_dir: Path) -> None:
+        """Put database and config file back exactly as they were at the snapshot."""
+        folder = Path(backup["path"])
+        saved = folder / DB_FILE_NAME
+        if backup.get("database") and saved.is_file():
+            for suffix in ("-wal", "-shm", "-journal"):
+                (data_dir / (DB_FILE_NAME + suffix)).unlink(missing_ok=True)
+            tmp = data_dir / (DB_FILE_NAME + ".restore")
+            shutil.copy2(saved, tmp)
+            if os.name == "posix":
+                tmp.chmod(0o600)
+            os.replace(tmp, data_dir / DB_FILE_NAME)
+        if backup.get("config_file"):
+            config = Path(backup["config_file"])
+            if backup.get("config_existed"):
+                shutil.copy2(folder / "config.yaml", config)
+            else:
+                config.unlink(missing_ok=True)
 
     # --- switching ----------------------------------------------------------------------
+    #
+    # install.json holds the switch as a transaction until the new version answered:
+    #   "switching": {"from", "to", "backup", "data_dir", "host", "port", "kind"}
+    # "current" changes only after the health check. A launcher that dies in between finds
+    # "switching" at its next start and rolls back (data from the backup, old version).
 
     def switch(self) -> subprocess.Popen[bytes] | None:
         """Apply ``pending``; returns the running process of the version that ended up current."""
@@ -177,13 +206,12 @@ class Launcher:
         pending = install.get("pending") or {}
         target = pending.get("to")
         current = install.get("current")
-        if not target or target == current and not pending.get("restore_backup"):
+        if not target or (target == current and not pending.get("restore_backup")):
             install.pop("pending", None)
             write_json(self.install_file, install)
             return None
         data_dir = Path(pending["data_dir"])
         config_file = Path(pending["config_file"]) if pending.get("config_file") else None
-        port = int(pending.get("port") or 8000)
         kind = pending.get("kind", "update")
         self.state(
             phase="switching",
@@ -192,46 +220,68 @@ class Launcher:
             to_version=target,
             message=f"{kind}: {current} -> {target}",
         )
-        backup = self.snapshot(
-            data_dir, config_file, data_dir / "update-backups" / time.strftime("%Y%m%d-%H%M%S")
-        )
-        self.state(backup=str(backup), message=f"data snapshot in {backup}")
-        if pending.get("restore_backup"):
-            # Rollback to a version that cannot read the newer schema: the user confirmed that
-            # the database returns to the snapshot taken before the update.
-            self.restore(Path(pending["restore_backup"]), data_dir)
-            self.state(message=f"database restored from {pending['restore_backup']}")
-        before = install.get("previous")  # restored if the switch fails
-        install.update({"current": target, "previous": current})
+        try:
+            folder = data_dir / "update-backups" / time.strftime("%Y%m%d-%H%M%S")
+            backup = self.snapshot(data_dir, config_file, folder)
+        except (OSError, sqlite3.Error) as exc:
+            # Nothing was switched yet: the old version simply starts again.
+            install.pop("pending", None)
+            write_json(self.install_file, install)
+            self.state(
+                phase="done",
+                result="failed",
+                reason=f"Datensicherung fehlgeschlagen: {exc}",
+                message=f"backup failed ({exc}); nothing switched, starting {current} again",
+            )
+            return None
+        backup.update({"from_version": current, "to_version": target, "kind": kind})
+        install.setdefault("backups", []).append(backup)
+        install["backups"] = install["backups"][-20:]
+        install["switching"] = {
+            "from": current,
+            "to": target,
+            "kind": kind,
+            "backup": backup,
+            "data_dir": str(data_dir),
+            "host": pending.get("host") or "127.0.0.1",
+            "port": int(pending.get("port") or 8000),
+        }
         install.pop("pending", None)
         write_json(self.install_file, install)
+        self.state(backup=backup["path"], message=f"data snapshot in {backup['path']}")
         try:
+            if pending.get("restore_backup"):
+                # Rollback to a version that cannot read the newer schema: the user confirmed
+                # that the data return to the snapshot taken before that update.
+                self.restore(pending["restore_backup"], data_dir)
+                self.state(message=f"data restored from {pending['restore_backup']['path']}")
             process = self.start(target)
-        except OSError as exc:
-            return self._rollback(
-                install, current, before, target, backup, data_dir, f"start failed: {exc}"
-            )
-        ok, detail = self.healthy(process, port, target)
-        if ok:
-            self.state(phase="done", result="succeeded", message=f"{target} is running ({detail})")
-            return process
-        self.stop(process)
-        return self._rollback(install, current, before, target, backup, data_dir, detail)
+        except (OSError, KeyError) as exc:
+            return self._rollback(f"start failed: {exc}")
+        ok, detail = self.healthy(
+            process, install["switching"]["host"], install["switching"]["port"], target
+        )
+        if not ok:
+            self.stop(process)
+            return self._rollback(detail)
+        install = self.install()
+        install.update({"current": target, "previous": current})
+        install.pop("switching", None)
+        install.pop("failed", None)
+        write_json(self.install_file, install)
+        self.state(phase="done", result="succeeded", message=f"{target} is running ({detail})")
+        return process
 
-    def _rollback(
-        self,
-        install: dict[str, Any],
-        previous: str | None,
-        before: str | None,
-        failed: str,
-        backup: Path,
-        data_dir: Path,
-        reason: str,
-    ) -> subprocess.Popen[bytes] | None:
+    def _rollback(self, reason: str) -> subprocess.Popen[bytes] | None:
+        install = self.install()
+        switching = install.get("switching") or {}
+        previous, failed = switching.get("from"), switching.get("to")
         self.state(message=f"{failed} failed: {reason}; restoring {previous}")
-        self.restore(backup, data_dir)
-        # The failed version is never offered as "previous": the rollback target stays the same.
-        install.update({"current": previous, "previous": before, "failed": failed})
+        if switching.get("backup"):
+            self.restore(switching["backup"], Path(switching["data_dir"]))
+        # "current"/"previous" were never changed: the rollback target stays what it was.
+        install.pop("switching", None)
+        install["failed"] = failed
         write_json(self.install_file, install)
         if not previous:
             self.state(phase="done", result="failed", message="no previous version to return to")
@@ -241,21 +291,25 @@ class Launcher:
             phase="done",
             result="rolled_back",
             reason=reason,
-            message=f"back on {previous}; data restored from {backup}",
+            message=f"back on {previous}; data restored from "
+            f"{(switching.get('backup') or {}).get('path')}",
         )
         return process
 
     def run(self) -> int:
         install = self.install()
-        process: subprocess.Popen[bytes] | None
-        # A pending switch is finished first (e.g. the launcher was restarted during one).
-        process = self.switch() if install.get("pending") else None
+        process: subprocess.Popen[bytes] | None = None
+        if install.get("switching"):
+            # The launcher ended during a switch: return to the version that worked before.
+            process = self._rollback("the launcher was interrupted during the switch")
+        elif install.get("pending"):
+            process = self.switch()
         if process is None:
-            current = install.get("current")
+            current = self.install().get("current")
             if not current:
                 print("AIDO is not installed here (install.json has no current version).")
                 return 1
-            process = self.start(self.install().get("current") or current)
+            process = self.start(current)
         while True:
             try:
                 code = process.wait()
@@ -264,8 +318,7 @@ class Launcher:
                 return 0
             if code != RESTART_EXIT_CODE:
                 return code
-            next_process = self.switch()
-            process = next_process or self.start(self.install()["current"])
+            process = self.switch() or self.start(self.install()["current"])
 
 
 def main(argv: list[str] | None = None) -> int:

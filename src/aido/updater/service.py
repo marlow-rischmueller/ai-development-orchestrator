@@ -55,6 +55,7 @@ class UpdateService:
         self._checked_at: str | None = None
         self._lock = threading.Lock()
         self._worker: threading.Thread | None = None
+        self._busy = False  # an update/rollback is reserved (atomic under _lock)
 
     # --- status --------------------------------------------------------------------------
 
@@ -85,9 +86,34 @@ class UpdateService:
         for project_id in self.orch.store.list_project_ids():
             if any(p["status"] == "running" for p in self.orch.store.list_plans(project_id, 5)):
                 found.append("Ein Plan wird gerade erstellt - bitte abwarten.")
-        if self._worker is not None and self._worker.is_alive():
-            found.append("Ein Update wird bereits vorbereitet.")
+        if self._busy:
+            found.append("Ein Update oder eine Rückkehr läuft bereits.")
+        # Another AIDO process (e.g. a separate `aido scheduler`) would keep writing to the
+        # database after the snapshot; its changes could be lost by a restore.
+        lease = self.orch.store.lease_info("scheduler")
+        if lease and _other_live_owner(lease):
+            found.append("Ein anderer AIDO-Prozess hält den Scheduler - bitte zuerst beenden.")
         return found
+
+    def _reserve(self) -> None:
+        """Check for running work and reserve the operation in one step; blocks new work."""
+        with self._lock:
+            if blockers := self.blockers():
+                raise UpdateError(" ".join(blockers))
+            self._busy = True
+            # Maintenance: no run starts, continues or plans while the update is prepared.
+            self.orch.maintenance = "Ein AIDO-Update wird vorbereitet."
+
+    def _release(self) -> None:
+        with self._lock:
+            self._busy = False
+            self.orch.maintenance = None
+
+    def _work_in_flight(self) -> bool:
+        return any(
+            run.state is RunState.RUNNING or run.active_task_id
+            for run in self.orch.store.open_runs()
+        )
 
     def status(self) -> dict[str, Any]:
         problem = self.managed_problem()
@@ -146,14 +172,17 @@ class UpdateService:
 
     def install(self, tag: str) -> dict[str, Any]:
         inst = self._require_managed()
-        if blockers := self.blockers():
-            raise UpdateError(" ".join(blockers))
-        self.check()  # fresh: the tag must still be released right now
-        release = next((r for r in self._releases or [] if r.tag == tag), None)
-        if release is None:
-            raise UpdateError(f"{tag} gibt es in der Update-Quelle nicht.")
-        if not release.trusted:
-            raise UpdateError(f"{tag} wird nicht angeboten: " + "; ".join(release.problems))
+        self._reserve()
+        try:
+            self.check()  # fresh: the tag must still be released right now
+            release = next((r for r in self._releases or [] if r.tag == tag), None)
+            if release is None:
+                raise UpdateError(f"{tag} gibt es in der Update-Quelle nicht.")
+            if not release.trusted:
+                raise UpdateError(f"{tag} wird nicht angeboten: " + "; ".join(release.problems))
+        except BaseException:
+            self._release()
+            raise
         mirror = inst.mirror(self.config.update_source or None, self.config.update_branch or None)
         inst.progress(
             reset=True,
@@ -172,21 +201,25 @@ class UpdateService:
                     mirror,
                     progress=lambda m: inst.progress(message=m),
                 )
+                if self._work_in_flight():
+                    raise SourceError("Inzwischen hat Arbeit begonnen - Update abgebrochen.")
                 inst.request_switch(
                     tag,
                     kind="update",
                     data_dir=self.paths.data_dir,
                     config_file=self.paths.config_file,
                     port=self.config.port,
+                    host=self.config.host,
                 )
                 inst.progress(phase="restarting", message="AIDO startet mit der neuen Version neu")
-            except (SourceError, OSError) as exc:
+            except Exception as exc:  # noqa: BLE001 - any failure must end "preparing"
                 inst.progress(
                     phase="done",
                     result="failed",
-                    reason=str(exc),
-                    message=f"Vorbereitung fehlgeschlagen, nichts geändert: {exc}",
+                    reason=str(exc) or type(exc).__name__,
+                    message=f"Vorbereitung fehlgeschlagen, nichts geändert: {exc!r}",
                 )
+                self._release()
                 return
             if self.lifecycle is not None:
                 self.lifecycle.request_restart()
@@ -197,8 +230,14 @@ class UpdateService:
 
     def rollback(self, confirm_restore: bool) -> dict[str, Any]:
         inst = self._require_managed()
-        if blockers := self.blockers():
-            raise UpdateError(" ".join(blockers))
+        self._reserve()
+        try:
+            return self._rollback(inst, confirm_restore)
+        except BaseException:
+            self._release()
+            raise
+
+    def _rollback(self, inst: Installation, confirm_restore: bool) -> dict[str, Any]:
         data = inst.data()
         previous = data.get("previous")
         if not previous or not inst.complete(previous):
@@ -209,25 +248,38 @@ class UpdateService:
 
         restore = None
         if old_schema is None or old_schema < SCHEMA_VERSION:
-            backup = inst.state().get("backup")
-            if not backup or not Path(backup).is_dir():
+            # The snapshot taken when switching from `previous` to the running version - it has
+            # the schema `previous` can read. Bound to the versions, not to the last state file.
+            backup = next(
+                (
+                    b
+                    for b in reversed(data.get("backups") or [])
+                    if b.get("from_version") == previous
+                    and b.get("to_version") == self.launched
+                    and Path(str(b.get("path"))).is_dir()
+                ),
+                None,
+            )
+            if backup is None or (old_schema is not None and backup.get("schema") != old_schema):
                 raise UpdateError(
                     f"{previous} kann die Datenbank dieser Version nicht lesen, und es gibt keine "
-                    "Datensicherung vom Update - Rückkehr nicht verlustfrei möglich."
+                    "passende Datensicherung vom Wechsel - Rückkehr nicht verlustfrei möglich."
                 )
             if not confirm_restore:
                 raise UpdateError(
-                    f"{previous} kennt das neuere Datenbankformat nicht. Die Rückkehr setzt die "
-                    f"Daten auf die Sicherung vor dem Update zurück ({backup}); Änderungen seitdem "
-                    "gehen verloren. Bitte ausdrücklich bestätigen."
+                    f"{previous} kennt das neuere Datenbankformat nicht. Die Rückkehr setzt Daten "
+                    "und Einstellungen auf die Sicherung vor dem Update zurück "
+                    f"({backup['path']}); Änderungen seitdem gehen verloren. Bitte ausdrücklich "
+                    "bestätigen."
                 )
-            restore = Path(backup)
+            restore = backup
         inst.request_switch(
             previous,
             kind="rollback",
             data_dir=self.paths.data_dir,
             config_file=self.paths.config_file,
             port=self.config.port,
+            host=self.config.host,
             restore_backup=restore,
         )
         inst.progress(
@@ -245,3 +297,17 @@ class UpdateService:
 def newer(a: str, b: str) -> bool:
     va, vb = parse_version(a), parse_version(b)
     return bool(va and vb and va > vb)
+
+
+def _other_live_owner(lease: dict[str, Any]) -> bool:
+    """True if a not yet expired scheduler lease belongs to another process."""
+    from datetime import UTC, datetime
+
+    try:
+        expires = datetime.fromisoformat(str(lease["expires_at"]))
+    except (KeyError, ValueError):
+        return False
+    if expires.tzinfo is None or expires <= datetime.now(UTC):
+        return False
+    parts = str(lease.get("owner_id", "")).split(":")
+    return len(parts) < 2 or parts[1] != str(os.getpid())

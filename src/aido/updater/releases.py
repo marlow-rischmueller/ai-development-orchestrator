@@ -186,9 +186,16 @@ def _notes(message: str) -> str:
     return "\n".join(lines).strip()[:4000]
 
 
+REQUIRED_GATES = ("A", "B", "lint", "format")
+
+
 def _gates_ok(message: str, commit: str) -> bool:
+    """The gate record names exactly this commit and every required gate as ``ok``."""
     for line in message.splitlines():
-        if line.startswith(GATE_LINE) and f"commit={commit}" in line:
+        if not line.startswith(GATE_LINE + " "):
+            continue
+        fields = dict(part.split("=", 1) for part in line[len(GATE_LINE) :].split() if "=" in part)
+        if fields.get("commit") == commit and all(fields.get(g) == "ok" for g in REQUIRED_GATES):
             return True
     return False
 

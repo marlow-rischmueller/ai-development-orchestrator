@@ -175,6 +175,8 @@ class Orchestrator:
         self.on_task_integrated = on_task_integrated
         self._stored_codex_quota: object = None
         self.routing = RoutingService(self)
+        # Set by the updater while it prepares a switch: no run starts or takes a step.
+        self.maintenance: str | None = None
 
     def agents_for(self, settings: ProjectSettings) -> AgentSet:
         return self._agents(settings)
@@ -227,6 +229,8 @@ class Orchestrator:
         *,
         accept_quality_warnings: bool = False,
     ) -> Run:
+        if self.maintenance:
+            raise RunStartError(self.maintenance + " Bitte danach erneut starten.")
         limits = limits or RunLimits()
         settings, version = self.store.get_settings(project_id)
         project_path = Path(self.store.project_path(project_id))
@@ -454,6 +458,8 @@ class Orchestrator:
     def tick(self, run_id: str, cancel: threading.Event | None = None) -> bool:
         """Perform at most one step of ``run_id``; return True if anything changed."""
         cancel = cancel or threading.Event()
+        if self.maintenance:
+            return False  # an update is being prepared; the run continues afterwards
         run = self.store.get_run(run_id)
         if not run.is_open:
             return False

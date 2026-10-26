@@ -200,7 +200,8 @@ class Installation:
         data_dir: Path,
         config_file: Path | None,
         port: int,
-        restore_backup: Path | None = None,
+        host: str = "127.0.0.1",
+        restore_backup: dict[str, Any] | None = None,
     ) -> None:
         if not self.complete(to):
             raise SourceError(f"{to} ist nicht vollständig installiert.")
@@ -211,7 +212,8 @@ class Installation:
             "data_dir": str(data_dir),
             "config_file": str(config_file) if config_file else None,
             "port": port,
-            "restore_backup": str(restore_backup) if restore_backup else None,
+            "host": host,
+            "restore_backup": restore_backup,
             "requested_at": time.strftime("%Y-%m-%dT%H:%M:%S%z"),
         }
         self.save(data)

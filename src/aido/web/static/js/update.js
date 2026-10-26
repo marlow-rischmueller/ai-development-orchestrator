@@ -48,7 +48,12 @@ async function waitForRestart(started = Date.now()) {
     }
     void health;
   } catch {
-    // not up yet
+    // not up yet - but do not wait forever
+    if (Date.now() - started > 300000) {
+      clear(box, el("h2", { text: "Aktualisierung" }),
+        el("p", { class: "error", text: "AIDO antwortet seit 5 Minuten nicht. Bitte das Fenster „AIDO starten“ ansehen; der Launcher kehrt bei einem Fehler selbst zur vorherigen Version zurück. Details: update-state.json im Installationsordner." }));
+      return;
+    }
   }
   timer = setTimeout(() => waitForRestart(started), 2000);
 }

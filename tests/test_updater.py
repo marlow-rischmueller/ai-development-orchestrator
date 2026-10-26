@@ -102,6 +102,13 @@ from pathlib import Path
 
 version = Path(__file__).with_name("VERSION").read_text().strip()
 if version == "broken":
+    # A broken release that still migrates data and settings before it fails.
+    import sqlite3
+    conn = sqlite3.connect(os.environ["FAKE_DB"])
+    conn.execute("INSERT INTO t VALUES ('written by the broken version')")
+    conn.commit()
+    conn.close()
+    Path(os.environ["FAKE_CONFIG"]).write_text("broken: format")
     sys.exit(3)
 port = int(os.environ["FAKE_PORT"])
 
@@ -157,10 +164,18 @@ def test_launcher_switches_and_rolls_back_with_the_data_snapshot(tmp_path: Path)
     inst.save({"current": "v1.0.0", "versions": {}})
     port = _free_port()
     stop = tmp_path / "stop"
-    env = {**__import__("os").environ, "FAKE_PORT": str(port), "FAKE_STOP": str(stop)}
+    config = data / "config.yaml"
+    config.write_text("port: 1\n", encoding="utf-8")
+    env = {
+        **__import__("os").environ,
+        "FAKE_PORT": str(port),
+        "FAKE_STOP": str(stop),
+        "FAKE_DB": str(db),
+        "FAKE_CONFIG": str(config),
+    }
     launcher = Launcher(root, env=env)
 
-    inst.request_switch("v1.1.0", kind="update", data_dir=data, config_file=None, port=port)
+    inst.request_switch("v1.1.0", kind="update", data_dir=data, config_file=config, port=port)
     process = launcher.switch()
     assert process is not None
     state = read_json(root / "update-state.json")
@@ -175,7 +190,7 @@ def test_launcher_switches_and_rolls_back_with_the_data_snapshot(tmp_path: Path)
     # The new version changes data, then the next version fails: back to v1.1.0 and its data.
     with closing(sqlite3.connect(db)) as conn, conn:
         conn.execute("INSERT INTO t VALUES ('made with 1.1.0')")
-    inst.request_switch("v1.2.0", kind="update", data_dir=data, config_file=None, port=port)
+    inst.request_switch("v1.2.0", kind="update", data_dir=data, config_file=config, port=port)
     process = launcher.switch()
     assert process is not None
     state = read_json(root / "update-state.json")
@@ -184,7 +199,14 @@ def test_launcher_switches_and_rolls_back_with_the_data_snapshot(tmp_path: Path)
     assert inst.data()["previous"] == "v1.0.0"  # never the failed version
     with closing(sqlite3.connect(db)) as conn, conn:
         rows = [r[0] for r in conn.execute("SELECT v FROM t")]
-    assert rows == ["before update", "made with 1.1.0"]
+    assert rows == ["before update", "made with 1.1.0"]  # the broken version's write is gone
+    assert config.read_text(encoding="utf-8") == "port: 1\n"  # settings restored too
+    backups = inst.data()["backups"]
+    assert [(b["from_version"], b["to_version"]) for b in backups] == [
+        ("v1.0.0", "v1.1.0"),
+        ("v1.1.0", "v1.2.0"),
+    ]
+    assert "switching" not in inst.data()
     stop.touch()
     _poke(port)
     process.wait(10)
@@ -217,3 +239,148 @@ def test_update_api_refuses_outside_the_stable_installation(make_client) -> None
         client.post("/api/update/install", json={"tag": "main", "confirm": True}).status_code == 422
     )
     assert client.post("/api/update/rollback", json={"confirm": False}).status_code == 422
+
+
+class _Done:
+    returncode = 0
+
+    def wait(self, *_a: object) -> int:
+        return 0
+
+    def poll(self) -> int:
+        return 0
+
+
+def _data(tmp: Path) -> Path:
+    data = tmp / "data"
+    data.mkdir()
+    with closing(sqlite3.connect(data / "aido.db")) as conn, conn:
+        conn.execute("CREATE TABLE t (v TEXT)")
+        conn.execute("INSERT INTO t VALUES ('snapshot')")
+    return data
+
+
+def test_an_interrupted_switch_is_rolled_back_at_the_next_start(tmp_path: Path) -> None:
+    root, data = tmp_path / "install", _data(tmp_path)
+    started: list[str] = []
+
+    class Quiet(Launcher):
+        def start(self, tag):  # noqa: ANN001, ANN202 - test double
+            started.append(tag)
+            return _Done()
+
+    backup = Launcher.snapshot(data, None, data / "update-backups" / "b1")
+    with closing(sqlite3.connect(data / "aido.db")) as conn, conn:
+        conn.execute("INSERT INTO t VALUES ('written by the new version before the crash')")
+    inst = Installation(root)
+    inst.save(
+        {
+            "current": "v1.0.0",
+            "switching": {
+                "from": "v1.0.0",
+                "to": "v1.1.0",
+                "backup": backup,
+                "data_dir": str(data),
+            },
+        }
+    )
+    assert Quiet(root).run() == 0
+    assert started == ["v1.0.0"]
+    state = read_json(root / "update-state.json")
+    assert state["result"] == "rolled_back" and "interrupted" in state["reason"]
+    assert inst.data()["current"] == "v1.0.0" and "switching" not in inst.data()
+    with closing(sqlite3.connect(data / "aido.db")) as conn:
+        assert [r[0] for r in conn.execute("SELECT v FROM t")] == ["snapshot"]
+
+
+def test_a_failed_snapshot_switches_nothing(tmp_path: Path) -> None:
+    root, data = tmp_path / "install", _data(tmp_path)
+    _ = root.mkdir(), (root / "versions" / "v2.0.0").mkdir(parents=True)
+    (root / "versions" / "v2.0.0" / "aido-version.json").write_text("{}", encoding="utf-8")
+    inst = Installation(root)
+    inst.save({"current": "v1.0.0"})
+    inst.request_switch("v2.0.0", kind="update", data_dir=data, config_file=None, port=1)
+
+    class FullDisk(Launcher):
+        @staticmethod
+        def snapshot(*_a: object):  # noqa: ANN205 - test double
+            raise OSError(28, "No space left on device")
+
+    assert FullDisk(root).switch() is None
+    state = read_json(root / "update-state.json")
+    assert state["result"] == "failed" and "Datensicherung" in state["reason"]
+    assert inst.data()["current"] == "v1.0.0" and "pending" not in inst.data()
+
+
+def test_gate_record_needs_every_gate_for_exactly_this_commit() -> None:
+    from aido.updater.releases import _gates_ok
+
+    sha = "a" * 40
+    ok = f"{GATE_LINE} commit={sha} A=ok B=ok lint=ok format=ok at=x"
+    assert _gates_ok(ok, sha)
+    assert not _gates_ok(f"{GATE_LINE} commit={sha}", sha)
+    assert not _gates_ok(ok.replace("B=ok", "B=FAILED"), sha)
+    assert not _gates_ok(ok.replace("format=ok ", ""), sha)
+    assert not _gates_ok(ok.replace(sha, sha + "b"), sha)
+    assert not _gates_ok(ok, "b" * 40)
+
+
+def test_maintenance_blocks_new_runs_steps_and_plans(tmp_path: Path) -> None:
+    from aido.engine.planning import PlanningService
+    from aido.engine.scheduler import RunStartError
+    from aido.storage.engine import ValidationFailed
+
+    from engine_helpers import make_env
+
+    env = make_env(tmp_path)
+    env.store.create_task(env.project_id, title="A", description="", acceptance="- a")
+    run = env.orchestrator.start_run(env.project_id)
+    env.orchestrator.maintenance = "Ein AIDO-Update wird vorbereitet."
+    assert env.orchestrator.tick(run.id) is False
+    with pytest.raises(RunStartError, match="Update"):
+        env.orchestrator.start_run(env.project_id)
+    with pytest.raises(ValidationFailed, match="Update"):
+        PlanningService(env.orchestrator).start(env.project_id, "x")
+
+
+def test_rollback_uses_the_backup_bound_to_the_versions(tmp_path: Path) -> None:
+    from aido.config import AidoConfig, AidoPaths
+    from aido.updater.service import UpdateError, UpdateService
+
+    from engine_helpers import make_env
+
+    env = make_env(tmp_path / "e")
+    root = tmp_path / "install"
+    for tag in ("v1.0.0", "v2.0.0"):
+        (root / "versions" / tag).mkdir(parents=True)
+        (root / "versions" / tag / "aido-version.json").write_text("{}", encoding="utf-8")
+    good, later = tmp_path / "b-v1-v2", tmp_path / "b-v2-v3"
+    good.mkdir()
+    later.mkdir()
+    inst = Installation(root)
+    inst.save(
+        {
+            "current": "v2.0.0",
+            "previous": "v1.0.0",
+            "versions": {"v1.0.0": {"schema": 1}, "v2.0.0": {"schema": 6}},
+            "backups": [
+                {"path": str(good), "from_version": "v1.0.0", "to_version": "v2.0.0", "schema": 1},
+                {"path": str(later), "from_version": "v2.0.0", "to_version": "v3.0.0", "schema": 6},
+            ],
+        }
+    )
+    paths = AidoPaths(config_dir=tmp_path / "home", data_dir=tmp_path / "home")
+    service = UpdateService(
+        env.orchestrator,
+        AidoConfig(),
+        paths,
+        None,
+        env={"AIDO_INSTALL_ROOT": str(root), "AIDO_LAUNCHED_VERSION": "v2.0.0"},
+    )
+    service.managed_problem = lambda: None  # type: ignore[method-assign]
+    with pytest.raises(UpdateError, match="ausdrücklich bestätigen"):
+        service.rollback(confirm_restore=False)
+    assert env.orchestrator.maintenance is None  # a refused rollback releases the lock
+    service.rollback(confirm_restore=True)
+    pending = inst.data()["pending"]
+    assert pending["to"] == "v1.0.0" and pending["restore_backup"]["path"] == str(good)
