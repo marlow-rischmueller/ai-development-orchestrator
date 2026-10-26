@@ -51,6 +51,7 @@ from aido.git import WorktreeError, resolve_worktree_root
 from aido.git.worktree import MAX_PATH_LENGTH
 from aido.storage import Database, DuplicateProjectError, Project, ProjectStore, StorageError
 from aido.storage.database import schema_version
+from aido.web.agents_api import agents_router
 from aido.web.engine_api import engine_router
 from aido.web.server import bind_address
 
@@ -252,6 +253,7 @@ def create_app(
     if service is not None and service.planning is None:
         service.planning = planning  # waiting plans continue after a usage reset
     app.include_router(engine_router(orchestrator, service, planning))
+    app.include_router(agents_router(orchestrator))
 
     app.mount("/static", StaticFiles(directory=STATIC_DIR), name="static")
     return app

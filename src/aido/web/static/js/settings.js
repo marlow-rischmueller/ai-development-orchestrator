@@ -10,6 +10,8 @@ let catalog = null;
 let commands = [];
 let profiles = {};
 let sandbox = null;
+let repoRules = null; // {repository_files, ...} from /rules
+let rulesCheck = null; // last preview of the draft
 let dirty = false;
 
 const ROLE_INFO = {
@@ -38,13 +40,15 @@ async function load() {
     clear(root.body, el("p", { text: "Bitte zuerst ein Projekt wählen." }));
     return;
   }
-  [model, catalog, { commands }, { profiles }, sandbox] = await Promise.all([
+  [model, catalog, { commands }, { profiles }, sandbox, repoRules] = await Promise.all([
     api(`/api/projects/${state.projectId}/settings`),
     api("/api/catalog"),
     api("/api/test-commands"),
     api("/api/profiles"),
     api("/api/sandbox"),
+    api(`/api/projects/${state.projectId}/rules`),
   ]);
+  rulesCheck = null;
   if (!root) return;
   state.catalog = catalog;
   draw();
@@ -72,6 +76,7 @@ function draw() {
       el("p", { class: "muted small", text: "Jede Rolle kann von Claude Code oder Codex übernommen werden. Auswählbar sind nur Modelle, die die installierte CLI für Ihr Konto meldet oder die AIDO erfolgreich getestet hat; Effort-Stufen passend zum Modell." }),
       el("div", { class: "roles" }, ...["worker", "reviewer", "planner"].map(roleCard)),
       independenceNote()),
+    rulesCard(),
     securityCard(),
     workflowCard(),
     gitCard(),
@@ -200,6 +205,55 @@ function independenceNote() {
     return el("p", { class: "warn", text: "Worker und Reviewer nutzen denselben Anbieter. Das Review läuft in einer eigenen, frischen Sitzung ohne Zugriff auf die Worker-Unterhaltung – die Unabhängigkeit ist aber geringer als mit zwei Anbietern und wird im Bericht so ausgewiesen." });
   }
   return el("p", { class: "ok small", text: "Worker und Reviewer stammen von verschiedenen Anbietern – höchste Unabhängigkeit." });
+}
+
+function rulesCard() {
+  const roles = s().project_rules_roles || [];
+  const area = el("textarea", { rows: 8, maxlength: 8000, "aria-label": "Projektregeln für Agenten",
+    placeholder: "z. B.
+- Python 3.13, pathlib statt os.path, typisierte Funktionen
+- Neue Funktionen immer mit Tests im Mock-Modus
+- Keine neuen Abhängigkeiten ohne Begründung",
+    on: { input: (e) => { set("project_rules", e.target.value); rulesCheck = null; } } });
+  area.value = s().project_rules || "";
+  const roleBox = (role, label) => el("label", { class: "checkbox" },
+    el("input", { type: "checkbox", checked: roles.includes(role) || undefined, on: { change: (e) => {
+      const rest = (s().project_rules_roles || []).filter((r) => r !== role);
+      set("project_rules_roles", e.target.checked ? [...rest, role] : rest);
+      rulesCheck = null;
+    } } }), label);
+  const check = button("Regeln prüfen (Vorschau)", async () => {
+    try {
+      rulesCheck = await post(`/api/projects/${state.projectId}/rules/preview`, { rules: s().project_rules || "", roles: s().project_rules_roles || [] });
+      draw();
+    } catch (error) {
+      toast(error.message, "error");
+    }
+  }, "small ghost");
+  const files = (repoRules?.repository_files || []).map((f) => el("details", { class: "small" },
+    el("summary", {}, `${f.path} (${Math.round(f.size / 1024)} KB) – nur zur Analyse eingelesen, nicht freigegeben`),
+    el("pre", { class: "log", text: f.excerpt + (f.truncated ? "
+… (gekürzt)" : "") }),
+    button("Text in die Regeln übernehmen (danach prüfen und speichern)", () => {
+      set("project_rules", ((s().project_rules || "") + "
+" + f.excerpt).trim().slice(0, 8000));
+      rulesCheck = null;
+      draw();
+    }, "small ghost")));
+  const preview = rulesCheck ? el("div", {},
+    rulesCheck.warnings.length
+      ? el("div", { class: "warn small" }, el("p", { text: "Diese Zeilen können AIDOs feste Regeln nicht aufheben – der Agent wird angewiesen, sie in diesem Punkt nicht zu befolgen:" }),
+        el("ul", {}, ...rulesCheck.warnings.map((w) => el("li", { text: `Zeile ${w.line}: „${w.text}“ – ${w.message}` }))))
+      : el("p", { class: "ok small", text: "Keine Konflikte mit AIDOs festen Regeln gefunden." }),
+    ...["worker", "reviewer", "planner"].map((role) => el("details", { class: "small" },
+      el("summary", {}, `So erhält es der ${ROLE_INFO[role][0]}`),
+      el("pre", { class: "log", text: rulesCheck.sections[role] || "(keine Projektregeln für diese Rolle)" })))) : null;
+  return el("section", { class: "card" }, el("h2", { text: "Projektregeln für Agenten" }),
+    el("p", { class: "muted small", text: "Nur dieser Text wird den Agenten als verbindliche Projektvorgabe mitgegeben – gespeichert in AIDO, nicht im Repository, und mit jedem Run eingefroren. Dateien wie CLAUDE.md im Projekt werden nicht automatisch übernommen; sie stehen unten nur zur Ansicht. AIDOs eigene Regeln (Arbeitsverzeichnis, kein Git, kein Netzwerk, nur freigegebene Tests, Sandbox) haben immer Vorrang." }),
+    area,
+    el("div", { class: "row wrap" }, el("span", { class: "small", text: "Gilt für:" }), roleBox("worker", "Worker"), roleBox("reviewer", "Reviewer"), roleBox("planner", "Planer")),
+    check, preview,
+    files.length ? el("h3", { text: "Im Repository gefunden (nur Analyse)" }) : null, ...files);
 }
 
 function securityCard() {

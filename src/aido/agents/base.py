@@ -83,6 +83,8 @@ class WorkerRequest:
     messages: MessageChannel | None = None
     # The agent works through a general shell (Codex) rather than file tools (Claude Code).
     shell_worker: bool = False
+    # Rules the user approved for this project (see aido.agents.rules).
+    project_rules: str = ""
     cancel: threading.Event = field(default_factory=threading.Event)
 
 
@@ -127,6 +129,7 @@ class ReviewRequest:
     cancel: threading.Event = field(default_factory=threading.Event)
     # Allowlisted extra checks the reviewer may ask AIDO to run: (id, command line).
     available_checks: tuple[tuple[str, str], ...] = ()
+    project_rules: str = ""
 
 
 @dataclass(frozen=True)
@@ -158,6 +161,7 @@ class PlanRequest:
     work_dir: Path | None = None
     isolation: str = "none"
     read_roots: tuple[Path, ...] = ()
+    project_rules: str = ""
     cancel: threading.Event = field(default_factory=threading.Event)
 
 

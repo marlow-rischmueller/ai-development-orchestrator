@@ -77,6 +77,8 @@ FIELD_LABELS = {
     "reviewer_timeout_minutes": "Reviewer-Zeitlimit",
     "planner_timeout_minutes": "Planer-Zeitlimit",
     "test_timeout_minutes": "Test-Zeitlimit",
+    "project_rules": "Projektregeln",
+    "project_rules_roles": "Projektregeln für Rollen",
 }
 
 PROFILES = {

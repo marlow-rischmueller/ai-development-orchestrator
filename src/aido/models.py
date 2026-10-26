@@ -183,6 +183,11 @@ class ProjectSettings(BaseModel):
     # reports at least this utilization (percent); 100 = only at the real limit.
     claude_pause_percent: int = Field(default=90, ge=50, le=100)
     codex_pause_percent: int = Field(default=90, ge=50, le=100)
+    # Rules the user wrote and approved for this project's agents (not read from the repo).
+    project_rules: str = Field(default="", max_length=8000)
+    project_rules_roles: list[Literal["worker", "reviewer", "planner"]] = Field(
+        default_factory=lambda: ["worker", "reviewer", "planner"], max_length=3
+    )
 
     @field_validator("worker_model", "reviewer_model", "planner_model")
     @classmethod

@@ -46,6 +46,7 @@ from aido.agents.base import (
 )
 from aido.agents.limits import backoff_delay
 from aido.agents.process import LaunchError, api_key_violations, resolve_command
+from aido.agents.rules import rules_for
 from aido.engine.gate import GateDecision, dedupe, evaluate_gate
 from aido.engine.quality import check_task, duplicate_issue, near_duplicates
 from aido.engine.quota import QuotaPause, precaution
@@ -822,6 +823,9 @@ class Orchestrator:
                 messages=_StoreChannel(self.store, task.id, call.id)
                 if getattr(worker, "live_messages", False)
                 else None,
+                project_rules=rules_for(
+                    run.settings.project_rules, run.settings.project_rules_roles, "worker"
+                ),
                 cancel=cancel,
             )
             started = time.monotonic()
@@ -1355,6 +1359,9 @@ class Orchestrator:
                 read_roots=self._runtime_roots(run),
                 cancel=cancel,
                 available_checks=available,
+                project_rules=rules_for(
+                    run.settings.project_rules, run.settings.project_rules_roles, "reviewer"
+                ),
             )
             started = time.monotonic()
             try:

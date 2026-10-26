@@ -21,6 +21,7 @@ from typing import TYPE_CHECKING, Any
 
 from aido.agents.base import AgentError, PlanRequest
 from aido.agents.limits import backoff_delay
+from aido.agents.rules import rules_for
 from aido.engine import backlog
 from aido.engine.narrative import harness as harness_label
 from aido.engine.narrative import local_time
@@ -177,6 +178,9 @@ class PlanningService:
                 stream_path=stream,
                 work_dir=self.orch.data_dir / "checkouts" / f"plan-{plan_id}-io",
                 isolation=settings.isolation,
+                project_rules=rules_for(
+                    settings.project_rules, settings.project_rules_roles, "planner"
+                ),
                 cancel=cancel,
             )
             planner = self.orch.agents_for(settings).planner
