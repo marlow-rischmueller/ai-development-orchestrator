@@ -316,6 +316,19 @@ def describe(event: Event, task_key: str | None = None, task_title: str = "") ->
         tone = "success"
     elif t == "user_message":
         text = f"Ihre Nachricht an {key} wurde gespeichert"
+    elif t == "github_pr":
+        action = "angelegt" if p.get("action") == "created" else "aktualisiert"
+        auto = " (automatisch)" if p.get("automatic") else ""
+        text, tone = f"Pull Request {action}{auto}: {p.get('url') or p.get('number')}", "success"
+    elif t == "github_pushed":
+        text = f"{p.get('branch')} auf GitHub gesichert ({str(p.get('sha', ''))[:10]})"
+        tone = "success"
+    elif t == "github_merged":
+        auto = " automatisch" if p.get("automatic") else ""
+        text = f"Pull Request #{p.get('number')}{auto} gemergt – geprüfter Stand {str(p.get('sha', ''))[:10]}"
+        tone = "success"
+    elif t in ("github_failed", "github_merge_failed"):
+        text, tone = f"GitHub-Schritt nicht ausgeführt: {_after_colon(event.message)}", "warning"
     elif t == "plan_waiting":
         text, tone = f"Planung wartet: {_after_colon(event.message)}", "warning"
     elif t == "plan_resumed":

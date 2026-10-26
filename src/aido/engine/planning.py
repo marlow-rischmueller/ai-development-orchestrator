@@ -26,7 +26,7 @@ from aido.engine.narrative import harness as harness_label
 from aido.engine.narrative import local_time
 from aido.engine.quota import WINDOW_LABELS
 from aido.git.repo import GitError
-from aido.models import LIMIT_CATEGORIES, TaskStatus
+from aido.models import LIMIT_CATEGORIES, ErrorCategory, TaskStatus
 from aido.storage.engine import ConflictError, EventIn, ValidationFailed
 
 if TYPE_CHECKING:
@@ -81,8 +81,10 @@ class PlanningService:
             return plan
         return self._launch(plan["id"], wait=wait)
 
-    def _launch(self, plan_id: str, *, wait: bool = False) -> dict[str, Any]:
-        cancel = threading.Event()
+    def _launch(
+        self, plan_id: str, *, wait: bool = False, cancel: threading.Event | None = None
+    ) -> dict[str, Any]:
+        cancel = cancel or threading.Event()
         thread = threading.Thread(
             target=self._run, args=(plan_id, cancel), name=f"aido-plan-{plan_id}", daemon=True
         )
@@ -101,6 +103,7 @@ class PlanningService:
             pause = None
             if settings.agent_mode == "real":
                 pause = self.orch.quota_pause_for(settings.planner_harness, settings, fresh=True)
+            cancel = threading.Event()
             try:
                 if pause is not None:
                     self.store.update_plan(
@@ -110,28 +113,32 @@ class PlanningService:
                         error=_pause_text(pause),
                     )
                     continue
-                self.store.update_plan(
-                    plan["id"], expected_status="waiting_limit", status="running", error=None
-                )
+                # Claim and register under the lock cancel() takes: a cancellation either
+                # wins before the claim (the claim then fails) or finds the cancel event.
+                with self._lock:
+                    self.store.update_plan(
+                        plan["id"], expected_status="waiting_limit", status="running", error=None
+                    )
+                    self._threads[plan["id"]] = (None, cancel)  # type: ignore[assignment]
             except ConflictError:
                 continue  # cancelled meanwhile
             self._event(
                 plan["project_id"], plan["id"], "plan_resumed", "planning continues after the reset"
             )
-            self._launch(plan["id"], wait=wait)
+            self._launch(plan["id"], wait=wait, cancel=cancel)
             started += 1
         return started
 
     def cancel(self, plan_id: str) -> dict[str, Any]:
         with self._lock:
             entry = self._threads.get(plan_id)
-        if entry is not None:
-            entry[1].set()
-        # A waiting plan is cancelled here; a running one stops through its cancel event.
-        with contextlib.suppress(ConflictError):
-            self.store.update_plan(
-                plan_id, expected_status="waiting_limit", status="cancelled", finished_at=_now()
-            )
+            if entry is not None:
+                entry[1].set()
+            # A waiting plan is cancelled here; a running one stops through its cancel event.
+            with contextlib.suppress(ConflictError):
+                self.store.update_plan(
+                    plan_id, expected_status="waiting_limit", status="cancelled", finished_at=_now()
+                )
         return self.store.get_plan(plan_id)
 
     def _run(self, plan_id: str, cancel: threading.Event) -> None:
@@ -174,6 +181,10 @@ class PlanningService:
             )
             planner = self.orch.agents_for(settings).planner
             assert planner is not None  # noqa: S101 - checked in start()
+            if cancel.is_set():
+                raise AgentError(
+                    ErrorCategory.CANCELLED, "planning was cancelled before it started"
+                )
             result = planner.plan(request)
         except AgentError as exc:
             if exc.category in LIMIT_CATEGORIES and not cancel.is_set():

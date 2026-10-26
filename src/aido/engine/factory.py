@@ -16,7 +16,7 @@ from aido.config import AidoConfig, AidoPaths
 from aido.engine.scheduler import AgentSet, Orchestrator
 from aido.engine.testrun import SubprocessTestRunner
 from aido.git.repo import GitRepo
-from aido.models import ErrorCategory, ProjectSettings
+from aido.models import ErrorCategory, ProjectSettings, Run
 from aido.sandbox.backend import CodexSandbox
 from aido.sandbox.provider import SandboxProvider
 from aido.storage.database import Database
@@ -89,5 +89,14 @@ def build_orchestrator(config: AidoConfig, paths: AidoPaths, database: Database)
         self_test_bin=self_test_bin(),
         quota_reader=CodexQuotaReader(),
     )
-    orchestrator.on_run_finished = lambda run: auto_finalize(orchestrator, run)
+    from aido.engine.github import GitHubService
+
+    github = GitHubService(orchestrator)
+
+    def finished(run: Run) -> None:
+        auto_finalize(orchestrator, run)
+        github.after_run(run)
+
+    orchestrator.on_run_finished = finished
+    orchestrator.on_task_integrated = github.after_integration
     return orchestrator

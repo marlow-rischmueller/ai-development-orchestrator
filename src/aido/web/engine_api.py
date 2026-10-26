@@ -25,12 +25,14 @@ from aido.agents.process import redact
 from aido.agents.transcript import entries_for
 from aido.engine import backlog
 from aido.engine.finalize import FinalizeError, cleanup, finalize_run, git_overview
+from aido.engine.github import GitHubService, RemoteError
 from aido.engine.narrative import STATE_LABELS, describe, harness, reason_de
 from aido.engine.overview import agent_lanes, attention, board, quota, usage_totals
 from aido.engine.planning import PlanningService
 from aido.engine.report import build_report, render_markdown
 from aido.engine.scheduler import Orchestrator, RunStartError
 from aido.engine.service import LEASE_SCOPE, SchedulerService
+from aido.git.repo import GitError
 from aido.models import (
     ACTIVE_TASK_STATUSES,
     CLAUDE_EFFORTS,
@@ -185,6 +187,20 @@ class FinalizeIn(BaseModel):
 
     target_branch: str | None = Field(default=None, max_length=200)
     confirm: bool = False
+
+
+class PushIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    branch: str = Field(min_length=1, max_length=200)
+    confirm: bool = False
+
+
+class GitHubActionIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    confirm: bool = False
+    expected_sha: str | None = Field(default=None, pattern=r"^[0-9a-f]{40}$")
 
 
 class CleanupIn(BaseModel):
@@ -360,10 +376,12 @@ def engine_router(
     orchestrator: Orchestrator,
     service: SchedulerService | None,
     planning: PlanningService | None = None,
+    github: GitHubService | None = None,
 ) -> APIRouter:
     router = APIRouter(prefix="/api")
     store = orchestrator.store
     planning = planning or PlanningService(orchestrator)
+    github = github or GitHubService(orchestrator)
 
     def keys_of(project_id: str) -> dict[str, str]:
         return {t.id: t.key for t in store.list_tasks(project_id)}
@@ -391,6 +409,10 @@ def engine_router(
                 return _error(409, reason_de(str(exc)) or str(exc))
             except ValidationFailed as exc:
                 return _error(422, str(exc))
+            except RemoteError as exc:
+                return _error(409, str(exc))
+            except GitError as exc:
+                return _error(502, f"Git-Fehler: {exc}")
 
         return wrapper
 
@@ -1050,6 +1072,36 @@ def engine_router(
         if not payload.confirm:
             return _error(422, "Bitte das Aufräumen ausdrücklich bestätigen.")
         return {"results": cleanup(orchestrator, project_id, payload.branches)}
+
+    # --- GitHub (optional; no model calls, the user's own gh/Git login) --------------
+
+    @router.get("/projects/{project_id}/github", response_model=None)
+    @guard
+    def github_status(project_id: str, run_id: str | None = None) -> Any:
+        if not store.project_exists(project_id):
+            return _error(404, "Projekt nicht gefunden.")
+        return github.status(project_id, run_id)
+
+    @router.post("/projects/{project_id}/github/push", response_model=None)
+    @guard
+    def github_push(project_id: str, payload: PushIn) -> Any:
+        if not payload.confirm:
+            return _error(422, "Bitte den Push ausdrücklich bestätigen.")
+        return github.push(project_id, payload.branch, confirm=True)
+
+    @router.post("/runs/{run_id}/github/pr", response_model=None)
+    @guard
+    def github_pr(run_id: str, payload: GitHubActionIn) -> Any:
+        if not payload.confirm:
+            return _error(422, "Bitte das Anlegen des Pull Requests bestätigen.")
+        return github.create_or_update_pr(run_id, confirm=True)
+
+    @router.post("/runs/{run_id}/github/merge", response_model=None)
+    @guard
+    def github_merge(run_id: str, payload: GitHubActionIn) -> Any:
+        if not payload.confirm or payload.expected_sha is None:
+            return _error(422, "Bitte den Merge mit dem angezeigten Stand ausdrücklich bestätigen.")
+        return github.merge(run_id, confirm=True, expected_sha=payload.expected_sha)
 
     return router
 

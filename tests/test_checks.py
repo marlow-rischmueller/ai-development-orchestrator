@@ -223,3 +223,45 @@ def test_codex_answer_with_requested_checks_is_parsed() -> None:
 )
 def test_summary_of_test_output(text: str, expected: str) -> None:
     assert summarize_output(text) == expected
+
+
+# --- regressions from the independent review ----------------------------------------------
+
+
+def test_requested_check_removed_from_config_blocks_instead_of_approving(tmp_path: Path) -> None:
+    reviewer = ScriptedReviewer()
+    reviewer.requested_checks = ("slow-tests",)
+    env = env_with(tmp_path, reviewer=reviewer, review_check_ids=["slow-tests"])
+    env.orchestrator.start_run(env.project_id)
+    # The user removes the command from config.yaml while the run is going on.
+    env.orchestrator.test_commands = dict(TEST_COMMANDS)
+    env.run_all()
+    task = env.task("T1")
+    assert task.status is TaskStatus.BLOCKED
+    assert "no longer in the allowlist" in (task.status_reason or "")
+
+
+def test_failed_check_survives_an_interruption_before_the_correction(tmp_path: Path) -> None:
+    reviewer = ScriptedReviewer()
+    reviewer.requested_checks = ("slow-tests",)
+    env = env_with(
+        tmp_path, fail="a1-review-slow-tests", reviewer=reviewer, review_check_ids=["slow-tests"]
+    )
+    original = env.orchestrator._request_changes  # noqa: SLF001
+    calls = {"n": 0}
+
+    def crash_once(*args, **kwargs):  # noqa: ANN002, ANN003, ANN202
+        if kwargs.get("source") == "review-checks" and calls["n"] == 0:
+            calls["n"] += 1
+            raise RuntimeError("simulated crash after the failed check was recorded")
+        return original(*args, **kwargs)
+
+    env.orchestrator._request_changes = crash_once  # type: ignore[method-assign]  # noqa: SLF001
+    env.orchestrator.start_run(env.project_id)
+    env.run_all()  # stops at the simulated crash
+    assert env.task("T1").status is TaskStatus.REVIEWING
+    env.run_all()  # the restarted scheduler continues from the stored state
+    task = env.task("T1")
+    assert calls["n"] == 1
+    assert task.status is TaskStatus.COMPLETED and task.correction_rounds == 1
+    assert len(reviewer.requests) == 2  # no repeated review of the failed commit

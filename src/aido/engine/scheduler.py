@@ -140,6 +140,7 @@ class Orchestrator:
         self_test_bin: Path | None = None,
         on_run_finished: Callable[[Run], None] | None = None,
         quota_reader: Any = None,  # aido.agents.codex_quota.CodexQuotaReader
+        on_task_integrated: Callable[[Run], None] | None = None,
     ) -> None:
         self.store = store
         self.data_dir = data_dir
@@ -156,6 +157,7 @@ class Orchestrator:
         self._self_test_bin = self_test_bin
         self.on_run_finished = on_run_finished
         self.quota_reader = quota_reader
+        self.on_task_integrated = on_task_integrated
         self._stored_codex_quota: object = None
 
     def agents_for(self, settings: ProjectSettings) -> AgentSet:
@@ -1007,48 +1009,71 @@ class Orchestrator:
     def _review_checks(
         self, run: Run, task: Task, review: ReviewRecord, cancel: threading.Event
     ) -> tuple[str, ...] | None:
-        """Run the extra checks the reviewer requested; None if the task left REVIEWING."""
-        allowed = [c for c in run.settings.review_check_ids if c in self.test_commands]
+        """Run the extra checks the reviewer requested; None if the task left REVIEWING.
+
+        What counts is the run's saved permission (``review_check_ids``), not today's
+        config: a requested check that is no longer executable blocks instead of being
+        dropped. Failures are rebuilt from the stored results, so an interruption between
+        recording a failed check and requesting the correction loses nothing.
+        """
+        allowed = run.settings.review_check_ids
         wanted = [c for c in review.requested_checks if c in allowed]
         ignored = [c for c in review.requested_checks if c not in allowed]
         sha = review.reviewed_sha
-        done = {
-            t.command_id
-            for t in self.store.test_executions(task_id=task.id, sha=sha)
-            if t.origin == "review"
-        }
-        todo = [c for c in wanted if c not in done]
-        if not todo:
-            return tuple(wanted)
-        if ignored:
-            self._event(
+        unavailable = [c for c in wanted if c not in self.test_commands]
+        if unavailable:
+            self._block(
                 run,
                 task,
-                "review_checks_ignored",
-                f"{task.key}: reviewer asked for unknown check(s) {', '.join(ignored)}; ignored",
-                payload={"ignored": ignored, "allowed": allowed, "sha": sha},
+                f"requested check(s) no longer in the allowlist: {', '.join(unavailable)}",
             )
-        if not self._check_guard(run, task):
             return None
-        repo = self._project_repo(run)
-        failed = []
-        for check_id in todo:
-            record, tail = self._run_check(run, task, repo, sha, check_id, "review", cancel)
-            if record.status == "error":
-                self._block(run, task, f"the test command could not be started: {tail}")
-                return None
-            if record.status != "passed":
-                failed.append(self._check_finding(run, task, record, tail))
-            else:
+
+        def latest() -> dict[str, TestRecord]:
+            found: dict[str, TestRecord] = {}
+            for t in self.store.test_executions(task_id=task.id, sha=sha):
+                if t.origin == "review":
+                    found[t.command_id] = t
+            return found
+
+        done = latest()
+        todo = [c for c in wanted if c not in done]
+        tails: dict[str, str] = {}
+        if todo:
+            if ignored:
                 self._event(
                     run,
                     task,
-                    "review_check_passed",
-                    f"{task.key}: reviewer-requested {check_id} passed on {sha}",
-                    payload={"sha": sha, "command_id": check_id, "summary": record.summary},
+                    "review_checks_ignored",
+                    f"{task.key}: reviewer asked for unknown check(s) {', '.join(ignored)}; "
+                    "ignored",
+                    payload={"ignored": ignored, "allowed": list(allowed), "sha": sha},
                 )
+            if not self._check_guard(run, task):
+                return None
+            repo = self._project_repo(run)
+            for check_id in todo:
+                record, tail = self._run_check(run, task, repo, sha, check_id, "review", cancel)
+                if record.status == "error":
+                    self._block(run, task, f"the test command could not be started: {tail}")
+                    return None
+                tails[check_id] = tail
+                if record.status == "passed":
+                    self._event(
+                        run,
+                        task,
+                        "review_check_passed",
+                        f"{task.key}: reviewer-requested {check_id} passed on {sha}",
+                        payload={"sha": sha, "command_id": check_id, "summary": record.summary},
+                    )
+            done = latest()
+        failed = [done[c] for c in wanted if done[c].status != "passed"]
         if failed:
-            self._request_changes(run, task, failed, source="review-checks")
+            findings = [
+                self._check_finding(run, task, r, tails.get(r.command_id) or _log_tail(r))
+                for r in failed
+            ]
+            self._request_changes(run, task, findings, source="review-checks")
             return None
         return tuple(wanted)
 
@@ -1297,7 +1322,7 @@ class Orchestrator:
             for r in reviews
             if r.verdict is Verdict.APPROVED and r.settings_version == run.settings_version
             for c in r.requested_checks
-            if c in allowed and c in self.test_commands
+            if c in allowed
         ]
         return evaluate_gate(
             sha=sha,
@@ -1440,6 +1465,11 @@ class Orchestrator:
                 )
             ],
         )
+        if self.on_task_integrated is not None:
+            try:
+                self.on_task_integrated(self.store.get_run(run.id))
+            except Exception:  # an optional remote backup must never break the run
+                logger.exception("post-integration hook failed for %s", task.key)
 
     def _complete_step(self, run: Run, task: Task) -> None:
         self.store.transition_task(
@@ -1871,6 +1901,16 @@ class Orchestrator:
 
     def _log_path(self, run: Run, task: Task, name: str) -> Path:
         return self.data_dir / "logs" / run.id / f"{task.key}-a{task.attempt}-{name}.log"
+
+
+def _log_tail(record: TestRecord, chars: int = 3000) -> str:
+    """The end of a stored test log (used when the output is no longer in memory)."""
+    if not record.log_path:
+        return ""
+    try:
+        return Path(record.log_path).read_text(encoding="utf-8", errors="replace")[-chars:]
+    except OSError:
+        return ""
 
 
 def _next_action(task: Task) -> str:

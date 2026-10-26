@@ -441,3 +441,20 @@ def test_closed_night_window_after_the_wait_defers_the_open_task(tmp_path: Path)
     env.clock.now = current.resume_at
     env.run_all()
     assert env.task("T1").status is TaskStatus.COMPLETED
+
+
+def test_cancel_during_automatic_resume_is_not_lost(tmp_path: Path) -> None:
+    env = make_env(tmp_path, allow_real=True, agent_mode="real")
+    reset = claude_snapshot(env, 0.93)
+    planning = PlanningService(env.orchestrator)
+    plan = planning.start(env.project_id, "Baue X", wait=True)
+    env.clock.now = reset + RESUME_MARGIN
+    original = planning._launch  # noqa: SLF001
+
+    def cancel_first(plan_id: str, **kwargs: Any) -> Any:
+        planning.cancel(plan_id)  # the user clicks "Abbrechen" right at the resume
+        return original(plan_id, **kwargs)
+
+    planning._launch = cancel_first  # type: ignore[method-assign]  # noqa: SLF001
+    planning.resume_due(wait=True)
+    assert env.store.get_plan(plan["id"])["status"] == "cancelled"

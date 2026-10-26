@@ -287,15 +287,27 @@ function gitCard() {
     el("span", {}, el("strong", { text: label }), el("span", { class: "muted small", text: " " + explain })));
   const base = el("input", { type: "text", value: s().base_branch, maxlength: 200, placeholder: "leer = beim Start ausgecheckter Branch", on: { change: (e) => set("base_branch", e.target.value.trim()) } });
   const target = el("input", { type: "text", value: s().target_branch, maxlength: 200, placeholder: "leer = Basis-Branch", on: { change: (e) => set("target_branch", e.target.value.trim()) } });
-  const allowBase = el("label", { class: "checkbox warn-box" },
+  const allowBase = () => el("label", { class: "checkbox warn-box" },
     el("input", { type: "checkbox", checked: s().allow_base_branch_update || undefined, on: { change: (e) => set("allow_base_branch_update", e.target.checked) } }),
     el("span", { text: "Basis-Branch (z. B. main) darf automatisch aktualisiert werden. Nur für ungefährliche Testprojekte empfohlen." }));
   return el("section", { class: "card" }, el("h2", { text: "Git: was nach erfolgreichen Aufgaben passiert" }),
     el("label", {}, "Basis-Branch", base),
     radio("integration", "Nur Integrationsbranch (Standard)", "geprüfte Aufgaben landen in aido/integration/…; die Übernahme in main bestätigen Sie selbst"),
     radio("target", "Am Run-Ende automatisch in einen Zielbranch übernehmen", "nur wenn alle Aufgaben des Runs geprüft sind, nur als Fast-Forward"),
-    mode === "target" ? el("div", { class: "indent" }, el("label", {}, "Zielbranch", target), allowBase) : null,
-    help("GitHub-Pull-Requests erstellt diese Version noch nicht; Übernahmen sind lokal und werden nicht gepusht."));
+    mode === "target" ? el("div", { class: "indent" }, el("label", {}, "Zielbranch", target), allowBase()) : null,
+    el("h3", { text: "GitHub (optional)" }),
+    el("p", { class: "muted small", text: "Push, Pull Request und Merge können Sie jederzeit unter „Git“ selbst auslösen – ohne KI-Aufruf, mit Ihrer eigenen gh-/Git-Anmeldung. Agenten erhalten nie einen GitHub-Zugang. Automatik nur, wenn Sie sie hier einschalten:" }),
+    el("label", {}, "Git-Remote", el("input", { type: "text", value: s().github_remote, maxlength: 100, on: { change: (e) => set("github_remote", e.target.value.trim() || "origin") } })),
+    ghToggle("github_auto_push", "Integrationsbranch nach jeder geprüften Aufgabe pushen", "Sicherung auf GitHub; überschreibt nie etwas (kein Force-Push)"),
+    ghToggle("github_auto_pr", "Am Run-Ende Pull Request anlegen bzw. aktualisieren", "ein PR pro Run, mit Test- und Reviewnachweisen je Commit"),
+    ghToggle("github_auto_merge", "Pull Request automatisch mergen, wenn alles sauber ist", "zusätzlich muss „Basis-Branch darf automatisch aktualisiert werden“ erlaubt sein; nur bei grünen GitHub-Checks, ohne Admin-Rechte"),
+    s().github_auto_merge ? allowBase() : null);
+}
+
+function ghToggle(key, label, explain) {
+  return el("label", { class: "checkbox" },
+    el("input", { type: "checkbox", checked: s()[key] || undefined, on: { change: (e) => { set(key, e.target.checked); draw(); } } }),
+    el("span", {}, label, el("span", { class: "muted small", text: " " + explain })));
 }
 
 async function save() {

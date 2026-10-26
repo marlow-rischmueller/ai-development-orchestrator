@@ -108,10 +108,16 @@ def _verify_evidence(orch: Orchestrator, run: Run) -> None:
         if task.run_id != run.id or not task.integrated_sha:
             continue
         sha = task.integrated_sha
-        tests = orch.store.test_executions(task_id=task.id, sha=sha)
+        latest: dict[str, str] = {}
+        for test in orch.store.test_executions(task_id=task.id, sha=sha):
+            latest[test.command_id] = test.status
         reviews = orch.store.reviews(task_id=task.id, sha=sha)
-        if not tests or tests[-1].status != "passed":
-            raise FinalizeError(f"{task.key}: kein bestandener Testlauf für {sha[:12]}")
+        # The project's tests and every extra check recorded for this commit must have passed.
+        if not latest or run.settings.test_command_id not in latest:
+            raise FinalizeError(f"{task.key}: kein Testlauf für {sha[:12]}")
+        failed = [name for name, status in latest.items() if status != "passed"]
+        if failed:
+            raise FinalizeError(f"{task.key}: nicht bestanden für {sha[:12]}: {', '.join(failed)}")
         if not any(r.verdict is Verdict.APPROVED for r in reviews):
             raise FinalizeError(f"{task.key}: keine Review-Freigabe für {sha[:12]}")
 

@@ -117,6 +117,42 @@ class GitRepo:
             )
         return completed
 
+    def remote_run(self, *args: str, timeout: float = 120.0) -> subprocess.CompletedProcess[str]:
+        """A network Git command (ls-remote, push, fetch) for AIDO itself, never for agents.
+
+        Unlike :meth:`run` it keeps the user's configured credential helper (for example
+        the Git Credential Manager or ``gh auth git-credential``), so pushing works with the
+        user's own login. Hooks stay disabled and Git never prompts interactively; a missing
+        login therefore fails fast instead of hanging.
+        """
+        self._hooks_dir.mkdir(parents=True, exist_ok=True)
+        argv = [
+            self._git,
+            "-c",
+            f"core.hooksPath={self._hooks_dir}",
+            "-c",
+            "core.fsmonitor=false",
+            "-C",
+            str(self.path),
+            *args,
+        ]
+        try:
+            return subprocess.run(  # noqa: S603 - fixed argument list, no shell
+                argv,
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                stdin=subprocess.DEVNULL,
+                timeout=timeout,
+                check=False,
+                env=self._env,
+            )
+        except subprocess.TimeoutExpired as exc:
+            raise GitError(f"git {args[0]} timed out (network?)") from exc
+        except OSError as exc:
+            raise GitError("Git could not be started", detail=str(exc)) from exc
+
     def _out(self, *args: str) -> str:
         return self.run(*args).stdout.strip()
 

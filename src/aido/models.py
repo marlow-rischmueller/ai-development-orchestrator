@@ -170,6 +170,11 @@ class ProjectSettings(BaseModel):
     target_branch: str = Field(default="", max_length=200)
     # Separate, explicit permission for updating the project's base branch (e.g. main).
     allow_base_branch_update: StrictBool = False
+    # Optional GitHub connection (no model calls; the user's own gh/Git login).
+    github_remote: str = Field(default="origin", max_length=100)
+    github_auto_push: StrictBool = False  # backup push of the integration branch per task
+    github_auto_pr: StrictBool = False  # create/update the run's pull request at the end
+    github_auto_merge: StrictBool = False  # also needs allow_base_branch_update
     worker_timeout_minutes: int = Field(default=45, ge=1, le=240)
     reviewer_timeout_minutes: int = Field(default=20, ge=1, le=120)
     planner_timeout_minutes: int = Field(default=20, ge=1, le=120)
@@ -213,6 +218,13 @@ class ProjectSettings(BaseModel):
     def _command_id(cls, value: str | None) -> str | None:
         if value is not None and not COMMAND_ID_RE.fullmatch(value):
             raise ValueError("invalid test command id")
+        return value
+
+    @field_validator("github_remote")
+    @classmethod
+    def _remote_name(cls, value: str) -> str:
+        if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._\-]{0,99}", value):
+            raise ValueError("invalid remote name")
         return value
 
     @field_validator("extra_check_ids", "review_check_ids")
