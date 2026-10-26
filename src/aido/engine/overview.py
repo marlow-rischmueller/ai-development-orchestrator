@@ -457,7 +457,7 @@ def quota(
     """Usage per provider as the CLIs report it, plus the configured pause thresholds."""
     settings = orch.store.get_settings(project_id)[0] if project_id else ProjectSettings()
     if refresh:
-        orch.refresh_quota("codex-cli", settings)
+        orch.refresh_quota("codex-cli", settings, fresh=True)
     now = now_utc()
     result: dict[str, Any] = {}
     for harness_name, threshold, empty_note in (

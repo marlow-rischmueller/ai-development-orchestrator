@@ -315,6 +315,16 @@ MIGRATIONS: tuple[tuple[str, ...], ...] = (
         )
         """,
     ),
+    (
+        # Extra checks a reviewer asked AIDO to run on the reviewed commit.
+        "ALTER TABLE reviews ADD COLUMN requested_checks_json TEXT NOT NULL DEFAULT '[]'",
+        # Where a test execution came from: the project's tests, a mandatory extra check
+        # or a check the reviewer requested.
+        "ALTER TABLE test_executions ADD COLUMN origin TEXT NOT NULL DEFAULT 'tests'",
+        "ALTER TABLE test_executions ADD COLUMN summary TEXT NOT NULL DEFAULT ''",
+        # A planning request that waits for a usage window to reset.
+        "ALTER TABLE plans ADD COLUMN resume_at TEXT",
+    ),
 )
 SCHEMA_VERSION = len(MIGRATIONS)
 

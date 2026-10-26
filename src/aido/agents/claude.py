@@ -58,6 +58,7 @@ from aido.agents.prompts import (
     QUESTION_MARKER,
     REVIEW_SCHEMA,
     plan_prompt,
+    requested_checks,
     review_prompt,
     worker_prompt,
 )
@@ -360,6 +361,7 @@ class ClaudeCodeReviewer(_ClaudeBase):
             verdict = Verdict(data["verdict"])
             findings = tuple(Finding.model_validate(f) for f in data.get("findings") or [])
             summary = str(data.get("summary") or "")
+            checks = requested_checks(data)
         except (KeyError, ValueError, TypeError, ValidationError) as exc:
             raise AgentError(
                 ErrorCategory.BAD_OUTPUT,
@@ -374,6 +376,7 @@ class ClaudeCodeReviewer(_ClaudeBase):
             verdict,
             summary[:8000],
             findings,
+            requested_checks=checks,
             session_id=sid,
             observed_model=_observed(results),
             usage=usage,

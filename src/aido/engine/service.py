@@ -19,6 +19,7 @@ import threading
 import time
 import uuid
 from datetime import timedelta
+from typing import Any
 
 from aido.engine.scheduler import Orchestrator
 from aido.models import RunControl, RunState
@@ -54,8 +55,11 @@ class SchedulerService:
         *,
         idle_seconds: float = IDLE_SECONDS,
         keep_awake: bool = False,
+        planning: Any = None,  # aido.engine.planning.PlanningService
     ) -> None:
         self.orchestrator = orchestrator
+        # Started here after a usage reset, so waiting plans continue without the user.
+        self.planning = planning
         self._keep_awake = keep_awake
         self.keeping_awake = False
         self.owner_id = f"{socket.gethostname()}:{os.getpid()}:{uuid.uuid4().hex[:8]}"
@@ -138,6 +142,8 @@ class SchedulerService:
                         continue
                     self._update_keep_awake()
                     progressed = self._tick_all()
+                    if self.planning is not None:
+                        progressed |= bool(self.planning.resume_due())
                 except StorageError as exc:
                     self.last_error = str(exc)
                     logger.error("scheduler storage error: %s", exc)

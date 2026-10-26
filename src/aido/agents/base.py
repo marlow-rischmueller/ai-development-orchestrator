@@ -125,6 +125,8 @@ class ReviewRequest:
     isolation: str = "none"
     read_roots: tuple[Path, ...] = ()
     cancel: threading.Event = field(default_factory=threading.Event)
+    # Allowlisted extra checks the reviewer may ask AIDO to run: (id, command line).
+    available_checks: tuple[tuple[str, str], ...] = ()
 
 
 @dataclass(frozen=True)
@@ -132,6 +134,7 @@ class ReviewResult:
     verdict: Verdict
     summary: str
     findings: tuple[Finding, ...] = ()
+    requested_checks: tuple[str, ...] = ()
     session_id: str | None = None
     observed_model: str | None = None
     usage: dict[str, Any] | None = None

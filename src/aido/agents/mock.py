@@ -25,6 +25,7 @@ from aido.agents.base import (
 from aido.models import Finding, Verdict
 
 _CHANGES = re.compile(r"\[mock-review:changes=(\d)\]")
+_CHECK = re.compile(r"\[mock-review:check=([a-z0-9][a-z0-9_\-]{0,39})\]")
 
 
 class MockWorker:
@@ -59,6 +60,8 @@ class MockWorker:
 class MockReviewer:
     harness = "mock-reviewer"
     role = "reviewer"
+    # Check ids an approving mock review asks for (tests; "[mock-review:check=ID]" also works).
+    requested_checks: tuple[str, ...] = ()
 
     def review(self, request: ReviewRequest) -> ReviewResult:
         match = _CHANGES.search(request.description)
@@ -77,8 +80,12 @@ class MockReviewer:
                 (finding,),
                 observed_model="mock",
             )
+        checks = tuple(self.requested_checks) + tuple(_CHECK.findall(request.description))
         return ReviewResult(
-            Verdict.APPROVED, f"mock review of {request.sha[:12]}: approved", observed_model="mock"
+            Verdict.APPROVED,
+            f"mock review of {request.sha[:12]}: approved",
+            requested_checks=checks,
+            observed_model="mock",
         )
 
 

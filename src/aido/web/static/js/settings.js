@@ -242,12 +242,28 @@ function workflowCard() {
   const commandSelect = el("select", { on: { change: (e) => set("test_command_id", e.target.value || null) } },
     el("option", { value: "", selected: !s().test_command_id || undefined }, "(keiner – Runs können nicht starten)"),
     ...commands.map((c) => el("option", { value: c.id, selected: c.id === s().test_command_id || undefined }, `${c.id}: ${c.argv.join(" ")}`)));
+  const checkList = (key, label, explain) => {
+    const others = commands.filter((c) => c.id !== s().test_command_id);
+    if (!others.length) return null;
+    return el("fieldset", { class: "checks" }, el("legend", { text: label }),
+      ...others.map((c) => el("label", { class: "checkbox" },
+        el("input", { type: "checkbox", checked: (s()[key] || []).includes(c.id) || undefined, on: { change: (e) => {
+          const current = (s()[key] || []).filter((id) => id !== c.id);
+          set(key, e.target.checked ? [...current, c.id] : current);
+        } } }),
+        el("span", {}, c.id, el("span", { class: "muted small", text: " " + c.argv.join(" ") })))),
+      el("span", { class: "muted small", text: explain }));
+  };
   const toggle = (key, label, explain) => el("label", { class: "checkbox" },
     el("input", { type: "checkbox", checked: s()[key] || undefined, on: { change: (e) => set(key, e.target.checked) } }),
     el("span", {}, label, el("span", { class: "muted small", text: " " + explain })));
   return el("section", { class: "card" }, el("h2", { text: "Ablauf, Tests und Effizienz" }),
     el("label", {}, "Freigegebener Testbefehl", commandSelect,
       el("span", { class: "muted small", text: "Weitere Befehle in config.yaml unter test_commands eintragen. Agenten können keine eigenen Befehle festlegen." })),
+    checkList("extra_check_ids", "Pflichtprüfungen (zusätzlich zu den Tests, bei jedem Commit)",
+      "z. B. Lint oder Typprüfung – alle müssen bestehen; Fehler gehen gesammelt in eine Korrekturrunde."),
+    checkList("review_check_ids", "Prüfungen, die der Reviewer anfordern darf",
+      "nur bei konkretem Zweifel; AIDO führt sie lokal aus (kein weiterer Modellaufruf), das Ergebnis zählt zur Freigabe."),
     el("div", { class: "row wrap" },
       number("max_correction_rounds", "Max. Korrekturrunden", 0, 3, "danach entscheiden Sie"),
       number("max_technical_retries", "Technische Wiederholungen", 0, 5, "zählen nicht als Korrektur"),

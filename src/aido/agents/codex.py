@@ -58,6 +58,7 @@ from aido.agents.prompts import (
     QUESTION_MARKER,
     REVIEW_SCHEMA,
     plan_prompt,
+    requested_checks,
     review_prompt,
     worker_prompt,
 )
@@ -297,6 +298,7 @@ def parse_review_output(result: ProcessResult, last_message: str | None) -> Revi
         verdict = Verdict(data["verdict"])
         findings = tuple(Finding.model_validate(f) for f in data.get("findings") or [])
         summary = str(data.get("summary") or "")
+        checks = requested_checks(data)
     except (json.JSONDecodeError, KeyError, ValueError, TypeError, ValidationError) as exc:
         raise AgentError(
             ErrorCategory.BAD_OUTPUT,
@@ -307,7 +309,14 @@ def parse_review_output(result: ProcessResult, last_message: str | None) -> Revi
         ) from exc
     if verdict not in (Verdict.APPROVED, Verdict.CHANGES_REQUESTED):
         raise AgentError(ErrorCategory.BAD_OUTPUT, f"unexpected verdict {verdict}")
-    return ReviewResult(verdict, summary[:8000], findings, session_id=session_id, usage=usage)
+    return ReviewResult(
+        verdict,
+        summary[:8000],
+        findings,
+        requested_checks=checks,
+        session_id=session_id,
+        usage=usage,
+    )
 
 
 class CodexWorker(_CodexBase):

@@ -183,11 +183,36 @@ def describe(event: Event, task_key: str | None = None, task_title: str = "") ->
         tone = "progress"
     elif t == "tests_started":
         where = "in der Sandbox" if p.get("isolation") == "sandbox" else "ohne Isolation"
-        text, tone, phase = f"Tests für {key} laufen ({where})", "progress", "started"
+        what = {"check": "Pflichtprüfung", "review": "Vom Reviewer angeforderte Prüfung"}.get(
+            p.get("origin") or "", "Tests"
+        )
+        name = f" „{p.get('command_id')}“" if p.get("origin") in ("check", "review") else ""
+        text, tone, phase = f"{what}{name} für {key} läuft ({where})", "progress", "started"
     elif t == "tests_passed":
-        text, tone = f"Alle Tests für {key} bestanden", "success"
+        checks = p.get("checks") or []
+        extra = f" (inkl. {', '.join(checks)})" if checks else ""
+        summary = f": {p['summary']}" if p.get("summary") else ""
+        text, tone = f"Alle Tests für {key} bestanden{extra}{summary}", "success"
     elif t == "tests_failed":
-        text, tone = f"Tests für {key} fehlgeschlagen – Korrektur folgt automatisch", "warning"
+        what = {"check": "Pflichtprüfung", "review": "Reviewer-Prüfung"}.get(
+            p.get("origin") or "", "Tests"
+        )
+        summary = f" ({p['summary']})" if p.get("summary") else ""
+        text = (
+            f"{what} „{p.get('command_id', '')}“ für {key} fehlgeschlagen{summary} – "
+            "Korrektur folgt automatisch"
+        )
+        tone = "warning"
+    elif t == "review_check_passed":
+        summary = f": {p['summary']}" if p.get("summary") else ""
+        text = f"Vom Reviewer angeforderte Prüfung „{p.get('command_id')}“ bestanden{summary}"
+        tone = "success"
+    elif t == "review_checks_ignored":
+        text = (
+            f"Reviewer wollte nicht freigegebene Prüfung(en) {', '.join(p.get('ignored') or [])} "
+            "– ignoriert"
+        )
+        tone = "warning"
     elif t == "review_started":
         text = f"{who} prüft {key} unabhängig"
         if p.get("independence") == "same-provider":
@@ -291,6 +316,10 @@ def describe(event: Event, task_key: str | None = None, task_title: str = "") ->
         tone = "success"
     elif t == "user_message":
         text = f"Ihre Nachricht an {key} wurde gespeichert"
+    elif t == "plan_waiting":
+        text, tone = f"Planung wartet: {_after_colon(event.message)}", "warning"
+    elif t == "plan_resumed":
+        text, tone = "Planung läuft nach dem Reset weiter", "progress"
     elif t == "plan_ready":
         text, tone = "Planung fertig – bitte den Plan prüfen und bestätigen", "success"
     elif t == "plan_failed":

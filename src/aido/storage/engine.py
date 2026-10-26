@@ -851,13 +851,15 @@ class EngineStore:
         log_path: str | None,
         started_at: datetime,
         finished_at: datetime,
+        origin: str = "tests",
+        summary: str = "",
     ) -> TestRecord:
         record_id = uuid.uuid4().hex
         with self._tx() as conn:
             conn.execute(
                 "INSERT INTO test_executions (id, task_id, run_id, sha, command_id, argv_json, "
-                "status, exit_code, log_path, started_at, finished_at) "
-                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                "status, exit_code, log_path, started_at, finished_at, origin, summary) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 (
                     record_id,
                     task_id,
@@ -870,6 +872,8 @@ class EngineStore:
                     log_path,
                     _ts(started_at),
                     _ts(finished_at),
+                    origin,
+                    summary[:2000],
                 ),
             )
         return self.test_executions(task_id=task_id, record_id=record_id)[0]
@@ -909,6 +913,7 @@ class EngineStore:
         profile: str,
         settings_version: int,
         independence: str = "separate-provider",
+        requested_checks: Sequence[str] = (),
         now: datetime | None = None,
     ) -> ReviewRecord:
         now = now or utcnow()
@@ -917,8 +922,9 @@ class EngineStore:
             conn.execute(
                 "INSERT INTO reviews (id, task_id, run_id, attempt, reviewer_role, harness, "
                 "requested_model, observed_model, effort, session_id, reviewed_sha, verdict, "
-                "summary, findings_json, profile, settings_version, created_at, independence) "
-                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                "summary, findings_json, profile, settings_version, created_at, independence, "
+                "requested_checks_json) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 (
                     record_id,
                     task_id,
@@ -938,6 +944,7 @@ class EngineStore:
                     settings_version,
                     _ts(now),
                     independence,
+                    json.dumps(list(requested_checks)),
                 ),
             )
         return self.reviews(record_id=record_id)[0]
@@ -1141,6 +1148,9 @@ class EngineStore:
         harness: str,
         model: str | None,
         effort: str | None,
+        status: str = "running",
+        resume_at: datetime | None = None,
+        error: str | None = None,
         now: datetime | None = None,
     ) -> dict[str, Any]:
         now = now or utcnow()
@@ -1149,16 +1159,19 @@ class EngineStore:
             if not conn.execute("SELECT 1 FROM projects WHERE id = ?", (project_id,)).fetchone():
                 raise NotFoundError("project not found")
             if conn.execute(
-                "SELECT 1 FROM plans WHERE project_id = ? AND status = 'running'", (project_id,)
+                "SELECT 1 FROM plans WHERE project_id = ? AND status IN ('running', "
+                "'waiting_limit')",
+                (project_id,),
             ).fetchone():
                 raise ConflictError("a plan is already being created for this project")
             conn.execute(
                 "INSERT INTO plans (id, project_id, status, request_text, context_text, harness, "
-                "requested_model, effort, created_at, updated_at) "
-                "VALUES (?, ?, 'running', ?, ?, ?, ?, ?, ?, ?)",
+                "requested_model, effort, created_at, updated_at, resume_at, error) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 (
                     plan_id,
                     project_id,
+                    status,
                     request_text[:MAX_TEXT],
                     context_text[:MAX_TEXT],
                     harness,
@@ -1166,9 +1179,21 @@ class EngineStore:
                     effort,
                     _ts(now),
                     _ts(now),
+                    _ts(resume_at) if resume_at else None,
+                    error,
                 ),
             )
         return self.get_plan(plan_id)
+
+    def due_plans(self, now: datetime | None = None) -> list[dict[str, Any]]:
+        """Plans waiting for a usage reset whose resume time has come."""
+        with self._read() as conn:
+            rows = conn.execute(
+                "SELECT * FROM plans WHERE status = 'waiting_limit' AND resume_at <= ? "
+                "ORDER BY created_at",
+                (_ts(now or utcnow()),),
+            ).fetchall()
+        return [_plan_from_row(row) for row in rows]
 
     def get_plan(self, plan_id: str) -> dict[str, Any]:
         with self._read() as conn:
@@ -1203,6 +1228,7 @@ class EngineStore:
             "usage",
             "applied_keys",
             "finished_at",
+            "resume_at",
         }
         unknown = set(fields) - allowed
         if unknown:
@@ -1648,6 +1674,8 @@ def _test_from_row(row: sqlite3.Row) -> TestRecord:
         log_path=row["log_path"],
         started_at=datetime.fromisoformat(row["started_at"]),
         finished_at=datetime.fromisoformat(row["finished_at"]),
+        origin=row["origin"],
+        summary=row["summary"],
     )
 
 
@@ -1671,6 +1699,7 @@ def _review_from_row(row: sqlite3.Row) -> ReviewRecord:
         settings_version=int(row["settings_version"]),
         created_at=datetime.fromisoformat(row["created_at"]),
         independence=row["independence"],
+        requested_checks=tuple(json.loads(row["requested_checks_json"])),
     )
 
 

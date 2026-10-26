@@ -249,6 +249,8 @@ def create_app(
         orchestrator = build_orchestrator(config, paths, database)
     planning = PlanningService(orchestrator)
     planning.recover()  # plans of a previous process cannot finish any more
+    if service is not None and service.planning is None:
+        service.planning = planning  # waiting plans continue after a usage reset
     app.include_router(engine_router(orchestrator, service, planning))
 
     app.mount("/static", StaticFiles(directory=STATIC_DIR), name="static")

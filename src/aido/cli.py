@@ -15,6 +15,7 @@ from aido import __version__
 from aido.config import ConfigError, default_paths, load_config
 from aido.doctor import CheckResult, Status, has_blocking_failure, run_checks
 from aido.engine.factory import build_orchestrator
+from aido.engine.planning import PlanningService
 from aido.engine.service import SchedulerService
 from aido.storage import StorageError, initialize_database
 from aido.web.app import create_app
@@ -155,9 +156,10 @@ def scheduler() -> None:
     except (ConfigError, StorageError) as exc:
         typer.echo(f"Error: {exc}", err=True)
         raise typer.Exit(code=1) from None
-    service = SchedulerService(
-        build_orchestrator(config, paths, database), keep_awake=config.keep_awake
-    )
+    orchestrator = build_orchestrator(config, paths, database)
+    planning = PlanningService(orchestrator)
+    planning.recover()
+    service = SchedulerService(orchestrator, keep_awake=config.keep_awake, planning=planning)
     service.start()
     typer.echo("AIDO scheduler running. Press Ctrl+C to stop.")
     try:

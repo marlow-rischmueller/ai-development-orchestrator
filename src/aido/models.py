@@ -142,6 +142,10 @@ class ProjectSettings(BaseModel):
     base_branch: str = Field(default="", max_length=200)  # "" = branch checked out at run start
     agent_mode: AgentMode = "mock"
     test_command_id: str | None = None
+    # Further allowlisted commands (e.g. lint, type check) that must pass on every commit.
+    extra_check_ids: list[str] = Field(default_factory=list, max_length=4)
+    # Allowlisted commands the reviewer may ask AIDO to run when it has a concrete doubt.
+    review_check_ids: list[str] = Field(default_factory=list, max_length=4)
     # "sandbox": project code runs only in the verified OS sandbox. "none" additionally
     # needs the explicit confirmation that the code may run unisolated on this machine.
     isolation: Isolation = "sandbox"
@@ -209,6 +213,16 @@ class ProjectSettings(BaseModel):
     def _command_id(cls, value: str | None) -> str | None:
         if value is not None and not COMMAND_ID_RE.fullmatch(value):
             raise ValueError("invalid test command id")
+        return value
+
+    @field_validator("extra_check_ids", "review_check_ids")
+    @classmethod
+    def _check_ids(cls, value: list[str]) -> list[str]:
+        for item in value:
+            if not COMMAND_ID_RE.fullmatch(item):
+                raise ValueError("invalid check command id")
+        if len(set(value)) != len(value):
+            raise ValueError("check command ids must be unique")
         return value
 
 
@@ -320,6 +334,8 @@ class ReviewRecord:
     created_at: datetime
     # "separate-provider" (different CLI/vendor) or "same-provider" (same CLI, fresh session).
     independence: str = "separate-provider"
+    # Allowlisted check ids the reviewer asked AIDO to run on ``reviewed_sha``.
+    requested_checks: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -335,6 +351,8 @@ class TestRecord:
     log_path: str | None
     started_at: datetime
     finished_at: datetime
+    origin: str = "tests"  # tests | check (mandatory extra check) | review (requested by reviewer)
+    summary: str = ""  # short machine-made summary of the output (counts, failing tests)
 
 
 @dataclass(frozen=True)

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 import shutil
 import threading
 from collections.abc import Sequence
@@ -132,3 +133,56 @@ def _outcome(
         status = "passed" if result.exit_code == 0 else "failed"
     tail = (result.stdout + "\n" + result.stderr)[-LOG_TAIL_CHARS:]
     return TestOutcome(status, result.exit_code, tuple(argv), log_path, started, finished, tail)
+
+
+_PYTEST_TOTALS = re.compile(
+    r"(\d+) (passed|failed|errors?|skipped|xfailed|xpassed|deselected)(?=[,\s])"
+)
+_PYTEST_FAILED = re.compile(r"^(?:FAILED|ERROR) (\S+)", re.MULTILINE)
+_UNITTEST_RAN = re.compile(r"^Ran (\d+) tests? in", re.MULTILINE)
+_UNITTEST_RESULT = re.compile(r"^(OK|FAILED)\b(?: \(([^)]*)\))?", re.MULTILINE)
+_UNITTEST_FAILED = re.compile(r"^(?:FAIL|ERROR): (\S+) \(([^)]+)\)", re.MULTILINE)
+_JEST_TOTALS = re.compile(r"^Tests:\s+(.+total)", re.MULTILINE)
+
+
+def summarize_output(text: str, max_names: int = 8) -> str:
+    """A short, machine-made summary of test output: totals and failing tests.
+
+    Recognises pytest, unittest and Jest-style output; other tools get an empty
+    summary (the log tail is still shown). Nothing is hidden: the summary only
+    adds to the full log, it never replaces it.
+    """
+    if not text:
+        return ""
+    parts: list[str] = []
+    names: list[str] = []
+    totals_line = next(
+        (
+            line
+            for line in reversed(text.splitlines())
+            if re.search(r"\b(passed|failed|errors?)\b.* in [\d.]+s", line)
+        ),
+        None,
+    )
+    if totals_line:
+        totals = _PYTEST_TOTALS.findall(totals_line + " ")
+        if totals:
+            parts.append(", ".join(f"{n} {kind}" for n, kind in totals))
+        names = _PYTEST_FAILED.findall(text)
+    elif ran := _UNITTEST_RAN.findall(text):
+        result = _UNITTEST_RESULT.findall(text)
+        state = result[-1] if result else ("", "")
+        detail = f" ({state[1]})" if state[1] else ""
+        parts.append(f"{ran[-1]} tests, {state[0] or 'no result'}{detail}")
+        names = [
+            module if module.endswith(f".{name}") else f"{module}.{name}"
+            for name, module in _UNITTEST_FAILED.findall(text)
+        ]
+    elif jest := _JEST_TOTALS.findall(text):
+        parts.append(jest[-1].strip())
+    unique = list(dict.fromkeys(names))
+    if unique:
+        shown = ", ".join(unique[:max_names])
+        more = f" (+{len(unique) - max_names} more)" if len(unique) > max_names else ""
+        parts.append(f"failing: {shown}{more}")
+    return "; ".join(parts)

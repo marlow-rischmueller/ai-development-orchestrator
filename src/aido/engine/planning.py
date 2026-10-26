@@ -10,20 +10,23 @@ manual import.
 
 from __future__ import annotations
 
+import contextlib
 import logging
 import shutil
 import threading
 import time
+from datetime import timedelta
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from aido.agents.base import AgentError, PlanRequest
+from aido.agents.limits import backoff_delay
 from aido.engine import backlog
 from aido.engine.narrative import harness as harness_label
 from aido.engine.narrative import local_time
 from aido.engine.quota import WINDOW_LABELS
 from aido.git.repo import GitError
-from aido.models import TaskStatus
+from aido.models import LIMIT_CATEGORIES, TaskStatus
 from aido.storage.engine import ConflictError, EventIn, ValidationFailed
 
 if TYPE_CHECKING:
@@ -53,18 +56,14 @@ class PlanningService:
             )
             if problem:
                 raise ValidationFailed(f"Planer: {problem}")
-        if settings.agent_mode == "real":
-            pause = self.orch.quota_pause_for(settings.planner_harness, settings)
-            if pause is not None:
-                raise ValidationFailed(
-                    f"Vorsorgliche Pause: {harness_label(pause.harness)} "
-                    f"{WINDOW_LABELS.get(pause.window, pause.window)} bei "
-                    f"{round(pause.utilization * 100)} % (Schwelle {pause.threshold} %). "
-                    f"Planen ist wieder ab {local_time(pause.resume_at, with_date=True)} möglich."
-                )
         agents = self.orch.agents_for(settings)  # raises if real calls are disabled
         if agents.planner is None:
             raise ValidationFailed("Für diese Einstellungen ist kein Planer verfügbar.")
+        pause = (
+            self.orch.quota_pause_for(settings.planner_harness, settings, fresh=True)
+            if settings.agent_mode == "real"
+            else None
+        )
         plan = self.store.create_plan(
             project_id,
             request_text=request_text,
@@ -72,23 +71,67 @@ class PlanningService:
             harness=harness,
             model=settings.planner_model if settings.agent_mode == "real" else None,
             effort=settings.planner_effort if settings.agent_mode == "real" else None,
+            status="waiting_limit" if pause else "running",
+            resume_at=pause.resume_at if pause else None,
+            error=_pause_text(pause) if pause else None,
         )
+        if pause is not None:
+            # Saved, not rejected: the scheduler starts it after the reset (resume_due).
+            self._event(project_id, plan["id"], "plan_waiting", _pause_text(pause))
+            return plan
+        return self._launch(plan["id"], wait=wait)
+
+    def _launch(self, plan_id: str, *, wait: bool = False) -> dict[str, Any]:
         cancel = threading.Event()
         thread = threading.Thread(
-            target=self._run, args=(plan["id"], cancel), name=f"aido-plan-{plan['id']}", daemon=True
+            target=self._run, args=(plan_id, cancel), name=f"aido-plan-{plan_id}", daemon=True
         )
         with self._lock:
-            self._threads[plan["id"]] = (thread, cancel)
+            self._threads[plan_id] = (thread, cancel)
         thread.start()
         if wait:
             thread.join()
-        return self.store.get_plan(plan["id"])
+        return self.store.get_plan(plan_id)
+
+    def resume_due(self, *, wait: bool = False) -> int:
+        """Start plans whose usage window has reset; called by the scheduler loop."""
+        started = 0
+        for plan in self.store.due_plans(self.orch._clock()):  # noqa: SLF001
+            settings, _ = self.store.get_settings(plan["project_id"])
+            pause = None
+            if settings.agent_mode == "real":
+                pause = self.orch.quota_pause_for(settings.planner_harness, settings, fresh=True)
+            try:
+                if pause is not None:
+                    self.store.update_plan(
+                        plan["id"],
+                        expected_status="waiting_limit",
+                        resume_at=pause.resume_at,
+                        error=_pause_text(pause),
+                    )
+                    continue
+                self.store.update_plan(
+                    plan["id"], expected_status="waiting_limit", status="running", error=None
+                )
+            except ConflictError:
+                continue  # cancelled meanwhile
+            self._event(
+                plan["project_id"], plan["id"], "plan_resumed", "planning continues after the reset"
+            )
+            self._launch(plan["id"], wait=wait)
+            started += 1
+        return started
 
     def cancel(self, plan_id: str) -> dict[str, Any]:
         with self._lock:
             entry = self._threads.get(plan_id)
         if entry is not None:
             entry[1].set()
+        # A waiting plan is cancelled here; a running one stops through its cancel event.
+        with contextlib.suppress(ConflictError):
+            self.store.update_plan(
+                plan_id, expected_status="waiting_limit", status="cancelled", finished_at=_now()
+            )
         return self.store.get_plan(plan_id)
 
     def _run(self, plan_id: str, cancel: threading.Event) -> None:
@@ -133,6 +176,21 @@ class PlanningService:
             assert planner is not None  # noqa: S101 - checked in start()
             result = planner.plan(request)
         except AgentError as exc:
+            if exc.category in LIMIT_CATEGORIES and not cancel.is_set():
+                now = self.orch._clock()  # noqa: SLF001
+                reset = exc.reset_at
+                if reset is None or not now < reset < now + timedelta(days=8):
+                    reset = now + backoff_delay(exc.category, 0)
+                self.store.update_plan(
+                    plan_id,
+                    status="waiting_limit",
+                    resume_at=reset,
+                    usage=exc.usage,
+                    error=f"Nutzungslimit erreicht – der Plan startet selbstständig ab "
+                    f"{local_time(reset, with_date=True)} neu.",
+                )
+                self._event(project_id, plan_id, "plan_waiting", f"planning waits: {exc}")
+                return
             status = "cancelled" if cancel.is_set() else "failed"
             self.store.update_plan(
                 plan_id,
@@ -219,6 +277,15 @@ def _overview(repo: Any, sha: str) -> str:
             parts += ["", f"{name}:", text]
             break
     return "\n".join(parts)
+
+
+def _pause_text(pause: Any) -> str:
+    return (
+        f"Vorsorgliche Pause: {harness_label(pause.harness)} "
+        f"{WINDOW_LABELS.get(pause.window, pause.window)} bei {round(pause.utilization * 100)} % "
+        f"(Schwelle {pause.threshold} %). Der Plan ist gespeichert und startet selbstständig ab "
+        f"{local_time(pause.resume_at, with_date=True)}."
+    )
 
 
 def _now() -> Any:

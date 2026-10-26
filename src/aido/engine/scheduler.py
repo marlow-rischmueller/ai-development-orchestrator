@@ -47,7 +47,7 @@ from aido.agents.limits import backoff_delay
 from aido.agents.process import LaunchError, api_key_violations, resolve_command
 from aido.engine.gate import GateDecision, dedupe, evaluate_gate
 from aido.engine.quota import QuotaPause, precaution
-from aido.engine.testrun import SandboxedTestRunner, TestRunner
+from aido.engine.testrun import SandboxedTestRunner, TestRunner, summarize_output
 from aido.engine.window import next_window_start, within_window
 from aido.git.repo import GitError, GitRepo
 from aido.models import (
@@ -58,12 +58,15 @@ from aido.models import (
     ErrorCategory,
     Finding,
     ProjectSettings,
+    ReviewRecord,
     Run,
     RunControl,
     RunLimits,
     RunState,
     Task,
     TaskStatus,
+    TestRecord,
+    Verdict,
 )
 from aido.sandbox.backend import SandboxError, SandboxSpec, runtime_read_roots
 from aido.storage.engine import ConflictError, EngineStore, EventIn, NotFoundError
@@ -352,6 +355,8 @@ class Orchestrator:
             )
             return True
         if run.state in (RunState.WAITING_LIMIT, RunState.WAITING_WINDOW) or run.resume_at:
+            if run.active_task_id is not None and self._boundary_after_wait(run, now):
+                return True
             run = self.store.update_run(
                 run.id,
                 state=RunState.RUNNING,
@@ -404,6 +409,56 @@ class Orchestrator:
                 # Task left the run (blocked, cancelled, completed): free the slot.
                 self.store.update_run(run.id, active_task_id=None)
         self._checkpoint(run.id, self.store.get_task(task.id), None)
+
+    def _boundary_after_wait(self, run: Run, now: datetime) -> bool:
+        """After a limit/window wait with a task in flight: respect the run's own bounds.
+
+        A paused task is kept as it is (nothing is lost); the run waits for its next time
+        window or stops when its deadline or maximum duration passed during the wait.
+        """
+        limits = run.limits
+        reason = None
+        if limits.max_duration_minutes is not None and now - run.started_at >= timedelta(
+            minutes=limits.max_duration_minutes
+        ):
+            reason = f"maximum run time of {limits.max_duration_minutes} min reached"
+        elif limits.deadline is not None and now >= limits.deadline:
+            reason = "deadline reached"
+        if reason:
+            self.store.update_run(
+                run.id,
+                state=RunState.STOPPED,
+                resume_at=None,
+                state_reason=f"{reason} while waiting; the open task continues on resume",
+                events=[
+                    EventIn(
+                        "run_stopped",
+                        f"{reason} while waiting; no new agent call, the open task keeps its "
+                        "state and continues when the run is resumed",
+                        payload={"reason": reason},
+                    )
+                ],
+            )
+            return True
+        if not within_window(now, limits.window_start, limits.window_end, limits.timezone):
+            resume = next_window_start(now, limits.window_start or "00:00", limits.timezone)
+            self.store.update_run(
+                run.id,
+                state=RunState.WAITING_WINDOW,
+                resume_at=resume,
+                state_reason=f"outside the time window; next start {resume.isoformat()}",
+                events=[
+                    EventIn(
+                        "waiting_window",
+                        f"outside the time window {limits.window_start}-{limits.window_end} "
+                        f"({limits.timezone}); the open task continues at {resume.isoformat()}",
+                        dedup_key=f"{run.id}:window:{resume.isoformat()}",
+                        payload={"resume_at": resume.isoformat()},
+                    )
+                ],
+            )
+            return True
+        return False
 
     def _between_tasks(self, run: Run, now: datetime) -> bool:
         if run.control is RunControl.STOP_AFTER_CURRENT:
@@ -794,12 +849,8 @@ class Orchestrator:
                 return SandboxedTestRunner(self.sandbox.sandbox)
         return self._tests
 
-    def _test_step(self, run: Run, task: Task, cancel: threading.Event) -> None:
-        command_id = run.settings.test_command_id
-        argv = self.test_commands.get(command_id or "")
-        if not command_id or not argv:
-            self._block(run, task, "no approved test command is configured for this project")
-            return
+    def _check_guard(self, run: Run, task: Task) -> bool:
+        """True if project code may be executed for ``task`` now; blocks the task otherwise."""
         if run.settings.isolation == "none" and not run.settings.trusted_local_code:
             self._block(
                 run,
@@ -807,26 +858,41 @@ class Orchestrator:
                 "tests would execute agent-written code without isolation, but the project is "
                 "not marked as trusted local code",
             )
-            return
+            return False
         if run.settings.isolation == "sandbox":
             problem = self._sandbox_problem()
             if problem:
                 self._block(run, task, f"the sandbox is not verified: {problem}")
-                return
-        sha = task.head_sha or ""
-        repo = self._project_repo(run)
-        if repo.try_rev_parse(f"refs/heads/{task.branch}") != sha:
-            self._block(run, task, f"branch {task.branch} moved away from {sha}")
-            return
-        checkout = self.data_dir / "checkouts" / task.id / f"test-a{task.attempt}"
+                return False
+        return True
+
+    def _run_check(
+        self,
+        run: Run,
+        task: Task,
+        repo: GitRepo,
+        sha: str,
+        command_id: str,
+        origin: str,
+        cancel: threading.Event,
+    ) -> tuple[TestRecord, str]:
+        """Run one allowlisted command on a fresh checkout of ``sha``; record and return it."""
+        argv = self.test_commands[command_id]
+        suffix = "" if origin == "tests" else f"-{origin}-{command_id}"
+        checkout = self.data_dir / "checkouts" / task.id / f"test-a{task.attempt}{suffix}"
         self._fresh_checkout(repo, checkout, sha)
-        log = self._log_path(run, task, "tests")
+        log = self._log_path(run, task, "tests" if origin == "tests" else f"check-{command_id}")
         self._event(
             run,
             task,
             "tests_started",
             f"{task.key}: running {command_id} on {sha}",
-            payload={"sha": sha, "command_id": command_id, "isolation": run.settings.isolation},
+            payload={
+                "sha": sha,
+                "command_id": command_id,
+                "origin": origin,
+                "isolation": run.settings.isolation,
+            },
         )
         try:
             outcome = self._test_runner(run).run(
@@ -840,7 +906,8 @@ class Orchestrator:
             repo.remove_worktree(checkout)
         if outcome.status == "cancelled":
             raise AgentError(ErrorCategory.CANCELLED, "test run was stopped")
-        self.store.add_test_execution(
+        summary = summarize_output(outcome.output_tail)
+        record = self.store.add_test_execution(
             task_id=task.id,
             run_id=run.id,
             sha=sha,
@@ -851,8 +918,67 @@ class Orchestrator:
             log_path=str(outcome.log_path) if outcome.log_path else None,
             started_at=outcome.started_at,
             finished_at=outcome.finished_at,
+            origin=origin,
+            summary=summary,
         )
-        if outcome.status == "passed":
+        return record, outcome.output_tail
+
+    def _check_finding(self, run: Run, task: Task, record: TestRecord, tail: str) -> Finding:
+        what = {"tests": "approved test command", "check": "required check"}.get(
+            record.origin, "check requested by the reviewer"
+        )
+        self._event(
+            run,
+            task,
+            "tests_failed",
+            f"{task.key}: {record.command_id} {record.status} on {record.sha}",
+            payload={
+                "sha": record.sha,
+                "command_id": record.command_id,
+                "origin": record.origin,
+                "status": record.status,
+                "exit_code": record.exit_code,
+                "summary": record.summary,
+                "output_tail": tail[-1500:],
+            },
+        )
+        summary = f"Summary: {record.summary}\n" if record.summary else ""
+        return Finding(
+            severity="high",
+            file="",
+            line=None,
+            title=f"{what} '{record.command_id}' {record.status} (exit code {record.exit_code})",
+            explanation=f"{summary}Output (last lines):\n" + tail[-3000:],
+        )
+
+    def _test_step(self, run: Run, task: Task, cancel: threading.Event) -> None:
+        command_id = run.settings.test_command_id
+        if not command_id or command_id not in self.test_commands:
+            self._block(run, task, "no approved test command is configured for this project")
+            return
+        missing = [c for c in run.settings.extra_check_ids if c not in self.test_commands]
+        if missing:
+            self._block(run, task, f"required check(s) not in the allowlist: {', '.join(missing)}")
+            return
+        if not self._check_guard(run, task):
+            return
+        sha = task.head_sha or ""
+        repo = self._project_repo(run)
+        if repo.try_rev_parse(f"refs/heads/{task.branch}") != sha:
+            self._block(run, task, f"branch {task.branch} moved away from {sha}")
+            return
+        # All commands run, even after a failure: one consolidated correction gets every problem.
+        plan = [(command_id, "tests"), *((c, "check") for c in run.settings.extra_check_ids)]
+        results = []
+        for check_id, origin in plan:
+            record, tail = self._run_check(run, task, repo, sha, check_id, origin, cancel)
+            if record.status == "error":
+                self._block(run, task, f"the test command could not be started: {tail}")
+                return
+            results.append((record, tail))
+        failed = [(r, t) for r, t in results if r.status != "passed"]
+        if not failed:
+            main, main_tail = results[0]
             self.store.transition_task(
                 task.id,
                 TaskStatus.TESTING,
@@ -861,43 +987,70 @@ class Orchestrator:
                 events=[
                     EventIn(
                         "tests_passed",
-                        f"{task.key}: {command_id} passed on {sha}",
+                        f"{task.key}: {', '.join(c for c, _ in plan)} passed on {sha}",
                         dedup_key=f"{task.id}:{sha}:tests_passed",
                         payload={
                             "sha": sha,
                             "command_id": command_id,
+                            "checks": [c for c, o in plan if o == "check"],
                             "isolation": run.settings.isolation,
-                            "output_tail": outcome.output_tail[-1500:],
+                            "summary": main.summary,
+                            "output_tail": main_tail[-1500:],
                         },
                     )
                 ],
             )
             return
-        if outcome.status == "error":
-            self._block(run, task, f"the test command could not be started: {outcome.output_tail}")
-            return
-        finding = Finding(
-            severity="high",
-            file="",
-            line=None,
-            title=f"approved test command '{command_id}' {outcome.status} "
-            f"(exit code {outcome.exit_code})",
-            explanation="Output (last lines):\n" + outcome.output_tail[-3000:],
-        )
-        self._event(
-            run,
-            task,
-            "tests_failed",
-            f"{task.key}: {command_id} {outcome.status} on {sha}",
-            payload={
-                "sha": sha,
-                "command_id": command_id,
-                "status": outcome.status,
-                "exit_code": outcome.exit_code,
-                "output_tail": outcome.output_tail[-1500:],
-            },
-        )
-        self._request_changes(run, task, [finding], source="tests")
+        findings = [self._check_finding(run, task, r, t) for r, t in failed]
+        self._request_changes(run, task, findings, source="tests")
+
+    def _review_checks(
+        self, run: Run, task: Task, review: ReviewRecord, cancel: threading.Event
+    ) -> tuple[str, ...] | None:
+        """Run the extra checks the reviewer requested; None if the task left REVIEWING."""
+        allowed = [c for c in run.settings.review_check_ids if c in self.test_commands]
+        wanted = [c for c in review.requested_checks if c in allowed]
+        ignored = [c for c in review.requested_checks if c not in allowed]
+        sha = review.reviewed_sha
+        done = {
+            t.command_id
+            for t in self.store.test_executions(task_id=task.id, sha=sha)
+            if t.origin == "review"
+        }
+        todo = [c for c in wanted if c not in done]
+        if not todo:
+            return tuple(wanted)
+        if ignored:
+            self._event(
+                run,
+                task,
+                "review_checks_ignored",
+                f"{task.key}: reviewer asked for unknown check(s) {', '.join(ignored)}; ignored",
+                payload={"ignored": ignored, "allowed": allowed, "sha": sha},
+            )
+        if not self._check_guard(run, task):
+            return None
+        repo = self._project_repo(run)
+        failed = []
+        for check_id in todo:
+            record, tail = self._run_check(run, task, repo, sha, check_id, "review", cancel)
+            if record.status == "error":
+                self._block(run, task, f"the test command could not be started: {tail}")
+                return None
+            if record.status != "passed":
+                failed.append(self._check_finding(run, task, record, tail))
+            else:
+                self._event(
+                    run,
+                    task,
+                    "review_check_passed",
+                    f"{task.key}: reviewer-requested {check_id} passed on {sha}",
+                    payload={"sha": sha, "command_id": check_id, "summary": record.summary},
+                )
+        if failed:
+            self._request_changes(run, task, failed, source="review-checks")
+            return None
+        return tuple(wanted)
 
     def _review_step(self, run: Run, task: Task, cancel: threading.Event) -> None:
         agents = self._agents(run.settings)
@@ -939,11 +1092,21 @@ class Orchestrator:
             checkout = self.data_dir / "checkouts" / task.id / f"review-a{task.attempt}"
             self._fresh_checkout(repo, checkout, sha)
             diff, truncated = repo.diff(task.base_sha or "", sha)
-            tests = self.store.test_executions(task_id=task.id, sha=sha)
+            latest: dict[str, TestRecord] = {}
+            for record in self.store.test_executions(task_id=task.id, sha=sha):
+                latest[record.command_id] = record
             test_summary = (
-                f"{tests[-1].command_id}: {tests[-1].status} (exit code {tests[-1].exit_code})"
-                if tests
-                else "no test run recorded"
+                "\n".join(
+                    f"- {t.command_id}: {t.status} (exit code {t.exit_code})"
+                    + (f" - {t.summary}" if t.summary else "")
+                    for t in latest.values()
+                )
+                or "no test run recorded"
+            )
+            available = tuple(
+                (c, " ".join(self.test_commands[c]))
+                for c in run.settings.review_check_ids
+                if c in self.test_commands
             )
             test_output = self._last_test_output(task, sha)
             earlier = [r for r in self.store.reviews(task_id=task.id) if r.reviewed_sha != sha]
@@ -1000,6 +1163,7 @@ class Orchestrator:
                 isolation=run.settings.isolation,
                 read_roots=self._runtime_roots(run),
                 cancel=cancel,
+                available_checks=available,
             )
             started = time.monotonic()
             try:
@@ -1044,6 +1208,7 @@ class Orchestrator:
                 profile=run.settings.review_profile,
                 settings_version=run.settings_version,
                 independence=level,
+                requested_checks=result.requested_checks,
             )
             self._event(
                 run,
@@ -1062,8 +1227,20 @@ class Orchestrator:
                     "sha": sha,
                     "independence": level,
                     "usage": result.usage,
+                    "requested_checks": list(result.requested_checks),
                 },
             )
+        review = [
+            r
+            for r in self.store.reviews(task_id=task.id, sha=sha)
+            if r.reviewer_role == reviewer.role and r.settings_version == run.settings_version
+        ][-1]
+        if (
+            review.verdict is Verdict.APPROVED
+            and review.requested_checks
+            and self._review_checks(run, task, review, cancel) is None
+        ):
+            return
         decision = self._gate(run, task, agents)
         if decision.outcome == "approved":
             self.store.transition_task(
@@ -1112,12 +1289,23 @@ class Orchestrator:
     def _gate(self, run: Run, task: Task, agents: AgentSet) -> GateDecision:
         sha = task.head_sha or ""
         repo = self._project_repo(run)
+        reviews = self.store.reviews(task_id=task.id, sha=sha)
+        allowed = set(run.settings.review_check_ids)
+        # Checks an approving reviewer asked for are part of the approval of exactly this SHA.
+        requested = [
+            c
+            for r in reviews
+            if r.verdict is Verdict.APPROVED and r.settings_version == run.settings_version
+            for c in r.requested_checks
+            if c in allowed and c in self.test_commands
+        ]
         return evaluate_gate(
             sha=sha,
             branch_tip=repo.try_rev_parse(f"refs/heads/{task.branch}"),
             test_command_id=run.settings.test_command_id,
+            required_checks=[*run.settings.extra_check_ids, *requested],
             tests=self.store.test_executions(task_id=task.id, sha=sha),
-            reviews=self.store.reviews(task_id=task.id, sha=sha),
+            reviews=reviews,
             required_roles=REQUIRED_ROLES[run.settings.review_profile],
             agent_mode=run.settings.agent_mode,
             settings_version=run.settings_version,
@@ -1430,26 +1618,33 @@ class Orchestrator:
             return
         self._technical_failure(run, task, f"{category}: {exc}")
 
-    def refresh_quota(self, harness: str, settings: ProjectSettings) -> dict[str, Any] | None:
-        """Latest usage snapshot of ``harness``; Codex is read freshly (no model call)."""
+    def refresh_quota(
+        self, harness: str, settings: ProjectSettings, *, fresh: bool = False
+    ) -> dict[str, Any] | None:
+        """Latest usage snapshot of ``harness``; Codex is asked directly (no model call)."""
         if (
             harness == "codex-cli"
             and self.quota_reader is not None
             and settings.agent_mode == "real"
         ):
-            snapshot = self.quota_reader.read()
+            snapshot = self.quota_reader.read(fresh=fresh)
             if snapshot is not None and snapshot is not self._stored_codex_quota:
                 self.store.add_quota_snapshot(harness, snapshot)
                 self._stored_codex_quota = snapshot
         return self.store.latest_quota(harness)
 
     def quota_pause_for(
-        self, harness: str, settings: ProjectSettings, now: datetime | None = None
+        self,
+        harness: str,
+        settings: ProjectSettings,
+        now: datetime | None = None,
+        *,
+        fresh: bool = False,
     ) -> QuotaPause | None:
         threshold = settings.claude_pause_percent
         if harness == "codex-cli":
             threshold = settings.codex_pause_percent
-        snapshot = self.refresh_quota(harness, settings)
+        snapshot = self.refresh_quota(harness, settings, fresh=fresh)
         return precaution(harness, snapshot, threshold, now or self._clock())
 
     def _quota_precaution(self, run: Run, task: Task) -> bool:
@@ -1457,7 +1652,8 @@ class Orchestrator:
         harness = self._harness_for(run, task)
         if harness is None:
             return False
-        pause = self.quota_pause_for(harness, run.settings)
+        # Fresh numbers before every call: the previous call may have used a lot.
+        pause = self.quota_pause_for(harness, run.settings, fresh=True)
         if pause is None:
             return False
         percent = round(pause.utilization * 100)
@@ -1502,6 +1698,16 @@ class Orchestrator:
             raise RunStartError(
                 "Bitte zuerst in den Projekteinstellungen einen freigegebenen Testbefehl "
                 "wählen (Tests sind für jede Freigabe Pflicht)."
+            )
+        unknown = [
+            c
+            for c in (*settings.extra_check_ids, *settings.review_check_ids)
+            if c not in self.test_commands
+        ]
+        if unknown:
+            raise RunStartError(
+                "Diese Prüfbefehle sind nicht (mehr) freigegeben: " + ", ".join(unknown) + ". "
+                "Bitte in den Projekteinstellungen entfernen oder in config.yaml eintragen."
             )
         if settings.isolation == "none" and not settings.trusted_local_code:
             raise RunStartError(

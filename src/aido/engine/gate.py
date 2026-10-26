@@ -43,6 +43,7 @@ def evaluate_gate(
     required_roles: Sequence[str],
     agent_mode: str,
     settings_version: int,
+    required_checks: Sequence[str] = (),
 ) -> GateDecision:
     if branch_tip != sha:
         return GateDecision(
@@ -58,6 +59,15 @@ def evaluate_gate(
         return GateDecision(
             "blocked", (f"latest test execution for {sha} is {own_tests[-1].status}",)
         )
+    # Mandatory extra checks and checks the reviewer requested: each must have passed on H.
+    for check_id in dict.fromkeys(required_checks):
+        runs = [t for t in tests if t.sha == sha and t.command_id == check_id]
+        if not runs:
+            return GateDecision("blocked", (f"check {check_id} has not run on {sha}",))
+        if runs[-1].status != "passed":
+            return GateDecision(
+                "blocked", (f"latest run of check {check_id} on {sha} is {runs[-1].status}",)
+            )
 
     accepted = ACCEPTED_REVIEWERS.get(agent_mode, frozenset())
     reasons: list[str] = []

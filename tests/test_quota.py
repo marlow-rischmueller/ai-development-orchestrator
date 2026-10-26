@@ -13,7 +13,6 @@ from aido.agents.codex_quota import CodexQuotaReader, normalize
 from aido.engine.planning import PlanningService
 from aido.engine.quota import RESUME_MARGIN, precaution, reliable_windows
 from aido.models import RunState, TaskStatus
-from aido.storage.engine import ValidationFailed
 
 from engine_helpers import make_env
 
@@ -334,8 +333,111 @@ def test_manual_resume_before_reset_pauses_again_without_a_call(tmp_path: Path) 
     assert env.worker.requests == []
 
 
-def test_planner_refuses_in_german_over_the_threshold(tmp_path: Path) -> None:
+def test_planning_request_waits_and_starts_itself_after_the_reset(tmp_path: Path) -> None:
     env = make_env(tmp_path, allow_real=True, agent_mode="real")
-    claude_snapshot(env, 0.93)
-    with pytest.raises(ValidationFailed, match="Vorsorgliche Pause: Claude"):
-        PlanningService(env.orchestrator).start(env.project_id, "Baue X", wait=True)
+    reset = claude_snapshot(env, 0.93)
+    planning = PlanningService(env.orchestrator)
+    plan = planning.start(env.project_id, "- Baue X\n- Baue Y", wait=True)
+    assert plan["status"] == "waiting_limit"
+    assert plan["resume_at"] == (reset + RESUME_MARGIN).isoformat()
+    assert "Vorsorgliche Pause: Claude" in plan["error"]
+    assert planning.resume_due(wait=True) == 0  # too early: nothing starts
+    # A restarted process (new service, recover) keeps the waiting plan ...
+    planning = PlanningService(env.orchestrator)
+    planning.recover()
+    assert env.store.get_plan(plan["id"])["status"] == "waiting_limit"
+    # ... and starts it once the window has reset.
+    env.clock.now = reset + RESUME_MARGIN
+    assert planning.resume_due(wait=True) == 1
+    assert env.store.get_plan(plan["id"])["status"] == "ready"
+    assert planning.resume_due(wait=True) == 0  # never twice
+
+
+def test_planning_that_hits_a_real_limit_waits_instead_of_failing(tmp_path: Path) -> None:
+    from aido.agents.base import AgentError
+    from aido.models import ErrorCategory
+
+    env = make_env(tmp_path)
+    reset = env.clock.now + timedelta(hours=1)
+
+    class LimitedPlanner:
+        harness = "mock-planner"
+
+        def plan(self, request: Any) -> Any:
+            raise AgentError(ErrorCategory.RATE_LIMIT, "limit reached", reset_at=reset)
+
+    agents = env.orchestrator._agents  # noqa: SLF001
+    env.orchestrator._agents = lambda s: type(  # noqa: SLF001
+        "S", (), {"worker": env.worker, "reviewer": env.reviewer, "planner": LimitedPlanner()}
+    )()
+    planning = PlanningService(env.orchestrator)
+    plan = planning.start(env.project_id, "Baue X", wait=True)
+    current = env.store.get_plan(plan["id"])
+    assert current["status"] == "waiting_limit" and current["resume_at"] == reset.isoformat()
+    # A second request cannot start while one waits; cancelling the waiting plan works.
+    with pytest.raises(Exception, match="already"):
+        planning.start(env.project_id, "Noch was")
+    assert planning.cancel(plan["id"])["status"] == "cancelled"
+    env.orchestrator._agents = agents  # noqa: SLF001
+    env.clock.now = reset
+    assert planning.resume_due(wait=True) == 0
+
+
+class FreshStub(StubReader):
+    def __init__(self, data: dict[str, Any] | None) -> None:
+        super().__init__(data)
+        self.fresh_flags: list[bool] = []
+
+    def read(self, *, fresh: bool = False) -> dict[str, Any] | None:
+        self.fresh_flags.append(fresh)
+        return super().read(fresh=fresh)
+
+
+def test_codex_is_read_freshly_before_every_call(tmp_path: Path) -> None:
+    env = make_env(tmp_path, allow_real=True, agent_mode="real", reviewer_harness="codex-cli")
+    env.reviewer.harness = "codex-cli"  # type: ignore[misc]
+    env.worker.harness = "claude-code"  # type: ignore[misc]
+    reader = FreshStub(None)
+    env.orchestrator.quota_reader = reader
+    env.store.create_task(env.project_id, title="A", description="a", acceptance="-")
+    env.orchestrator.start_run(env.project_id)
+    env.run_all()
+    assert reader.fresh_flags and all(reader.fresh_flags)
+
+
+def test_deadline_passing_during_the_wait_stops_without_a_call(tmp_path: Path) -> None:
+    from aido.models import RunLimits
+
+    env = make_env(tmp_path)
+    reset = claude_snapshot(env, 0.95, hours=3)
+    env.store.create_task(env.project_id, title="A", description="a", acceptance="-")
+    limits = RunLimits(deadline=env.clock.now + timedelta(hours=1))
+    run = env.orchestrator.start_run(env.project_id, limits)
+    env.run_all()
+    env.clock.now = reset + RESUME_MARGIN
+    env.run_all()
+    current = env.store.get_run(run.id)
+    assert current.state is RunState.STOPPED and "deadline" in (current.state_reason or "")
+    assert env.worker.requests == []
+    assert env.task("T1").status is TaskStatus.IMPLEMENTING  # kept for a later resume
+
+
+def test_closed_night_window_after_the_wait_defers_the_open_task(tmp_path: Path) -> None:
+    from aido.models import RunLimits
+
+    env = make_env(tmp_path)  # clock: 20:00 UTC = 21:00 Berlin
+    reset = claude_snapshot(env, 0.95, hours=10)  # resets 06:00 UTC = 07:00 Berlin
+    env.store.create_task(env.project_id, title="A", description="a", acceptance="-")
+    limits = RunLimits(window_start="21:00", window_end="06:00", timezone="Europe/Berlin")
+    run = env.orchestrator.start_run(env.project_id, limits)
+    env.run_all()
+    assert env.store.get_run(run.id).state is RunState.WAITING_LIMIT
+    env.clock.now = reset + RESUME_MARGIN
+    env.run_all()
+    current = env.store.get_run(run.id)
+    assert current.state is RunState.WAITING_WINDOW
+    assert current.resume_at is not None and current.resume_at.hour == 20  # 21:00 Berlin
+    assert env.worker.requests == []
+    env.clock.now = current.resume_at
+    env.run_all()
+    assert env.task("T1").status is TaskStatus.COMPLETED

@@ -25,14 +25,14 @@ export async function refresh() {
   if (!root || !state.projectId) return;
   const data = await api(`/api/projects/${state.projectId}/plans`);
   if (!root) return;
-  const running = data.plans.find((p) => p.status === "running");
+  const running = data.plans.find((p) => p.status === "running" || p.status === "waiting_limit");
   const ready = data.plans.find((p) => p.status === "ready");
   const shown = running || ready || null;
   if (shown && (!plan || plan.id !== shown.id || plan.status !== shown.status)) {
     plan = shown;
     editedTasks = shown.result ? structuredClone(shown.result.tasks) : null;
     renderEditor();
-  } else if (!shown && plan && plan.status === "running") {
+  } else if (!shown && plan && (plan.status === "running" || plan.status === "waiting_limit")) {
     plan = await api(`/api/plans/${plan.id}`);
     renderEditor();
   }
@@ -52,7 +52,9 @@ function renderPlanning() {
     try {
       plan = await post(`/api/projects/${state.projectId}/plans`, { request: request.value, context: context.value });
       editedTasks = null;
-      toast("Der Planer arbeitet – das dauert meist ein bis drei Minuten. Sie können die Ausgabe unter „Agenten“ live verfolgen.", "success");
+      toast(plan.status === "waiting_limit"
+        ? "Kontingent fast verbraucht – der Plan ist gespeichert und startet nach dem Reset selbstständig."
+        : "Der Planer arbeitet – das dauert meist ein bis drei Minuten. Sie können die Ausgabe unter „Agenten“ live verfolgen.", "success");
       renderEditor();
     } catch (error) {
       toast(error.message, "error");
@@ -73,6 +75,13 @@ function renderEditor() {
   if (!root) return;
   if (!plan) {
     clear(root.editor);
+    return;
+  }
+  if (plan.status === "waiting_limit") {
+    clear(root.editor, el("section", { class: "card" }, el("h2", { text: `Plan ${plan.id} wartet auf das Kontingent` }),
+      el("p", { text: plan.error || "Der Plan ist gespeichert und startet nach dem Reset selbstständig." }),
+      el("p", { class: "muted small", text: "Sie müssen nichts tun; AIDO muss dafür laufen. Nach einem Neustart wird weiter gewartet." }),
+      button("Abbrechen", async () => { plan = await post(`/api/plans/${plan.id}/cancel`); renderEditor(); }, "ghost")));
     return;
   }
   if (plan.status === "running") {
