@@ -35,7 +35,7 @@ export async function refresh() {}
 
 async function load() {
   const [doctor, config, power, quota, sandbox, scheduler, projects] = await Promise.all([
-    api("/api/doctor"), api("/api/config"), api("/api/power"), api("/api/quota"), api("/api/sandbox"),
+    api("/api/doctor"), api("/api/config"), api("/api/power"), api(quotaUrl("/api/quota")), api("/api/sandbox"),
     api("/api/scheduler"), api("/api/projects"),
   ]);
   let settings = null;
@@ -106,9 +106,6 @@ function doctorCard(doctor) {
 }
 
 function statusCard({ config, power, quota, scheduler }) {
-  const claude = quota["claude-code"];
-  const windows = claude.snapshot?.windows || {};
-  const windowRows = Object.entries(windows).map(([name, w]) => el("li", { text: `${{ five_hour: "5-Stunden-Fenster", seven_day: "Wochenfenster" }[name] || name}: ${w.utilization !== null && w.utilization !== undefined ? Math.round(w.utilization * 100) + " % genutzt" : "–"}, Reset ${dateTime(w.resets_at)}` }));
   return el("section", { class: "card" }, el("h2", { text: "Konfiguration und Zustand" }),
     kv([
       ["Server", `${config.host}:${config.port} (nur lokal)`],
@@ -119,9 +116,37 @@ function statusCard({ config, power, quota, scheduler }) {
       ["Wach halten", scheduler.keep_awake ? "aktiv (Run läuft)" : "bei aktivem Run"],
       ["Energiesparen", power.supported ? (power.warning || "Rechner geht im Netzbetrieb nicht automatisch schlafen.") : power.note],
     ]),
-    el("h3", { text: "Kontingent" }),
-    el("p", { class: "small", text: `Claude: ${claude.note}` }), windowRows.length ? el("ul", { class: "small" }, ...windowRows) : null,
-    el("p", { class: "small", text: `Codex: ${quota["codex-cli"].note}` }));
+    quotaBlock(quota));
+}
+
+const WINDOW_LABELS = { five_hour: "5-Stunden-Fenster", seven_day: "Wochenfenster" };
+
+function quotaUrl(path) {
+  return state.projectId ? `${path}?project_id=${encodeURIComponent(state.projectId)}` : path;
+}
+
+function quotaBlock(quota) {
+  const box = el("div", {});
+  const render = (data) => clear(box, el("h3", { text: "Kontingent" }),
+    ...[["claude-code", "Claude"], ["codex-cli", "Codex"]].map(([key, label]) => {
+      const q = data[key];
+      const windows = Object.entries(q.snapshot?.windows || {}).map(([name, w]) => el("li", {
+        text: `${WINDOW_LABELS[name] || name}: ${typeof w.utilization === "number" ? Math.round(w.utilization * 100) + " % genutzt" : "nicht verfügbar"}, Reset ${dateTime(w.resets_at)}`,
+      }));
+      const pause = q.pause ? el("p", { class: "small warning", text: `Vorsorgliche Pause aktiv: ${WINDOW_LABELS[q.pause.window] || q.pause.window} ≥ ${q.threshold} % – neue Aufrufe ab ${dateTime(q.pause.resume_at)}.` }) : null;
+      return el("div", {}, el("p", { class: "small", text: `${label}: ${q.note} · Pause ab ${q.threshold} %` }),
+        windows.length ? el("ul", { class: "small" }, ...windows) : null, pause);
+    }),
+    button("Codex-Stand jetzt abfragen", async () => {
+      try {
+        render(await post(quotaUrl("/api/quota/refresh"), {}));
+      } catch (err) {
+        toast(err.message, "error");
+      }
+    }, "ghost small"),
+    el("p", { class: "muted small", text: "Werte stammen ausschließlich von den CLIs selbst; die Abfrage bei Codex verbraucht kein Kontingent. Claude meldet seinen Stand nur bei einem echten Aufruf." }));
+  render(quota);
+  return box;
 }
 
 function glossaryCard() {

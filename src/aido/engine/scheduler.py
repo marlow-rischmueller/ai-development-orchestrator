@@ -46,6 +46,7 @@ from aido.agents.base import (
 from aido.agents.limits import backoff_delay
 from aido.agents.process import LaunchError, api_key_violations, resolve_command
 from aido.engine.gate import GateDecision, dedupe, evaluate_gate
+from aido.engine.quota import QuotaPause, precaution
 from aido.engine.testrun import SandboxedTestRunner, TestRunner
 from aido.engine.window import next_window_start, within_window
 from aido.git.repo import GitError, GitRepo
@@ -135,6 +136,7 @@ class Orchestrator:
         catalog: Any = None,  # aido.agents.catalog.ModelCatalog
         self_test_bin: Path | None = None,
         on_run_finished: Callable[[Run], None] | None = None,
+        quota_reader: Any = None,  # aido.agents.codex_quota.CodexQuotaReader
     ) -> None:
         self.store = store
         self.data_dir = data_dir
@@ -150,6 +152,8 @@ class Orchestrator:
         self.catalog = catalog
         self._self_test_bin = self_test_bin
         self.on_run_finished = on_run_finished
+        self.quota_reader = quota_reader
+        self._stored_codex_quota: object = None
 
     def agents_for(self, settings: ProjectSettings) -> AgentSet:
         return self._agents(settings)
@@ -364,6 +368,8 @@ class Orchestrator:
         if run.active_task_id is None:
             return self._between_tasks(run, now)
         task = self.store.get_task(run.active_task_id)
+        if self._quota_precaution(run, task):
+            return True
         try:
             self._step(run, task, cancel)
         except AgentError as exc:
@@ -1423,6 +1429,56 @@ class Orchestrator:
             )
             return
         self._technical_failure(run, task, f"{category}: {exc}")
+
+    def refresh_quota(self, harness: str, settings: ProjectSettings) -> dict[str, Any] | None:
+        """Latest usage snapshot of ``harness``; Codex is read freshly (no model call)."""
+        if (
+            harness == "codex-cli"
+            and self.quota_reader is not None
+            and settings.agent_mode == "real"
+        ):
+            snapshot = self.quota_reader.read()
+            if snapshot is not None and snapshot is not self._stored_codex_quota:
+                self.store.add_quota_snapshot(harness, snapshot)
+                self._stored_codex_quota = snapshot
+        return self.store.latest_quota(harness)
+
+    def quota_pause_for(
+        self, harness: str, settings: ProjectSettings, now: datetime | None = None
+    ) -> QuotaPause | None:
+        threshold = settings.claude_pause_percent
+        if harness == "codex-cli":
+            threshold = settings.codex_pause_percent
+        snapshot = self.refresh_quota(harness, settings)
+        return precaution(harness, snapshot, threshold, now or self._clock())
+
+    def _quota_precaution(self, run: Run, task: Task) -> bool:
+        """Pause before the next agent call if its provider's window is over the threshold."""
+        harness = self._harness_for(run, task)
+        if harness is None:
+            return False
+        pause = self.quota_pause_for(harness, run.settings)
+        if pause is None:
+            return False
+        percent = round(pause.utilization * 100)
+        self.store.update_run(
+            run.id,
+            state=RunState.WAITING_LIMIT,
+            resume_at=pause.resume_at,
+            state_reason=f"usage precaution: {pause.window} at {percent}% "
+            f"(threshold {pause.threshold}%) until {pause.resume_at.isoformat()}",
+            events=[
+                EventIn(
+                    "waiting_limit",
+                    f"{task.key}: {harness} {pause.window} window at {percent}% "
+                    f"(threshold {pause.threshold}%); no new agent call before "
+                    f"{pause.resume_at.isoformat()}, {task.status} resumes from the saved state",
+                    payload=pause.payload(),
+                )
+            ],
+        )
+        self._checkpoint(run.id, task, f"resume {task.status} after {pause.resume_at.isoformat()}")
+        return True
 
     def _harness_for(self, run: Run, task: Task) -> str | None:
         if task.status in (TaskStatus.IMPLEMENTING, TaskStatus.CORRECTING):

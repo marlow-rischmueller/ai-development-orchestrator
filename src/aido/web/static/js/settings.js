@@ -255,6 +255,11 @@ function workflowCard() {
       number("reviewer_timeout_minutes", "Reviewer-Zeitlimit (min)", 1, 120),
       number("planner_timeout_minutes", "Planer-Zeitlimit (min)", 1, 120),
       number("test_timeout_minutes", "Test-Zeitlimit (min)", 1, 120)),
+    el("h3", { text: "Kontingent-Vorsorge" }),
+    el("div", { class: "row wrap" },
+      number("claude_pause_percent", "Claude: Pause ab (%)", 50, 100, "5-Stunden- und Wochenfenster"),
+      number("codex_pause_percent", "Codex: Pause ab (%)", 50, 100, "5-Stunden- und Wochenfenster")),
+    el("p", { class: "muted small", text: "Erreicht ein Fenster den Wert, startet AIDO keine neuen Aufrufe dieses Anbieters mehr; ein laufender Schritt wird sauber beendet. Nach dem Reset geht es selbstständig weiter. 100 % = erst beim echten Limit. Nur echte Anbieterwerte zählen – ohne verlässliche Werte reagiert AIDO auf die Limitmeldung der CLI." }),
     toggle("resume_worker_session", "Korrekturen setzen die Worker-Sitzung fort", "spart Tokens: der Worker kennt Aufgabe und Code schon"),
     toggle("worker_self_test", "Worker darf die Tests selbst ausführen", "in der Sandbox, wenn isoliert – findet Fehler vor dem Review"));
 }

@@ -27,8 +27,9 @@ from aido.engine.narrative import (
     local_time,
     reason_de,
 )
+from aido.engine.quota import precaution, reliable_windows
 from aido.git.repo import GitError
-from aido.models import DONE_TASK_STATUSES, RunState, Task, TaskStatus
+from aido.models import DONE_TASK_STATUSES, ProjectSettings, RunState, Task, TaskStatus
 
 if TYPE_CHECKING:
     from aido.engine.scheduler import Orchestrator
@@ -450,25 +451,46 @@ def attention(orch: Orchestrator, project_id: str) -> list[dict[str, Any]]:
     return items
 
 
-def quota(orch: Orchestrator) -> dict[str, Any]:
-    claude = orch.store.latest_quota("claude-code")
-    return {
-        "claude-code": {
-            "available": claude is not None,
-            "snapshot": claude,
+def quota(
+    orch: Orchestrator, project_id: str | None = None, refresh: bool = False
+) -> dict[str, Any]:
+    """Usage per provider as the CLIs report it, plus the configured pause thresholds."""
+    settings = orch.store.get_settings(project_id)[0] if project_id else ProjectSettings()
+    if refresh:
+        orch.refresh_quota("codex-cli", settings)
+    now = now_utc()
+    result: dict[str, Any] = {}
+    for harness_name, threshold, empty_note in (
+        (
+            "claude-code",
+            settings.claude_pause_percent,
+            "Noch kein Wert – erscheint nach dem ersten echten Claude-Aufruf.",
+        ),
+        (
+            "codex-cli",
+            settings.codex_pause_percent,
+            "Noch kein Wert – wird vor jedem Codex-Aufruf ohne Modellaufruf abgefragt.",
+        ),
+    ):
+        snapshot = orch.store.latest_quota(harness_name)
+        if harness_name == "claude-code":
+            source = "Von Claude Code beim letzten Aufruf gemeldet"
+        else:
+            source = "Von Codex abgefragt (codex app-server, ohne Modellaufruf)"
+        pause = precaution(harness_name, snapshot, threshold, now)
+        result[harness_name] = {
+            "available": snapshot is not None,
+            "snapshot": snapshot,
+            "threshold": threshold,
+            "reliable_windows": [w.name for w in reliable_windows(snapshot, now)],
+            "pause": pause.payload() if pause else None,
             "note": (
-                "Von Claude Code bei jedem Aufruf gemeldet (Abo-Fenster). Stand: "
-                f"{local_time(claude['observed_at'], True)}"
-                if claude
-                else "Noch kein Wert – erscheint nach dem ersten echten Claude-Aufruf."
+                f"{source}; Stand {local_time(snapshot['observed_at'], True)}"
+                if snapshot
+                else empty_note
             ),
-        },
-        "codex-cli": {
-            "available": False,
-            "snapshot": None,
-            "note": "Codex meldet im Automatik-Modus kein Restkontingent – nicht verfügbar.",
-        },
-    }
+        }
+    return result
 
 
 def usage_totals(orch: Orchestrator, run_id: str) -> dict[str, Any]:

@@ -475,9 +475,16 @@ def engine_router(
         latest = provider.verify_now()
         return {**latest, "checked_at": latest["checked_at"].isoformat()}
 
-    @router.get("/quota")
-    def quota_status() -> dict[str, Any]:
-        return quota(orchestrator)
+    @router.get("/quota", response_model=None)
+    @guard
+    def quota_status(project_id: str | None = None) -> Any:
+        return quota(orchestrator, project_id)
+
+    @router.post("/quota/refresh", response_model=None)
+    @guard
+    def quota_refresh(project_id: str | None = None) -> Any:
+        """Reads Codex usage now (codex app-server, no model call)."""
+        return quota(orchestrator, project_id, refresh=True)
 
     @router.get("/power")
     def power() -> dict[str, Any]:

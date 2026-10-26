@@ -88,6 +88,18 @@ _REASONS = (
         r"^(.+) is not a fast-forward of (.+); a manual merge is required$",
         r"Stand passt nicht mehr linear auf \2 – manuelles Zusammenführen nötig",
     ),
+    (
+        r"^usage precaution: five_hour at (\d+)% \(threshold (\d+)%\) until (.+)$",
+        r"vorsorgliche Pause: 5-Stunden-Fenster bei \1 % (Schwelle \2 %), weiter ab \3",
+    ),
+    (
+        r"^usage precaution: seven_day at (\d+)% \(threshold (\d+)%\) until (.+)$",
+        r"vorsorgliche Pause: Wochenfenster bei \1 % (Schwelle \2 %), weiter ab \3",
+    ),
+    (
+        r"^usage precaution: (\w+) at (\d+)% \(threshold (\d+)%\) until (.+)$",
+        r"vorsorgliche Pause: Fenster \1 bei \2 % (Schwelle \3 %), weiter ab \4",
+    ),
     (r"^usage limit \(reported\) until (.+)$", r"Nutzungslimit, laut CLI bis \1"),
     (r"^usage limit \(unknown, backoff\) until (.+)$", r"Nutzungslimit, geschätzt bis \1"),
     (r"^weekly limit \(reported\) until (.+)$", r"Wochenlimit, laut CLI bis \1"),
@@ -224,6 +236,17 @@ def describe(event: Event, task_key: str | None = None, task_title: str = "") ->
         text = (
             f"Technisches Problem bei {key} – neuer Versuch {p.get('retry', '?')}/{p.get('limit', '?')} "
             f"um {local_time(p.get('resume_at'))} (zählt nicht als Korrekturrunde)"
+        )
+        tone = "warning"
+    elif t == "waiting_limit" and p.get("precaution"):
+        window = {"five_hour": "5-Stunden-Fenster", "seven_day": "Wochenfenster"}.get(
+            p.get("window"), p.get("window") or "Fenster"
+        )
+        text = (
+            f"Vorsorgliche Pause: {harness(p.get('harness'))} {window} bei "
+            f"{round(float(p.get('utilization') or 0) * 100)} % (Schwelle {p.get('threshold')} %) – "
+            f"keine neuen Aufrufe, weiter ab {local_time(p.get('resume_at'), with_date=True)} "
+            "(Resetzeit laut Anbieter)"
         )
         tone = "warning"
     elif t == "waiting_limit":

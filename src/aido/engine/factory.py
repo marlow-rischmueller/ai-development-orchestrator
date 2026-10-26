@@ -10,6 +10,7 @@ from aido.agents.base import AgentError
 from aido.agents.catalog import ModelCatalog
 from aido.agents.claude import ClaudeCodePlanner, ClaudeCodeReviewer, ClaudeCodeWorker
 from aido.agents.codex import CodexPlanner, CodexReviewer, CodexWorker
+from aido.agents.codex_quota import CodexQuotaReader
 from aido.agents.mock import MockPlanner, MockReviewer, MockWorker
 from aido.config import AidoConfig, AidoPaths
 from aido.engine.scheduler import AgentSet, Orchestrator
@@ -86,6 +87,7 @@ def build_orchestrator(config: AidoConfig, paths: AidoPaths, database: Database)
         sandbox=sandbox,
         catalog=catalog,
         self_test_bin=self_test_bin(),
+        quota_reader=CodexQuotaReader(),
     )
     orchestrator.on_run_finished = lambda run: auto_finalize(orchestrator, run)
     return orchestrator

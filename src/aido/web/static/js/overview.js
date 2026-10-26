@@ -155,6 +155,9 @@ function nowSentence(overview) {
   const name = working ? working.who.split(" · ")[0] : "";
   switch (run.state) {
     case "waiting_limit":
+      if ((run.reason_de || "").startsWith("vorsorgliche Pause")) {
+        return `Vorsorgliche Pause – ${run.reason_de.replace(/^vorsorgliche Pause: /, "")}. Keine neuen Agentenaufrufe; danach geht es selbstständig weiter.`;
+      }
       return `Nutzungslimit erreicht – AIDO wartet bis ${dateTime(run.resume_at)} und macht dann selbstständig weiter.`;
     case "waiting_window":
       return `Außerhalb des Zeitfensters – Start um ${dateTime(run.resume_at)}.`;

@@ -170,6 +170,10 @@ class ProjectSettings(BaseModel):
     reviewer_timeout_minutes: int = Field(default=20, ge=1, le=120)
     planner_timeout_minutes: int = Field(default=20, ge=1, le=120)
     test_timeout_minutes: int = Field(default=15, ge=1, le=120)
+    # Precautionary pause: no new call of a provider once one of its subscription windows
+    # reports at least this utilization (percent); 100 = only at the real limit.
+    claude_pause_percent: int = Field(default=90, ge=50, le=100)
+    codex_pause_percent: int = Field(default=90, ge=50, le=100)
 
     @field_validator("worker_model", "reviewer_model", "planner_model")
     @classmethod

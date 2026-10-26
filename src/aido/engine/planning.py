@@ -19,6 +19,9 @@ from typing import TYPE_CHECKING, Any
 
 from aido.agents.base import AgentError, PlanRequest
 from aido.engine import backlog
+from aido.engine.narrative import harness as harness_label
+from aido.engine.narrative import local_time
+from aido.engine.quota import WINDOW_LABELS
 from aido.git.repo import GitError
 from aido.models import TaskStatus
 from aido.storage.engine import ConflictError, EventIn, ValidationFailed
@@ -50,6 +53,15 @@ class PlanningService:
             )
             if problem:
                 raise ValidationFailed(f"Planer: {problem}")
+        if settings.agent_mode == "real":
+            pause = self.orch.quota_pause_for(settings.planner_harness, settings)
+            if pause is not None:
+                raise ValidationFailed(
+                    f"Vorsorgliche Pause: {harness_label(pause.harness)} "
+                    f"{WINDOW_LABELS.get(pause.window, pause.window)} bei "
+                    f"{round(pause.utilization * 100)} % (Schwelle {pause.threshold} %). "
+                    f"Planen ist wieder ab {local_time(pause.resume_at, with_date=True)} möglich."
+                )
         agents = self.orch.agents_for(settings)  # raises if real calls are disabled
         if agents.planner is None:
             raise ValidationFailed("Für diese Einstellungen ist kein Planer verfügbar.")
