@@ -429,6 +429,13 @@ def plan_prompt(request: PlanRequest) -> str:
         "- Split the work into tasks that one developer agent can finish in a single session "
         "(size S/M; use L only if it cannot reasonably be split): typically 1-5 files and a "
         "diff a reviewer can check at once. Avoid tasks so small that they only add overhead.",
+        "- Context budget: a task should need the developer to read at most about 6-8 files "
+        "(or roughly 1500 lines); list exactly those in `relevant_files`, most important first, "
+        "so the developer reads them selectively instead of exploring the repository. If a "
+        "task needs more, split it along module boundaries.",
+        "- Do not split below a sensible reviewable unit: every task costs its own developer "
+        "session, test run and review. Changes of only a few lines, pure renames or a test "
+        "for code written in the same plan belong into the neighbouring task.",
         "- Every task needs concrete, checkable acceptance criteria (behaviour, inputs/outputs, "
         "tests that must exist), at most about six, one per observable behaviour. Vague "
         "criteria ('works well', 'is fast') cause expensive correction rounds.",

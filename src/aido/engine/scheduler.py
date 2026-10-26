@@ -1608,10 +1608,14 @@ class Orchestrator:
         reviews = self.store.reviews(task_id=task.id, sha=sha)
         allowed = set(run.settings.review_check_ids)
         # Checks an approving reviewer asked for are part of the approval of exactly this SHA.
+        # Same set _review_step runs: approvals of this SHA that carry a coverage record
+        # (older reviews are repeated and their requests do not count any more).
         requested = [
             c
             for r in reviews
-            if r.verdict is Verdict.APPROVED and r.settings_version == run.settings_version
+            if r.verdict is Verdict.APPROVED
+            and r.settings_version == run.settings_version
+            and r.coverage is not None
             for c in r.requested_checks
             if c in allowed
         ]

@@ -1,7 +1,8 @@
 // Planen & Importieren: free-text requirements → editable plan → tasks; or a task file import.
 
-import { api, post } from "./api.js";
+import { api, patch, post } from "./api.js";
 import { button, chip, clear, el, emptyState, help, toast } from "./dom.js";
+import { decisionView, roleControls } from "./modelchoice.js";
 import { emitRefresh, state } from "./state.js";
 
 let root = null;
@@ -9,10 +10,11 @@ let plan = null; // the plan being edited
 let editedTasks = null;
 
 export function render(view) {
-  root = { planning: el("section", { class: "card" }), editor: el("div"), import: el("section", { class: "card" }) };
+  root = { planning: el("section", { class: "card" }), planner: el("div"), editor: el("div"), import: el("section", { class: "card" }) };
   clear(view, el("div", { class: "toolbar" }, el("h1", { text: "Planen & Importieren" })),
     root.planning, root.editor, root.import);
   renderPlanning();
+  loadPlanner();
   renderImport();
   return refresh();
 }
@@ -62,13 +64,66 @@ function renderPlanning() {
   }, "primary");
   clear(root.planning,
     el("h2", { text: "Vorhaben beschreiben – AIDO plant die Aufgaben" }),
-    el("p", { class: "muted small", text: "Der Planer (Rolle und Modell unter Einstellungen) liest das Projekt nur und schlägt Aufgaben mit prüfbaren Akzeptanzkriterien, Prioritäten und Abhängigkeiten vor. Nichts wird angelegt, bevor Sie den Plan bestätigen. Ein Planungslauf verbraucht einmalig Kontingent." }),
+    el("p", { class: "muted small", text: "Der Planer liest das Projekt nur und schlägt überschaubare Aufgaben mit prüfbaren Akzeptanzkriterien, Prioritäten und Abhängigkeiten vor – so geschnitten, dass ein Worker sie mit wenigen gezielt gelesenen Dateien in einer Sitzung schafft, ohne unnötig viele Kleinstaufgaben. Nichts wird angelegt, bevor Sie den Plan bestätigen. Ein Planungslauf verbraucht einmalig Kontingent." }),
+    root.planner,
     el("label", {}, "Vorhaben", request),
     el("label", {}, "Kontext", context),
     el("div", { class: "row" }, el("label", {}, "oder Datei laden", file),
       el("a", { href: "/api/templates/vorhaben-vorlage.md", download: "" }, "Vorlage für ein Vorhaben herunterladen")),
     el("div", { class: "row" }, start),
     help("Wie viel geplant wird: einmal pro Vorhaben, nicht pro Aufgabe. Je konkreter die Beschreibung, desto weniger Rückfragen und Korrekturrunden entstehen später – das spart insgesamt mehr Kontingent, als die Planung kostet."));
+}
+
+// Planner provider (the user's choice) and model/effort (fixed or automatic within it).
+let plannerModel = null; // {version, settings}
+let plannerCatalog = null;
+let plannerDirty = false;
+
+async function loadPlanner() {
+  if (!state.projectId) return;
+  try {
+    [plannerModel, plannerCatalog] = await Promise.all([
+      api(`/api/projects/${state.projectId}/settings`),
+      state.catalog ? state.catalog : api("/api/catalog"),
+    ]);
+    state.catalog = plannerCatalog;
+    plannerDirty = false;
+    drawPlanner();
+  } catch (error) {
+    clear(root?.planner, el("p", { class: "error small", text: error.message }));
+  }
+}
+
+function drawPlanner() {
+  if (!root || !plannerModel) return;
+  const settings = plannerModel.settings;
+  const set = (key, value) => { settings[key] = value; plannerDirty = true; };
+  const controls = roleControls("planner", "Planer", settings, set, plannerCatalog, drawPlanner);
+  const save = button("Planer-Einstellung speichern", async () => {
+    const keys = ["planner_harness", "planner_model", "planner_effort", "planner_auto_models", "planner_auto_max_effort"];
+    try {
+      const result = await patch(`/api/projects/${state.projectId}/settings`, {
+        version: plannerModel.version,
+        settings: Object.fromEntries(keys.map((k) => [k, settings[k]])),
+      });
+      plannerModel = { version: result.version, settings: result.settings };
+      plannerDirty = false;
+      toast("Planer-Einstellung gespeichert.", "success");
+      for (const warning of result.warnings || []) toast(warning, "error");
+      drawPlanner();
+    } catch (error) {
+      toast(error.message, "error");
+      if (error.status === 409) loadPlanner();
+    }
+  }, plannerDirty ? "primary small" : "small ghost");
+  clear(root.planner, el("fieldset", { class: "checks" }, el("legend", { text: "Wer plant?" }),
+    el("div", { class: "row wrap" },
+      el("label", {}, "Anbieter (Ihre Entscheidung)", controls.harnessSelect),
+      el("label", {}, "Modell", controls.modelSelect),
+      el("label", {}, "Effort", controls.effortSelect)),
+    el("p", { class: "small" }, controls.status), controls.bounds,
+    el("p", { class: "muted small", text: "Bei „Automatisch“ wählt AIDO Modell und Effort innerhalb dieses Anbieters nach Umfang des Vorhabens und Kontingent; der Anbieter wird nie gewechselt. Gilt auch unter Einstellungen → Rollen." }),
+    save));
 }
 
 function renderEditor() {
@@ -105,6 +160,7 @@ function renderEditor() {
   clear(root.editor, el("section", { class: "card" },
     el("h2", { text: `Planentwurf ${plan.id}` }),
     el("p", { text: result.summary || "" }),
+    plan.routing ? el("details", { class: "small" }, el("summary", {}, `Erstellt von ${plan.requested_model || plan.harness} (${plan.effort || "Standard"})`), decisionView(plan.routing)) : null,
     list("Offene Fragen (bitte klären oder in den Aufgaben entscheiden)", result.questions, "warn"),
     list("Risiken", result.risks, "neutral"),
     list("Annahmen des Planers", result.assumptions, "neutral"),

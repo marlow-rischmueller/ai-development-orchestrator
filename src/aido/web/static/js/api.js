@@ -54,3 +54,4 @@ export function post(path, payload, method = "POST") {
 }
 
 export const patch = (path, payload) => post(path, payload, "PATCH");
+export const put = (path, payload) => post(path, payload, "PUT");

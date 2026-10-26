@@ -84,6 +84,21 @@ FIELD_LABELS = {
 }
 
 PROFILES = {
+    "automatisch": {
+        "label": "Automatisch (lernend)",
+        "explain": "AIDO wählt Modell und Effort je Aufgabe innerhalb Ihrer Anbieter: sparsam bei "
+        "kleinen, stärker bei großen oder sensiblen Aufgaben, und passt das anhand der "
+        "Ergebnisse an. Ihre Anbieterwahl bleibt unverändert.",
+        "settings": {
+            "worker_model": "auto",
+            "worker_effort": "auto",
+            "reviewer_model": "auto",
+            "reviewer_effort": "auto",
+            "planner_model": "auto",
+            "planner_effort": "auto",
+            "max_correction_rounds": 2,
+        },
+    },
     "sparsam": {
         "label": "Sparsam",
         "explain": "Weniger Kontingent je Aufgabe: mittlerer Effort, eine Korrekturrunde. Für "

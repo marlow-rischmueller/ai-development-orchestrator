@@ -32,6 +32,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Protocol
 
+from aido.git.repo import GitError
+
 DIFF_BUDGET = 240_000  # characters of diff (all changes, mandatory)
 CONTEXT_BUDGET = 160_000  # characters of file content/excerpts for reviewers without file access
 FULL_FILE_LIMIT = 40_000  # files up to this size are shown in full when the budget allows
@@ -365,14 +367,19 @@ def changed_files(repo: _Repo, base: str, sha: str) -> list[tuple[str, str, str 
 def _file_change(
     repo: _Repo, base: str, sha: str, status: str, path: str, old: str | None
 ) -> FileChange:
-    paths = [old, path] if old else [path]
+    # ":(literal)": a file named "[0].py" must not also match "0.py" as a glob.
+    paths = [f":(literal){p}" for p in ([old, path] if old else [path])]
     text = repo.run(
         "diff", "--no-color", "--no-ext-diff", "-M", f"{base}..{sha}", "--", *paths
     ).stdout
     parsed = parse_diff(text)
-    change = parsed[0] if parsed else FileChange(path=path, diff=text)
+    if len(parsed) != 1:
+        # Exactly one file was asked for; anything else is not trusted as its diff.
+        raise GitError(f"unexpected diff for {path!r}: {len(parsed)} file sections")
+    change = parsed[0]
     change.path, change.old_path = path, old
-    if change.status != "binary" and "GIT binary patch" not in text:
+    binary_patch = re.search(r"^GIT binary patch$", text, re.MULTILINE)
+    if change.status != "binary" and not binary_patch:
         change.status = {"A": "added", "D": "deleted", "R": "renamed", "C": "renamed"}.get(
             status, "modified"
         )

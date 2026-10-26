@@ -1,7 +1,8 @@
 // Task drawer: details, editing, messages to the agent, history of commits/tests/reviews.
 
-import { api, patch, post } from "./api.js";
+import { api, patch, post, put } from "./api.js";
 import { button, chip, clear, confirmDialog, dateTime, duration, el, kv, short, time, toast } from "./dom.js";
+import { AUTO, decisionText, effortLabel, effortsFor, modelsFor } from "./modelchoice.js";
 import { emitRefresh, state, technical } from "./state.js";
 
 const MESSAGE_STATUS = {
@@ -17,7 +18,15 @@ export async function openTask(taskId) {
   drawer.hidden = false;
   clear(drawer, el("p", { class: "muted", text: "Lade …" }));
   try {
-    const data = await api(`/api/tasks/${taskId}`);
+    const [data, routing, settings, catalog] = await Promise.all([
+      api(`/api/tasks/${taskId}`),
+      api(`/api/tasks/${taskId}/routing`).catch(() => ({ routing: {} })),
+      state.projectId ? api(`/api/projects/${state.projectId}/settings`).catch(() => null) : null,
+      state.catalog ? state.catalog : api("/api/catalog").catch(() => null),
+    ]);
+    data.routing = routing.routing || {};
+    data.settings = settings?.settings || null;
+    data.catalog = catalog;
     renderDrawer(drawer, data);
   } catch (error) {
     clear(drawer, closeButton(), el("p", { class: "error", text: error.message }));
@@ -42,7 +51,7 @@ function renderDrawer(drawer, data) {
   const status = el("p", {}, chip(statusLabel(task), task.status === "blocked" ? "error" : task.status === "completed" ? "success" : "progress"),
     task.depends_on.length ? el("span", { class: "muted small", text: ` hängt ab von ${task.depends_on.join(", ")}` }) : null);
   const reason = task.reason_de ? el("p", { class: task.status === "blocked" ? "error" : "muted", text: task.reason_de }) : null;
-  clear(drawer, header, status, reason, editor(task, editable), actions(task), messages(task, data.messages),
+  clear(drawer, header, status, reason, editor(task, editable), routingBox(task, data, editable), actions(task), messages(task, data.messages),
     history(data), technical() ? el("details", {}, el("summary", { text: "Technische Daten" }), kv([
       ["Branch", task.branch || "–"], ["Basis", task.base_sha || "–"], ["Kopf", task.head_sha || "–"],
       ["Integriert", task.integrated_sha || "–"], ["Versuch", task.attempt], ["Technische Wiederholungen", task.technical_retries],
@@ -181,8 +190,11 @@ function history(data) {
   }
   if (data.calls.length) {
     box.append(el("h3", { text: "Agentenläufe" }), el("ul", { class: "small plain" }, ...data.calls.map((c) => el("li", {},
-      el("span", { text: `${c.role === "worker" ? "Worker" : "Reviewer"} ${c.harness_label} · ${c.status} · ${duration(c.duration_seconds)} ` }),
-      button("Ausgabe", () => { state.openCall = c.id; location.hash = "#agenten"; }, "small")))));
+      el("span", { text: `${c.role === "worker" ? "Worker" : "Reviewer"} ${c.harness_label} · ${c.model || "?"}/${c.effort || "?"} · ${c.status} · ${duration(c.duration_seconds)} ` }),
+      button("Ausgabe", () => { state.openCall = c.id; location.hash = "#agenten"; }, "small"),
+      c.routing ? el("details", { class: "small" }, el("summary", {}, "Warum dieses Modell?"),
+        el("p", { text: decisionText(c.routing) }),
+        el("ul", { class: "muted" }, ...(c.routing.reasons || []).map((r) => el("li", { text: r })))) : null))));
   }
   if (!data.reviews.length && !data.tests.length && !data.calls.length) {
     box.append(el("p", { class: "muted", text: "Noch nicht bearbeitet." }));
@@ -213,4 +225,40 @@ function coverageLine(review) {
   if (review.context_complete === false) parts.push(`Reviewer: Kontext unvollständig (${review.missing_context.join(", ") || "ohne Angabe"})`);
   else if (review.context_complete === true) parts.push("Reviewer: Kontext ausreichend");
   return el("p", { class: review.fully_covered ? "muted small" : "warn small", text: "Prüfumfang: " + parts.join(" · ") + (review.fully_covered ? "" : " – zählt nicht als Freigabe") });
+}
+
+function routingBox(task, data, editable) {
+  // Per-task exception of model/effort; the provider stays the project's (the user's) choice.
+  if (!data.settings) return null;
+  const draft = JSON.parse(JSON.stringify(data.routing || {}));
+  const rows = ["worker", "reviewer"].map((role) => {
+    const harness = data.settings[`${role}_harness`];
+    const current = draft[role] || null;
+    const model = el("select", { "aria-label": `${role} Modell für diese Aufgabe`, disabled: !editable || undefined },
+      el("option", { value: "", selected: !current || undefined }, `Projekteinstellung (${data.settings[`${role}_model`]})`),
+      el("option", { value: AUTO, selected: current?.model === AUTO || undefined }, "Automatisch"),
+      ...modelsFor(data.catalog, harness).filter((m) => m.runnable).map((m) => el("option", { value: m.id, selected: current?.model === m.id || undefined }, m.label)));
+    const effort = el("select", { "aria-label": `${role} Effort für diese Aufgabe`, disabled: !editable || undefined },
+      el("option", { value: AUTO, selected: !current || current.effort === AUTO || undefined }, "Automatisch"),
+      ...effortsFor(data.catalog, harness, current?.model || AUTO).map((e) => el("option", { value: e, selected: current?.effort === e || undefined }, effortLabel(e))));
+    return { role, model, effort, harness };
+  });
+  const save = button("Ausnahme speichern", async () => {
+    const payload = {};
+    for (const row of rows) {
+      if (row.model.value) payload[row.role] = { model: row.model.value, effort: row.effort.value };
+    }
+    try {
+      await put(`/api/tasks/${task.id}/routing`, payload);
+      toast("Modellwahl für diese Aufgabe gespeichert.", "success");
+    } catch (error) {
+      toast(error.message, "error");
+    }
+  }, "small ghost");
+  const label = { worker: "Worker", reviewer: "Reviewer" };
+  const provider = { "claude-code": "Claude Code", "codex-cli": "Codex CLI" };
+  return el("details", { class: "small" }, el("summary", {}, "Modell und Effort für diese Aufgabe" + (Object.keys(draft).length ? " (Ausnahme gesetzt)" : "")),
+    el("p", { class: "muted", text: "Ausnahmen gelten nur für diese Aufgabe und haben Vorrang vor der Projekteinstellung. Der Anbieter bleibt der in den Einstellungen gewählte." }),
+    ...rows.map((r) => el("div", { class: "row wrap" }, el("strong", { text: `${label[r.role]} (${provider[r.harness]})` }), el("label", {}, "Modell", r.model), el("label", {}, "Effort", r.effort))),
+    editable ? save : el("p", { class: "muted", text: "Änderbar, solange die Aufgabe wartet oder blockiert ist." }));
 }

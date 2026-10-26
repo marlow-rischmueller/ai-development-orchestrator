@@ -2,6 +2,7 @@
 
 import { api, patch, post } from "./api.js";
 import { button, chip, clear, confirmDialog, dateTime, el, help, toast } from "./dom.js";
+import { AUTO, decisionView, effortLabel, effortsFor as effortsOf, roleControls } from "./modelchoice.js";
 import { emitRefresh, state } from "./state.js";
 
 let root = null;
@@ -12,6 +13,7 @@ let profiles = {};
 let sandbox = null;
 let repoRules = null; // {repository_files, ...} from /rules
 let rulesCheck = null; // last preview of the draft
+let routing = null; // {preview, stats, rules, thresholds, levels} from /routing
 let dirty = false;
 
 const ROLE_INFO = {
@@ -49,6 +51,7 @@ async function load() {
     api(`/api/projects/${state.projectId}/rules`),
   ]);
   rulesCheck = null;
+  routing = await api(`/api/projects/${state.projectId}/routing`).catch(() => null);
   if (!root) return;
   state.catalog = catalog;
   draw();
@@ -73,9 +76,10 @@ function draw() {
     profileCard(),
     modeCard(),
     el("section", { class: "card" }, el("h2", { text: "Rollen und Modelle" }),
-      el("p", { class: "muted small", text: "Jede Rolle kann von Claude Code oder Codex übernommen werden. Auswählbar sind nur Modelle, die die installierte CLI für Ihr Konto meldet oder die AIDO erfolgreich getestet hat; Effort-Stufen passend zum Modell." }),
+      el("p", { class: "muted small", text: "Den Anbieter (Claude Code oder Codex) legen Sie für jede Rolle selbst fest – AIDO wechselt ihn nie von sich aus, auch nicht bei Limits oder Fehlern. Modell und Effort können Sie fest einstellen oder „Automatisch“ wählen: Dann wählt AIDO innerhalb dieses Anbieters passend zu Umfang und Risiko der Aufgabe, zum Kontingent und zu den bisherigen Ergebnissen. Auswählbar sind nur Modelle, die die installierte CLI für Ihr Konto meldet oder die AIDO erfolgreich getestet hat." }),
       el("div", { class: "roles" }, ...["worker", "reviewer", "planner"].map(roleCard)),
       independenceNote()),
+    learningCard(),
     rulesCard(),
     securityCard(),
     workflowCard(),
@@ -91,8 +95,8 @@ function profileCard() {
         if (key.endsWith("_effort")) {
           const role = key.split("_")[0];
           const allowed = effortsFor(s()[`${role}_harness`], s()[`${role}_model`]);
-          s()[key] = allowed.includes(value) ? value : allowed[allowed.length - 1] || s()[key];
-        } else if (key === "worker_model" && s().worker_harness !== "claude-code") {
+          s()[key] = value === AUTO || allowed.includes(value) ? value : allowed[allowed.length - 1] || s()[key];
+        } else if (key.endsWith("_model") && value !== AUTO && s()[`${key.split("_")[0]}_harness`] !== "claude-code") {
           continue;
         } else {
           s()[key] = value;
@@ -119,59 +123,26 @@ function harnessInfo(harness) {
   return (catalog.harnesses || []).find((h) => h.harness === harness);
 }
 
-function modelsFor(harness) {
-  return harnessInfo(harness)?.models || [];
-}
-
 function effortsFor(harness, modelId) {
-  const option = modelsFor(harness).find((m) => m.id === modelId);
-  if (option) return option.efforts;
-  return harness === "codex-cli" ? ["minimal", "low", "medium", "high", "xhigh"] : ["low", "medium", "high", "xhigh", "max"];
+  return effortsOf(catalog, harness, modelId);
 }
 
 function roleCard(role) {
   const [title, explain] = ROLE_INFO[role];
   const harness = s()[`${role}_harness`];
-  const harnessSelect = el("select", { "aria-label": `${title}: Anbieter`, on: { change: (e) => {
-    set(`${role}_harness`, e.target.value);
-    const first = modelsFor(e.target.value).find((m) => m.runnable) || modelsFor(e.target.value)[0];
-    if (first) set(`${role}_model`, first.id);
-    const efforts = effortsFor(e.target.value, s()[`${role}_model`]);
-    if (!efforts.includes(s()[`${role}_effort`])) set(`${role}_effort`, efforts.includes("high") ? "high" : efforts[efforts.length - 1]);
-    draw();
-  } } });
-  for (const id of ["claude-code", "codex-cli"]) {
-    const info = harnessInfo(id);
-    const label = { "claude-code": "Claude Code", "codex-cli": "Codex CLI" }[id];
-    harnessSelect.append(el("option", { value: id, selected: harness === id || undefined, disabled: (info && !info.installed) || undefined }, info && !info.installed ? `${label} (nicht installiert)` : label));
-  }
-  const models = modelsFor(harness);
+  const controls = roleControls(role, title, s(), set, catalog, draw);
   const current = s()[`${role}_model`];
-  const modelSelect = el("select", { "aria-label": `${title}: Modell`, on: { change: (e) => {
-    set(`${role}_model`, e.target.value);
-    const efforts = effortsFor(harness, e.target.value);
-    if (!efforts.includes(s()[`${role}_effort`])) set(`${role}_effort`, efforts.includes("high") ? "high" : efforts[efforts.length - 1]);
-    draw();
-  } } });
-  if (!models.some((m) => m.id === current)) modelSelect.append(el("option", { value: current, selected: true }, `${current} (unbekannt – bitte wählen)`));
-  for (const option of models) {
-    modelSelect.append(el("option", { value: option.id, selected: option.id === current || undefined },
-      `${option.label}${option.runnable ? "" : " – " + option.status_label}`));
-  }
-  const selected = models.find((m) => m.id === current);
-  const effortSelect = el("select", { "aria-label": `${title}: Effort`, on: { change: (e) => set(`${role}_effort`, e.target.value) } });
-  for (const effort of effortsFor(harness, current)) {
-    effortSelect.append(el("option", { value: effort, selected: effort === s()[`${role}_effort`] || undefined }, effortLabel(effort)));
-  }
-  const status = selected
-    ? chip(selected.status_label, selected.runnable ? (selected.status === "verified" ? "success" : "neutral") : selected.status === "failed" ? "error" : "warning", selected.source + (selected.note ? " · " + selected.note : ""))
-    : chip("unbekanntes Modell", "error");
-  const check = button("Verfügbarkeit testen", () => checkModel(harness, current, s()[`${role}_effort`]), "small ghost",
-    { title: "Macht einen sehr kleinen echten Aufruf (wenige Tokens Ihres Kontingents)." });
+  const check = current !== AUTO && s()[`${role}_effort`] !== AUTO
+    ? button("Verfügbarkeit testen", () => checkModel(harness, current, s()[`${role}_effort`]), "small ghost",
+      { title: "Macht einen sehr kleinen echten Aufruf (wenige Tokens Ihres Kontingents)." })
+    : null;
+  const preview = routing?.preview?.[role];
   return el("article", { class: "role" }, el("h3", { text: title }), el("p", { class: "muted small", text: explain }),
-    el("label", {}, "Anbieter", harnessSelect), el("label", {}, "Modell", modelSelect), el("p", { class: "small" }, status),
-    el("label", {}, "Effort", effortSelect),
-    el("p", { class: "muted small", text: harnessInfo(harness)?.note || "" }),
+    el("label", {}, "Anbieter (Ihre Entscheidung)", controls.harnessSelect), el("label", {}, "Modell", controls.modelSelect), el("p", { class: "small" }, controls.status),
+    el("label", {}, "Effort", controls.effortSelect),
+    controls.bounds,
+    preview && !dirty ? el("details", { class: "small" }, el("summary", {}, "Was AIDO für eine typische Aufgabe jetzt wählen würde"), decisionView(preview)) : null,
+    el("p", { class: "muted small", text: controls.note }),
     role === "worker" && harness === "codex-cli" && s().isolation === "sandbox"
       ? el("p", { class: "warn small", text: "Codex als Worker ist mit der Sandbox nicht möglich: Codex 0.164 kann das Lesen persönlicher Dateien nicht sperren. Claude als Worker wählen oder für ein vertrauenswürdiges Projekt „Ohne Isolation“." })
       : null,
@@ -181,8 +152,57 @@ function roleCard(role) {
     s().agent_mode === "real" ? check : null);
 }
 
-function effortLabel(effort) {
-  return { minimal: "minimal", low: "niedrig (low)", medium: "mittel (medium)", high: "hoch (high)", xhigh: "sehr hoch (xhigh)", max: "maximal (max)" }[effort] || effort;
+const ROLE_NAMES = { worker: "Worker", reviewer: "Reviewer", planner: "Planer" };
+const CLASS_NAMES = { simple: "klein", standard: "mittel", complex: "groß", normal: "normal", sensitive: "sensibel" };
+
+function className(taskClass) {
+  const [size, risk] = (taskClass || "").split("/");
+  return `${CLASS_NAMES[size] || size}, ${CLASS_NAMES[risk] || risk}`;
+}
+
+function learningCard() {
+  const toggle = el("label", { class: "checkbox" },
+    el("input", { type: "checkbox", checked: s().routing_learning || undefined, on: { change: (e) => set("routing_learning", e.target.checked) } }),
+    el("span", {}, "Aus Ergebnissen lernen", el("span", { class: "muted small", text: " Ergebnisse werden immer gemessen; ausgeschaltet ändert AIDO keine Regeln." })));
+  const t = routing?.thresholds;
+  const rules = routing?.rules || [];
+  const stats = routing?.stats || [];
+  const reset = async (ruleId) => {
+    try {
+      const result = await post("/api/routing/reset", { project_id: state.projectId, rule_id: ruleId });
+      toast(`${result.reset} Regel(n) zurückgesetzt.`, "success");
+      routing = await api(`/api/projects/${state.projectId}/routing`);
+      draw();
+    } catch (error) {
+      toast(error.message, "error");
+    }
+  };
+  const ruleRows = rules.slice(0, 30).map((r) => el("tr", {},
+    el("td", { text: dateTime(r.created_at) }),
+    el("td", { text: `${ROLE_NAMES[r.role] || r.role} · ${r.harness === "codex-cli" ? "Codex" : "Claude"} · ${className(r.task_class)}` }),
+    el("td", { text: (r.delta > 0 ? "+" : "") + r.delta }),
+    el("td", { text: r.reason }),
+    el("td", {}, chip({ active: "aktiv", superseded: "ersetzt", disabled: "deaktiviert", reset: "zurückgesetzt" }[r.status] || r.status, r.status === "active" ? "success" : "neutral")),
+    el("td", {}, r.status === "active" && r.delta !== 0 ? button("Zurücksetzen", () => reset(r.id), "small ghost") : null)));
+  const statRows = stats.map((x) => el("tr", {},
+    el("td", { text: `${ROLE_NAMES[x.role] || x.role} · ${x.harness === "codex-cli" ? "Codex" : "Claude"}` }),
+    el("td", { text: className(x.task_class) }),
+    el("td", { text: x.level_label ? `${x.level}: ${x.level_label}` : "–" }),
+    el("td", { text: String(x.samples) }),
+    el("td", { text: `${Math.round(x.first_pass_rate * 100)} %` }),
+    el("td", { text: String(x.avg_rounds) }),
+    el("td", { text: x.tokens_per_task != null ? x.tokens_per_task.toLocaleString("de-DE") : "nicht gemeldet" }),
+    el("td", { class: "small", text: x.models.join(", ") })));
+  return el("section", { class: "card" }, el("h2", { text: "Lernende Modellwahl" }),
+    el("p", { class: "muted small", text: t ? `Nach jeder abgeschlossenen oder an den Korrekturrunden gescheiterten Aufgabe zählt AIDO, ob sie beim ersten Review bestanden hat. Brauchten mindestens ${t.min_raise} Aufgaben einer Art auf einer Stufe auffällig oft Korrekturen (untere 95-%-Grenze ≥ ${Math.round(t.raise_bound * 100)} %), wählt AIDO künftig eine Stufe stärker; bestanden mindestens ${t.min_lower} nicht-sensible Aufgaben zuverlässig ohne Korrektur (≥ ${Math.round(t.lower_bound * 100)} %), eine Stufe sparsamer. Höchstens ±${t.max_offset} Stufen; Reviews sensibler Aufgaben nie unter die Mindeststufe; Reviewer und Planer werden nicht durch Lernen abgesenkt. Gilt nur für „Automatisch“.` : "" }),
+    toggle,
+    el("h3", { text: "Regeländerungen" }),
+    ruleRows.length ? el("table", { class: "table small" }, el("thead", {}, el("tr", {}, ...["Wann", "Bereich", "Stufen", "Grund", "Status", ""].map((h) => el("th", { text: h })))), el("tbody", {}, ...ruleRows))
+      : el("p", { class: "muted small", text: "Noch keine Regeländerung – dafür fehlen bisher genügend vergleichbare Ergebnisse." }),
+    rules.some((r) => r.status === "active" && r.delta !== 0) ? button("Alle gelernten Regeln zurücksetzen", () => reset(null), "small ghost") : null,
+    el("h3", { text: "Bisherige Ergebnisse je Aufgabenart und Stufe" }),
+    statRows.length ? el("table", { class: "table small" }, el("thead", {}, el("tr", {}, ...["Rolle", "Aufgabenart", "Stufe", "Anzahl", "ohne Korrektur", "Ø Runden", "Tokens je erledigter Aufgabe", "Modelle"].map((h) => el("th", { text: h })))), el("tbody", {}, ...statRows))
+      : el("p", { class: "muted small", text: "Noch keine abgeschlossenen Aufgaben gemessen." }));
 }
 
 async function checkModel(harness, modelId, effort) {

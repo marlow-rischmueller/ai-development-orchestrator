@@ -358,3 +358,61 @@ def test_prompt_says_whether_the_reviewer_can_open_files(tmp_path: Path) -> None
     assert "You cannot open files" in closed
     opened = review_prompt(ReviewRequest(**base))  # type: ignore[arg-type]
     assert "You can open files" in opened
+
+
+def test_glob_like_file_names_are_taken_literally(tmp_path: Path) -> None:
+    repo_path = make_repo(tmp_path / "r")
+    base = git(repo_path, "rev-parse", "HEAD")
+    (repo_path / "0.py").write_text("small = 1\n", encoding="utf-8")
+    (repo_path / "[0].py").write_text("big = 2\n", encoding="utf-8")
+    git(repo_path, "add", "-A")
+    git(repo_path, "commit", "-qm", "glob")
+    head = git(repo_path, "rev-parse", "HEAD")
+    repo = GitRepo(repo_path, hooks_dir=tmp_path / "hooks")
+    material = build_material(repo, base, head, inline=True)
+    diffs = {c.path: c.diff for c in material.changes}
+    assert "+big = 2" in diffs["[0].py"] and "small" not in diffs["[0].py"]
+    assert "+small = 1" in diffs["0.py"]
+
+
+def test_text_mentioning_a_binary_patch_is_still_text(tmp_path: Path) -> None:
+    repo, base, head = _repo_with_change(
+        tmp_path, "# Doku\n", "# Doku\nGIT binary patch\n", name="notes.md"
+    )
+    material = build_material(repo, base, head, inline=True)
+    assert material.complete and material.files[0].mode == "full"
+
+
+def test_checks_of_repeated_legacy_reviews_are_not_required(tmp_path: Path) -> None:
+    from engine_helpers import TEST_COMMANDS
+
+    env = make_env(tmp_path, review_check_ids=["lint"])
+    env.orchestrator.test_commands = {**TEST_COMMANDS, "lint": ("python", "-c", "pass")}
+    env.store.create_task(env.project_id, title="A", description="", acceptance="- a")
+    run = env.orchestrator.start_run(env.project_id)
+    for _ in range(20):
+        if env.task("T1").status is TaskStatus.REVIEWING:
+            break
+        env.orchestrator.tick(run.id)
+    task = env.task("T1")
+    env.store.add_review(
+        task_id=task.id,
+        run_id=run.id,
+        attempt=task.attempt,
+        reviewer_role="reviewer",
+        harness="mock-reviewer",
+        requested_model=None,
+        observed_model=None,
+        effort=None,
+        session_id=None,
+        reviewed_sha=task.head_sha or "",
+        verdict=Verdict.APPROVED,
+        summary="old review asking for lint",
+        findings=[],
+        profile="single-review",
+        settings_version=run.settings_version,
+        requested_checks=["lint"],
+    )
+    env.run_all()
+    task = env.task("T1")
+    assert task.status in (TaskStatus.COMPLETED, TaskStatus.INTEGRATED), task.status_reason

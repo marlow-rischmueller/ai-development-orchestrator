@@ -332,7 +332,7 @@ def test_quota_power_profiles_and_catalog(tmp_path: Path) -> None:
     assert quota["codex-cli"]["threshold"] == 90 and quota["codex-cli"]["pause"] is None
     assert "power" in api.client.get("/api/power").url.path
     profiles = api.client.get("/api/profiles").json()["profiles"]
-    assert set(profiles) == {"sparsam", "ausgewogen", "gruendlich"}
+    assert set(profiles) == {"automatisch", "sparsam", "ausgewogen", "gruendlich"}
     assert api.client.get("/api/catalog").json()["harnesses"] == []
     refused = api.client.post(
         "/api/catalog/check", json={"harness": "claude-code", "model": "sonnet"}
