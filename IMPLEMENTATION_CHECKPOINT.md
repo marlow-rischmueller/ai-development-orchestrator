@@ -3,9 +3,9 @@
 - Branch: `feat/phase4-github-selfdev` (from `feat/phase3-autonomy` @ `133b1cc`); `main` untouched
   (local and `origin/main` = `7f876b3`); `feat/phase3-autonomy` and `feat/autonomous-orchestrator`
   unchanged.
-- Tests: host `pytest` 556 passed, 28 skipped; sandbox environment A at real checkout depth 372
-  passed, 28 skipped, 184 deselected (6:04 min); environment B on the host 184 passed (one
-  unidentified failure in 1 of 5 runs, open); `ruff check .`, `ruff format --check src tests` clean.
+- Tests: host `pytest` 557 passed, 28 skipped; sandbox environment A at real checkout depth 372
+  passed, 28 skipped, 184 deselected (6:04 min); environment B on the host 185 passed (one
+  unidentified failure in 1 of 6 runs, open); `ruff check .`, `ruff format --check src tests` clean.
 
 ## Real GitHub integration test
 
@@ -40,7 +40,8 @@ always cut).
 
 | Review | Range | Result | Fixed in |
 |---|---|---|---|
-| P4-R1 | `133b1cc..211e8c9` | CHANGES_REQUESTED: 1 major (doc suggested another port as protection for environment B), 5 minor (per-task isolation in PR body, Markdown/HTML injection via titles, GUI merge button compared with the moved local tip, stuck "loading" state, missing evidence section); no merge bypass found; 115k tokens | see next commit |
+| P4-R1 | `133b1cc..211e8c9` | CHANGES_REQUESTED: 1 major (doc suggested another port as protection for environment B), 5 minor (per-task isolation in PR body, Markdown/HTML injection via titles, GUI merge button compared with the moved local tip, stuck "loading" state, missing evidence section); no merge bypass found; 115k tokens | `1e5f334` |
+| P4-R2 | `211e8c9..1e5f334` | targeted re-check: all 6 FIXED; 1 new minor (evidence intro called host runs sandbox runs); 46k tokens | next commit (wording, verified by reading) |
 
 # Implementation checkpoint – 2026-10-26 (expansion phase 3)
 

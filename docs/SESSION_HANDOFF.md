@@ -40,7 +40,7 @@ Read first in a new session, then `CLAUDE.md`, `IMPLEMENTATION_CHECKPOINT.md`,
 - E2 environment B stays manual (recommended).
 - E3 user-maintained "project rules for agents" (the worker does not load `CLAUDE.md`).
 - Stable instance not set up yet (`docs/SELF_DEVELOPMENT.md` section 4).
-- One unidentified failure in environment B (1 of 5 runs).
+- One unidentified failure in environment B (1 of 6 runs).
 - GitHub: successful *automatic* merge, protected branches, "changes requested" only simulated;
   no AIDO function to continue after the base branch moved on GitHub (manual resolution).
 - WSL2 isolation still a user decision.
