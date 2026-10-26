@@ -181,6 +181,7 @@ def test_launcher_switches_and_rolls_back_with_the_data_snapshot(tmp_path: Path)
     state = read_json(root / "update-state.json")
     assert state["result"] == "rolled_back" and "exit code 3" in state["reason"]
     assert inst.data()["current"] == "v1.1.0" and inst.data()["failed"] == "v1.2.0"
+    assert inst.data()["previous"] == "v1.0.0"  # never the failed version
     with closing(sqlite3.connect(db)) as conn, conn:
         rows = [r[0] for r in conn.execute("SELECT v FROM t")]
     assert rows == ["before update", "made with 1.1.0"]

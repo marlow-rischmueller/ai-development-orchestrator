@@ -201,6 +201,7 @@ class Launcher:
             # the database returns to the snapshot taken before the update.
             self.restore(Path(pending["restore_backup"]), data_dir)
             self.state(message=f"database restored from {pending['restore_backup']}")
+        before = install.get("previous")  # restored if the switch fails
         install.update({"current": target, "previous": current})
         install.pop("pending", None)
         write_json(self.install_file, install)
@@ -208,19 +209,20 @@ class Launcher:
             process = self.start(target)
         except OSError as exc:
             return self._rollback(
-                install, current, target, backup, data_dir, f"start failed: {exc}"
+                install, current, before, target, backup, data_dir, f"start failed: {exc}"
             )
         ok, detail = self.healthy(process, port, target)
         if ok:
             self.state(phase="done", result="succeeded", message=f"{target} is running ({detail})")
             return process
         self.stop(process)
-        return self._rollback(install, current, target, backup, data_dir, detail)
+        return self._rollback(install, current, before, target, backup, data_dir, detail)
 
     def _rollback(
         self,
         install: dict[str, Any],
         previous: str | None,
+        before: str | None,
         failed: str,
         backup: Path,
         data_dir: Path,
@@ -228,7 +230,8 @@ class Launcher:
     ) -> subprocess.Popen[bytes] | None:
         self.state(message=f"{failed} failed: {reason}; restoring {previous}")
         self.restore(backup, data_dir)
-        install.update({"current": previous, "previous": failed, "failed": failed})
+        # The failed version is never offered as "previous": the rollback target stays the same.
+        install.update({"current": previous, "previous": before, "failed": failed})
         write_json(self.install_file, install)
         if not previous:
             self.state(phase="done", result="failed", message="no previous version to return to")
