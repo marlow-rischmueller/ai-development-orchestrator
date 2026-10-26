@@ -637,6 +637,8 @@ class Orchestrator:
             self._start_task(run, task)
         except GitError as exc:
             self._setup_failure(run, task, f"Git: {exc} {exc.detail or ''}".strip())
+        except OSError as exc:
+            self._setup_failure(run, task, f"Dateisystem: {exc}")
         return True
 
     def _setup_failure(self, run: Run, task: Task, message: str) -> None:
@@ -1657,10 +1659,13 @@ class Orchestrator:
         if task.worktree_path:
             path = Path(task.worktree_path)
             try:
-                dirty = path.exists() and self._project_repo(run).at(path).is_dirty()
-                if dirty:
-                    # Changes after the reviewed commit (by someone, or an interrupted tool):
-                    # keep them and say where, never delete them automatically.
+                worktree = self._project_repo(run).at(path)
+                dirty = path.exists() and worktree.has_any_local_files()
+                # Git refuses the (non-forced) removal itself if something appears meanwhile.
+                project = self._project_repo(run)
+                if dirty or (path.exists() and not project.remove_clean_worktree(path)):
+                    # Changes after the reviewed commit (by someone, or an interrupted tool),
+                    # including ignored files: keep them and say where, never delete them.
                     self._event(
                         run,
                         task,
@@ -1669,8 +1674,6 @@ class Orchestrator:
                         "kept for you, nothing was deleted",
                         payload={"path": str(path)},
                     )
-                else:
-                    self._project_repo(run).remove_worktree(path)
             except GitError:
                 logger.info("could not remove worktree of %s", task.key)
 

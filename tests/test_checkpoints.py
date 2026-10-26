@@ -327,3 +327,39 @@ def test_task_setup_failures_are_bounded_and_explained(tmp_path: Path) -> None:
     assert task.status is TaskStatus.BLOCKED and "Permission denied" in (task.status_reason or "")
     retries = [e for e in env.store.events(run_id=run.id) if e.type == "technical_retry"]
     assert len(retries) == 2
+
+
+def test_completion_keeps_ignored_files_and_removes_clean_worktrees(tmp_path: Path) -> None:
+    env = make_env(tmp_path)
+    (env.repo / ".gitignore").write_text("*.local\n", encoding="utf-8")
+    git(env.repo, "add", ".gitignore")
+    git(env.repo, "commit", "-qm", "ignore")
+    for title in ("A", "B"):
+        env.store.create_task(env.project_id, title=title, description=title, acceptance="-")
+    env.orchestrator.start_run(env.project_id)
+    for _ in range(300):
+        if env.task("T1").status is TaskStatus.INTEGRATED:
+            break
+        env.service().run_until_idle(max_ticks=1)
+    keep = Path(env.task("T1").worktree_path or "")
+    (keep / "notes.local").write_text("ignored but mine", encoding="utf-8")
+    env.run_all()
+    assert (keep / "notes.local").read_text(encoding="utf-8") == "ignored but mine"
+    clean = Path(env.task("T2").worktree_path or "")
+    assert env.task("T2").status is TaskStatus.COMPLETED and not clean.exists()
+
+
+def test_filesystem_setup_errors_are_bounded_too(tmp_path: Path) -> None:
+    env = make_env(tmp_path, max_technical_retries=1)
+    env.store.create_task(env.project_id, title="A", description="a", acceptance="-")
+    env.orchestrator.start_run(env.project_id)
+
+    def broken(*_a, **_k):  # noqa: ANN002, ANN003, ANN202
+        raise FileExistsError("a file is in the way of data/worktrees")
+
+    env.orchestrator._start_task = broken  # type: ignore[method-assign]  # noqa: SLF001
+    for _ in range(6):
+        env.run_all()
+        env.clock.advance(hours=1)
+    task = env.task("T1")
+    assert task.status is TaskStatus.BLOCKED and "Dateisystem" in (task.status_reason or "")

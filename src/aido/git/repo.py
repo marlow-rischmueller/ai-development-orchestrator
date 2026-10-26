@@ -292,6 +292,23 @@ class GitRepo:
         path.parent.mkdir(parents=True, exist_ok=True)
         self.run("worktree", "add", "--detach", str(path), sha)
 
+    def has_any_local_files(self) -> bool:
+        """True if this worktree has modified, untracked *or ignored* files."""
+        out = self._out("status", "--porcelain", "--ignored=matching", "--untracked-files=all")
+        return bool(out.strip())
+
+    def remove_clean_worktree(self, path: Path) -> bool:
+        """Remove a (task) worktree without force; Git refuses if anything is in it.
+
+        Run from the main repository: on Windows a process cannot delete its own working
+        directory.
+        """
+        done = self.run("worktree", "remove", str(path), check=False)
+        self.run("worktree", "prune", check=False)
+        if done.returncode == 0 and path.is_dir() and not any(path.iterdir()):
+            path.rmdir()  # Windows may leave the empty folder behind
+        return done.returncode == 0
+
     def remove_worktree(self, path: Path) -> None:
         """Remove an AIDO-owned temporary worktree (detached review checkouts only)."""
         self.run("worktree", "remove", "--force", str(path), check=False)
