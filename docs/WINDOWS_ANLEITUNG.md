@@ -92,6 +92,17 @@ manuelles Schlafen stoppt die Arbeit trotzdem; „System & Hilfe“ zeigt Ihre S
   erforderlich“; „Antworten und fortsetzen“ plant die Aufgabe mit Ihrer Antwort neu ein.
 - **Limits**: Bei einem Nutzungslimit wartet AIDO bis zum gemeldeten Reset (Claude meldet ihn
   selbst; die Topbar zeigt die 5-Stunden-Auslastung) und macht dann allein weiter.
+- **Vorsorgliche Pause** (Einstellungen → „Kontingent-Vorsorge“, Standard 90 %): Erreicht das
+  5-Stunden- oder Wochenfenster von Claude oder Codex die Schwelle, startet AIDO keine neuen
+  Aufrufe dieses Anbieters mehr, beendet den laufenden Schritt sauber und macht nach dem Reset
+  selbstständig weiter – auch nach einem Neustart von AIDO. Codex' Stand fragt AIDO ohne
+  Modellaufruf ab („System & Hilfe“ → „Codex-Stand jetzt abfragen“); Claude meldet seinen Stand
+  bei jedem Aufruf. Ohne verlässliche Werte steht „nicht verfügbar“. Ein Plan, der über der
+  Schwelle angefordert wird, wird gespeichert und startet nach dem Reset von selbst.
+- **Zusätzliche Prüfungen** (Einstellungen → „Ablauf, Tests und Effizienz“): Pflichtprüfungen
+  (z. B. Lint) laufen bei jedem Commit; Prüfungen, die der Reviewer bei konkretem Zweifel
+  anfordern darf, führt AIDO lokal aus – ohne weiteren Modellaufruf. Alle Befehle müssen in
+  `config.yaml` unter `test_commands` stehen.
 
 ## 7. Nach dem Run
 
@@ -102,6 +113,22 @@ manuelles Schlafen stoppt die Arbeit trotzdem; „System & Hilfe“ zeigt Ihre S
   Änderungen in Ihrem Projektordner bricht AIDO ohne Änderung ab. Gepusht wird nichts.
 - **Git → Branches aufräumen** löscht nur AIDO-Branches, deren Inhalt schon im Basis- oder
   Integrationsbranch steckt.
+- **Git → Geprüfte Checkpoints**: zeigt den letzten getesteten und geprüften Stand und jeden
+  Checkpoint. „Hierher zurücksetzen“ (nur beim zuletzt beendeten Run) setzt den
+  Integrationsbranch mit Vorschau zurück, sichert den alten Stand und plant die betroffenen
+  Aufgaben neu ein. „Letzte Übernahme rückgängig machen“ stellt main wieder her, solange dort
+  nichts Neues dazukam.
+- **Git → GitHub** (optional, braucht `gh auth login` im Terminal): Stand abfragen, pushen,
+  einen Pull Request pro Run anlegen/aktualisieren und mergen – alles ohne KI-Aufruf und mit
+  Bestätigung. Gemergt wird nur der geprüfte Commit, nur bei grünen GitHub-Checks; ist main auf
+  GitHub geschützt, mergen Sie den PR dort selbst. Automatik (Sicherungs-Push, PR, Merge) nur,
+  wenn Sie sie in den Einstellungen einschalten.
+- **Berichte**: Nacht- (18–8 Uhr), Tages-, 24-Stunden- und 7-Tage-Bericht sowie die
+  **Projektübergabe** (Markdown für einen neuen Chat, JSON-Daten, Importdatei mit den offenen
+  Aufgaben) zum Herunterladen – ohne Protokolle, Zugangsdaten und persönliche Pfade.
+- **Vor dem Start**: Sind Aufgaben deutlich zu groß oder ohne Akzeptanzkriterien, fragt AIDO
+  vor einem echten Run einmal nach („Trotzdem starten“ oder im Board nachschärfen). Die Vorschau
+  beim Import und beim Plan zeigt dieselben Hinweise.
 
 ## 8. Fehlerbehebung
 

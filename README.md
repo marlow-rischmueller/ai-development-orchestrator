@@ -30,6 +30,18 @@ Windows 11:
 - Limits → wait and continue, login problems → `needs_user`, pause/resume/stop, night window,
   crash recovery via a scheduler lease, keep-awake while a run is active.
 
+Expansion phase 3 (branch `feat/phase3-autonomy`):
+
+- **Precautionary quota pause** (default 90 %) for Claude and Codex 5-hour/weekly windows with
+  automatic continuation after the reset; Codex usage read via `codex app-server` without a model
+  call; waiting plans resume by themselves.
+- **Independent verification**: mandatory extra checks and checks the reviewer may request, run
+  by AIDO on the exact commit (no extra model call); test output summaries.
+- **Optional GitHub**: push, one PR per run with evidence, guarded merge (atomic fast-forward of
+  the verified commit), opt-in automation – no model calls, the user's own `gh` login.
+- **Task quality hints** and **efficiency figures**; **verified checkpoints** with loss-free
+  restore; **day/night reports** and a privacy-friendly **project handoff**.
+
 Evidence and limitations: `IMPLEMENTATION_CHECKPOINT.md`. Daily use: `docs/WINDOWS_ANLEITUNG.md`.
 
 ## Requirements

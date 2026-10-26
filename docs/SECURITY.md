@@ -31,8 +31,8 @@
    integration head: after an explicit confirmation in the GUI, or automatically when the
    project enables `merge_mode: target` - for the base branch (e.g. `main`) only with the
    separate `allow_base_branch_update` permission. Deleting branches is limited to AIDO's own,
-   fully integrated branches after the user selected them. No push, force update, release or
-   deployment.
+   fully integrated branches after the user selected them. Remote actions only as described in
+   13; never force updates, releases or deployments.
 7. Enforce per-run timeouts, maximum retries, max tasks per run and cancellation. On usage
    limits wait (until the reset time the CLI reports, otherwise with a conservative backoff)
    instead of retrying. Respect provider policies.
@@ -53,6 +53,9 @@
       CLIs' credential files (opened, never read), writes outside the workspace, internet, DNS,
       a loopback listener, a child process. The run is refused unless every conclusive probe is
       blocked. The result is shown in the GUI.
+    - Sandboxed commands get TMP/TEMP/TMPDIR/HOME inside the (discarded) checkout and
+      `GIT_CONFIG_NOSYSTEM=1`: the sandbox's own temp folder and Git's system config are not
+      readable/writable there, and the real profile must stay out of reach anyway.
     - Limits: the agent CLIs themselves (Claude Code, Codex) run with the user's rights and are
       constrained by their own permission systems, not by the OS sandbox. Codex 0.164 cannot
       restrict reads in `codex exec`; therefore Codex never executes anything for isolated
@@ -61,3 +64,33 @@
       verified, isolated runs are blocked.
     - `isolation: none` is only allowed with the explicit "trusted local code" confirmation and
       is labelled "ohne Isolation" everywhere.
+    - A stronger OS boundary (WSL2 distribution without drive mounts/interop, Windows Sandbox,
+      containers) was evaluated in `docs/SANDBOX_EVALUATION_2026-10-26.md`; nothing was
+      installed (user decision pending). The Codex worker stays refused for isolated projects.
+13. GitHub (optional, `aido/engine/github.py`): push, one pull request per run and merge are done
+    by AIDO itself with the user's own `gh`/Git login - no model call, never inside an agent or
+    sandbox process (their environments contain no `*TOKEN*` variables). Pushes: only AIDO's own
+    branches (the base branch only after explicit confirmation), plain pushes (Git refuses
+    non-fast-forwards; no force), only to the repository that is displayed (separate push URLs
+    or `pushInsteadOf` rewrites are refused). Merge: only after explicit confirmation of the SHA
+    the user saw, or with both `github_auto_merge` and `allow_base_branch_update`; requires the
+    run's evidence for every integrated commit, PR head = integration head = remote branch,
+    remote base an ancestor, PR open/clean/no failing or pending checks/no changes requested.
+    The merge itself is an atomic fast-forward push of the verified commit (rejected by GitHub if
+    the base moved), so the result is byte for byte the tested tree. No `--admin`, no branch
+    deletion. Automations are off by default and recorded as events.
+14. Usage data (`aido/engine/quota.py`): only what the CLIs report - Claude's `rate_limit_event`
+    of the last call, Codex' `codex app-server` `account/rateLimits/read` (read-only, no model
+    call; AIDO never calls account-changing requests such as consuming reset credits, and keeps
+    no account id). Unknown values are shown as "nicht verfügbar", never estimated.
+15. Restoring (`aido/engine/checkpoints.py`): only AIDO's own integration branch of the latest
+    finished run, only to a verified checkpoint, with preview + confirmation, a backup ref, a
+    compare-and-set branch update and one database transaction (compensated on failure, finished
+    on recovery). Refused while the branch is checked out or when the commits are already in the
+    base branch. Undoing a local completion: only while the target still points at what AIDO
+    put there and is not checked out. Healing after crashes removes stale `index.lock` files
+    only of registered AIDO worktrees below the data directory.
+16. Reports and handoffs contain no logs, prompts or transcripts. Known secret formats,
+    credential assignments (`*_PASSWORD=...`), passwords in URLs, the project folder, the home
+    directory and other user-profile paths are replaced. This is pattern-based; the documents
+    say so and ask the user to check before sharing.

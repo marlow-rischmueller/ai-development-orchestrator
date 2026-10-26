@@ -104,11 +104,55 @@ reviewed (no unreviewed merge commits) and dependent tasks build on the last che
 continues from the previous run's integration head while that is not merged. Completion moves a
 target branch only by fast-forward (`update-ref` CAS, or `merge --ff-only` where the branch is
 checked out and clean), after explicit confirmation or with project permissions. Diverged targets
-are refused with an explanation. GitHub PRs are not created (no push) in this version.
+are refused with an explanation.
+
+GitHub is optional (`engine/github.py`): one PR per run from the integration branch (a PR per
+task would multiply remote actions without adding a check), body with tests/reviews per commit,
+merge as an atomic fast-forward push of the verified commit after AIDO re-checked evidence and
+GitHub's PR state. Manual GUI actions need no AI; automation (backup push per task, PR at run end,
+merge) is opt-in per project. Without a remote everything works locally as before.
 
 Parallel execution of independent tasks was evaluated: it would need merge commits (which then
 need new tests and a carried-over review) and spend subscription quota faster without saving
 tokens. AIDO therefore processes ready tasks sequentially and says so in the board.
+
+## Usage limits (expansion phase 3)
+
+`engine/quota.py`: before every agent call the scheduler asks whether the provider's 5-hour or
+weekly window is at or above the project's threshold (`claude_pause_percent`,
+`codex_pause_percent`, default 90 %). Claude's numbers come from the last call's
+`rate_limit_event`, Codex' are read freshly through `codex app-server` (no model call). A window
+counts only with utilization *and* a future reset time. If over the threshold the run goes to
+`waiting_limit` until reset + 2 min (a running call is never interrupted), survives restarts,
+re-checks run bounds (night window, deadline, max duration) when it wakes up and continues without
+user action. Planning requests over the threshold are saved and started by the scheduler after the
+reset. Real limit messages keep the earlier handling (reported reset time or backoff).
+
+## Verification
+
+Besides the project's test command, `extra_check_ids` (mandatory, every commit) and
+`review_check_ids` (the reviewer may request them in `requested_checks`) are allowlisted commands
+AIDO runs itself on a fresh checkout of exactly the reviewed SHA - local compute, no extra model
+call. All failures of one commit become one consolidated correction. The gate requires each check
+on that SHA; results survive interruptions. Output gets a short machine-made summary (pytest,
+unittest, Jest) next to the full log.
+
+## Task quality and efficiency
+
+`engine/quality.py` (no model): too large, missing/vague criteria, too short, near/exact
+duplicates - shown in import/plan previews; before a *real* run, tasks without criteria or clearly
+too large need one confirmation. `engine/metrics.py`: completion and first-pass rates, rounds,
+retries, time and calls per task, repeated reviews, tokens normalized per CLI (Codex input includes
+cache reads, Claude reports them separately) - every rate with its sample size, `None` when there
+is no basis.
+
+## Checkpoints, reports, handoff
+
+`engine/checkpoints.py`: verified checkpoints are the run base and each integrated task commit;
+restoring moves the latest finished run's integration branch back loss-free (backup ref, CAS, one
+DB transaction, recovery) and re-queues the undone tasks. `engine/handoff.py`: period reports
+(night 18-08, today, 24 h, 7 days) and a project handoff (Markdown + JSON + importable open tasks),
+scrubbed of secrets and personal paths.
 
 ## Isolation
 
