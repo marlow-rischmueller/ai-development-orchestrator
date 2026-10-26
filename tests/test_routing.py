@@ -1,0 +1,328 @@
+"""Provider-bound model/effort choice and learned routing rules."""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from pathlib import Path
+
+import pytest
+
+from aido.agents.catalog import HarnessInfo, ModelOption
+from aido.engine.learning import STATIC_OPTIONS, evaluate, wilson_lower
+from aido.engine.routing import (
+    AUTO,
+    Decision,
+    RoutingError,
+    TaskProfile,
+    decide,
+    level_of,
+    profile_task,
+    tier_of,
+)
+from aido.engine.scheduler import RunStartError
+from aido.models import CLAUDE_EFFORTS, CODEX_EFFORTS, RunState, TaskStatus
+
+from engine_helpers import make_env
+
+STANDARD = TaskProfile("standard", "normal")
+
+
+def _auto(role: str, harness: str, profile: TaskProfile = STANDARD, **kw: object) -> Decision:
+    values: dict[str, object] = {
+        "role": role,
+        "harness": harness,
+        "model_setting": AUTO,
+        "effort_setting": AUTO,
+        "options": STATIC_OPTIONS,
+        "profile": profile,
+    }
+    values.update(kw)
+    return decide(**values)  # type: ignore[arg-type]
+
+
+def test_tiers_come_from_the_cli_description_or_the_alias() -> None:
+    tiers = {o.id: tier_of(o).tier for o in STATIC_OPTIONS}
+    assert tiers == {
+        "haiku": 0,
+        "sonnet": 1,
+        "opus": 2,
+        "gpt-6-luna": 0,
+        "gpt-6.1-sol": 1,
+        "gpt-6-astra": 2,
+    }
+    older = ModelOption(
+        "codex-cli",
+        "gpt-5.6-sol",
+        "x",
+        "listed",
+        "s",
+        CODEX_EFFORTS,
+        None,
+        "",
+        "Older generation workhorse model.",
+        6,
+    )
+    assert tier_of(older).tier == 1 and not tier_of(older).current
+
+
+def test_profile_reads_size_criteria_files_and_risk() -> None:
+    small = profile_task("Tippfehler", "Text im README korrigieren", "- Wort richtig")
+    assert small.task_class == "simple/normal"
+    big = profile_task(
+        "Exporter",
+        "Geschätzte Größe: L\nRelevante Dateien: a.py, b.py",
+        "\n".join(f"- k{i}" for i in range(7)),
+    )
+    assert big.complexity == "complex"
+    risky = profile_task("Merge-Logik", "Fast-forward des Integrationsbranch", "- push nie force")
+    assert risky.risk == "sensitive"
+    by_path = profile_task("x", "y", "- z", changed_paths=["src/aido/sandbox/backend.py"])
+    assert by_path.risk == "sensitive"
+
+
+def test_worker_levels_follow_the_task_size() -> None:
+    claude = "claude-code"
+    assert (_auto("worker", claude).model, _auto("worker", claude).effort) == ("sonnet", "high")
+    simple = _auto("worker", claude, TaskProfile("simple", "normal"))
+    assert (simple.model, simple.effort) == ("sonnet", "medium")
+    complex_ = _auto("worker", claude, TaskProfile("complex", "normal"))
+    assert (complex_.model, complex_.effort) == ("sonnet", "xhigh")
+    hard = _auto("worker", claude, TaskProfile("complex", "sensitive"))
+    assert (hard.model, hard.effort) == ("opus", "high")
+    assert hard.selection == "auto" and hard.reasons
+
+
+def test_reviewer_of_risky_work_never_goes_below_the_floor() -> None:
+    codex = "codex-cli"
+    risky = TaskProfile("simple", "sensitive")
+    decision = _auto("reviewer", codex, risky, offset=-2, quota_percent=95)
+    assert decision.level is not None and decision.level >= 3
+    assert (decision.model, decision.effort) == ("gpt-6.1-sol", "high")
+    plain = _auto("reviewer", codex, TaskProfile("simple", "normal"))
+    assert (plain.model, plain.effort) == ("gpt-6.1-sol", "medium")
+
+
+def test_the_provider_is_never_switched() -> None:
+    only_codex = [o for o in STATIC_OPTIONS if o.harness == "codex-cli"]
+    with pytest.raises(RoutingError, match="nicht automatisch gewechselt"):
+        _auto("worker", "claude-code", options=only_codex)
+    for role in ("worker", "reviewer", "planner"):
+        for harness in ("claude-code", "codex-cli"):
+            assert _auto(role, harness).harness == harness
+            assert _auto(role, harness).model in {
+                o.id for o in STATIC_OPTIONS if o.harness == harness
+            }
+
+
+def test_manual_values_have_priority_and_are_checked() -> None:
+    manual = _auto("worker", "claude-code", model_setting="opus", effort_setting="max")
+    assert (manual.model, manual.effort, manual.selection) == ("opus", "max", "manual")
+    with pytest.raises(RoutingError, match="Anbieter bleibt Ihre Vorgabe"):
+        _auto("worker", "claude-code", model_setting="gpt-6.1-sol", effort_setting="high")
+    fixed_model = _auto("worker", "claude-code", model_setting="haiku")
+    assert (
+        fixed_model.model == "haiku" and fixed_model.effort == "xhigh"
+    )  # weaker model, more effort
+    fixed_effort = _auto("worker", "codex-cli", effort_setting="low")
+    assert fixed_effort.effort == "low" and fixed_effort.model == "gpt-6-astra"
+
+
+def test_bounds_quota_and_learned_offsets() -> None:
+    capped = _auto(
+        "worker", "claude-code", TaskProfile("complex", "sensitive"), max_effort="medium"
+    )
+    assert capped.effort in ("low", "medium")
+    only_sonnet = _auto(
+        "worker", "claude-code", TaskProfile("complex", "sensitive"), allowed_models=["sonnet"]
+    )
+    assert only_sonnet.model == "sonnet"
+    saving = _auto("worker", "claude-code", quota_percent=80)
+    assert (saving.model, saving.effort) == ("sonnet", "medium")
+    assert any("Kontingent" in r for r in saving.reasons)
+    raised = _auto("worker", "claude-code", offset=1, rule_reason="4 von 4 korrigiert")
+    assert (raised.model, raised.effort) == ("sonnet", "xhigh")
+    assert any("gelernte Regel" in r for r in raised.reasons)
+    # Automatic choices never use the open-ended efforts.
+    for offset in range(-2, 3):
+        for profile in ("simple", "standard", "complex"):
+            d = _auto("worker", "codex-cli", TaskProfile(profile, "sensitive"), offset=offset)
+            assert d.effort not in ("max", "ultra")
+
+
+def test_corrections_keep_the_model_and_raise_the_effort_in_the_last_round() -> None:
+    first = _auto("worker", "claude-code")
+    again = _auto("worker", "claude-code", previous=first)
+    assert (again.model, again.effort) == (first.model, first.effort)
+    last = _auto("worker", "claude-code", previous=first, escalate=True)
+    assert last.model == first.model and last.effort == "xhigh"
+
+
+def test_levels_map_combinations_onto_one_scale() -> None:
+    assert level_of(1, "high") == 3
+    assert level_of(2, "high") == 5
+    assert level_of(0, "low") == 0
+    assert level_of(None, "high") is None
+
+
+def test_wilson_bound_and_rule_evaluation() -> None:
+    assert wilson_lower(4, 4) == pytest.approx(0.51, abs=0.01)
+    assert wilson_lower(3, 4) < 0.4 < wilson_lower(5, 6)
+
+    def outcomes(kinds: str, level: int = 3) -> list[dict[str, object]]:
+        names = {"f": "first_pass", "c": "corrected", "b": "blocked"}
+        return [
+            {
+                "outcome": names[k],
+                "level": level,
+                "correction_rounds": 0 if k == "f" else 1,
+                "model": "sonnet",
+                "effort": "high",
+                "tokens": 1000,
+            }
+            for k in kinds
+        ]
+
+    raise_ = evaluate(
+        role="worker", profile=STANDARD, offset=0, outcomes=outcomes("cccc"), lowered_last=False
+    )
+    assert raise_ is not None and raise_.offset == 1 and "4 von 4" in raise_.reason
+    assert (
+        evaluate(
+            role="worker", profile=STANDARD, offset=0, outcomes=outcomes("fccc"), lowered_last=False
+        )
+        is None
+    )
+    lower = evaluate(
+        role="worker", profile=STANDARD, offset=0, outcomes=outcomes("ffffff"), lowered_last=False
+    )
+    assert lower is not None and lower.offset == -1
+    risky = TaskProfile("standard", "sensitive")
+    assert (
+        evaluate(
+            role="worker", profile=risky, offset=0, outcomes=outcomes("ffffff"), lowered_last=False
+        )
+        is None
+    )
+    # Too few samples: no conclusion from single cases.
+    assert (
+        evaluate(
+            role="worker", profile=STANDARD, offset=0, outcomes=outcomes("ccc"), lowered_last=False
+        )
+        is None
+    )
+    back = evaluate(
+        role="worker", profile=STANDARD, offset=-1, outcomes=outcomes("ccf", 2), lowered_last=True
+    )
+    assert back is not None and back.offset == 0 and "zurückgenommen" in back.reason
+
+
+# --- engine -----------------------------------------------------------------------------
+
+
+def _auto_env(tmp: Path, **settings: object):  # noqa: ANN202 - test helper
+    return make_env(
+        tmp,
+        worker_model="auto",
+        worker_effort="auto",
+        reviewer_model="auto",
+        reviewer_effort="auto",
+        **settings,
+    )
+
+
+def test_engine_records_choice_reasons_and_learns_a_stronger_level(tmp_path: Path) -> None:
+    env = _auto_env(tmp_path)
+    for n in range(5):
+        env.store.create_task(
+            env.project_id,
+            title=f"Aufgabe {n}",
+            description="Kleine Änderung. [mock-review:changes=1]",
+            acceptance="- Ergebnis stimmt",
+        )
+    env.orchestrator.start_run(env.project_id)
+    env.run_all()
+    calls = [
+        c for c in env.store.list_agent_calls() if c.role == "worker" and c.kind == "implement"
+    ]
+    assert len(calls) == 5
+    first, last = Decision.from_json(calls[0].routing), Decision.from_json(calls[-1].routing)
+    assert first is not None and last is not None
+    assert first.harness == "claude-code" and first.selection == "auto" and first.reasons
+    assert first.task_class == "simple/normal"
+    # After 4 of 4 tasks needed a correction, the class starts one level higher.
+    assert last.offset == 1 and (last.level or 0) > (first.level or 0)
+    rules = env.orchestrator.routing.store.rules(status="active")
+    assert len(rules) == 1 and rules[0]["delta"] == 1 and rules[0]["evidence"]["samples"] == 4
+    events = [e for e in env.store.events() if e.type == "routing_rule_changed"]
+    assert events
+    # User correction: reset brings the offset back and restarts the evidence window.
+    assert env.orchestrator.routing.reset(None, env.project_id) == 1
+    active = env.orchestrator.routing.store.active_offset("worker", "claude-code", "simple/normal")
+    assert active is not None and active["delta"] == 0 and active["origin"] == "user"
+    summary = env.orchestrator.routing.summary()
+    assert summary["stats"] and summary["stats"][0]["samples"] >= 4
+
+
+def test_learning_can_be_switched_off(tmp_path: Path) -> None:
+    env = _auto_env(tmp_path, routing_learning=False)
+    for n in range(4):
+        env.store.create_task(
+            env.project_id, title=f"A{n}", description="[mock-review:changes=1]", acceptance="- a"
+        )
+    env.orchestrator.start_run(env.project_id)
+    env.run_all()
+    assert env.orchestrator.routing.store.rules() == []
+    assert len(env.orchestrator.routing.store.outcomes()) == 4  # still measured
+
+
+def test_task_exception_overrides_the_project_setting(tmp_path: Path) -> None:
+    env = _auto_env(tmp_path)
+    task = env.store.create_task(env.project_id, title="A", description="", acceptance="- a")
+    env.orchestrator.routing.store.set_task_routing(
+        task.id, {"worker": {"model": "opus", "effort": "low"}}
+    )
+    env.orchestrator.start_run(env.project_id)
+    env.run_all()
+    [call] = [c for c in env.store.list_agent_calls() if c.role == "worker"]
+    assert (call.requested_model, call.effort) == ("opus", "low")
+    assert call.routing and call.routing["selection"] == "task"
+
+
+@dataclass
+class _Catalog:
+    infos: list[HarnessInfo]
+
+    def harnesses(self) -> list[HarnessInfo]:
+        return self.infos
+
+
+def _codex_only_catalog() -> _Catalog:
+    codex = HarnessInfo("codex-cli", "Codex CLI", True, efforts=CODEX_EFFORTS)
+    codex.models.append(
+        ModelOption("codex-cli", "gpt-6.1-sol", "s", "listed", "c", ("low", "medium", "high"))
+    )
+    claude = HarnessInfo("claude-code", "Claude Code", True, efforts=CLAUDE_EFFORTS)
+    claude.models.append(ModelOption("claude-code", "sonnet", "s", "failed", "c", CLAUDE_EFFORTS))
+    return _Catalog([claude, codex])
+
+
+def test_no_usable_model_of_the_chosen_provider_stops_instead_of_switching(tmp_path: Path) -> None:
+    env = _auto_env(tmp_path, agent_mode="real", allow_real=True)
+    env.orchestrator.catalog = _codex_only_catalog()
+    env.store.create_task(env.project_id, title="A", description="", acceptance="- a")
+    with pytest.raises(RunStartError, match="nicht automatisch gewechselt"):
+        env.orchestrator.start_run(env.project_id)
+
+
+def test_model_disappearing_mid_run_pauses_for_the_user(tmp_path: Path) -> None:
+    env = _auto_env(tmp_path, agent_mode="real", allow_real=True)
+    env.store.create_task(env.project_id, title="A", description="", acceptance="- a")
+    run = env.orchestrator.start_run(env.project_id)
+    env.orchestrator.catalog = _codex_only_catalog()  # Claude models fail after the start
+    for _ in range(10):
+        env.orchestrator.tick(run.id)
+    run = env.store.get_run(run.id)
+    assert run.state is RunState.NEEDS_USER
+    assert "nicht automatisch gewechselt" in (run.state_reason or "")
+    assert env.task("T1").status is TaskStatus.IMPLEMENTING
+    assert not [c for c in env.store.list_agent_calls() if c.harness == "codex-cli"]

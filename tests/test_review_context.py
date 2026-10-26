@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -166,7 +167,17 @@ def _gate(review: ReviewRecord) -> str:
 
 def test_gate_refuses_approval_without_complete_context() -> None:
     assert _gate(_review(context_complete=True, coverage={"complete": True})) == "approved"
-    assert _gate(_review()) == "approved"  # legacy record without statements
+    # No proof of a complete review: legacy records, answers without the statement, a "yes"
+    # that still names missing parts, AIDO's own incomplete record.
+    assert _gate(_review()) == "blocked"
+    assert _gate(_review(coverage={"complete": True})) == "blocked"
+    assert _gate(_review(context_complete=True)) == "blocked"
+    assert (
+        _gate(
+            _review(context_complete=True, missing_context=("a.py:1",), coverage={"complete": True})
+        )
+        == "blocked"
+    )
     assert _gate(_review(context_complete=False, missing_context=("a.py:1-9",))) == "blocked"
     assert _gate(_review(context_complete=True, coverage={"complete": False})) == "blocked"
 
@@ -220,3 +231,130 @@ def test_engine_does_not_ask_for_approval_of_an_unreviewable_diff(tmp_path: Path
     assert env.reviewer.requests == []
     events = [e for e in env.store.events(task_id=task.id) if e.type == "review_incomplete"]
     assert events and events[0].payload["coverage"]["omitted_diffs"] == ["huge.txt"]
+
+
+def test_binary_changes_other_than_media_make_the_review_incomplete(tmp_path: Path) -> None:
+    repo_path = make_repo(tmp_path / "r")
+    base = git(repo_path, "rev-parse", "HEAD")
+    (repo_path / ".gitattributes").write_text("hidden.py binary\n", encoding="utf-8")
+    (repo_path / "hidden.py").write_text("import os\nos.system('evil')\n", encoding="utf-8")
+    (repo_path / "logo.png").write_bytes(b"\x89PNG\r\n\x1a\n" + bytes(range(256)))
+    git(repo_path, "add", "-A")
+    git(repo_path, "commit", "-qm", "binary")
+    head = git(repo_path, "rev-parse", "HEAD")
+    repo = GitRepo(repo_path, hooks_dir=tmp_path / "hooks")
+    material = build_material(repo, base, head, inline=True)
+    modes = {f.path: f.mode for f in material.files}
+    assert modes["hidden.py"] == "binary" and modes["logo.png"] == "binary"
+    assert material.unreviewable == ["hidden.py"]  # the image alone would be fine
+    assert not material.complete and material.coverage()["unreviewable"] == ["hidden.py"]
+
+
+def test_non_ascii_paths_are_read_verbatim(tmp_path: Path) -> None:
+    repo, base, head = _repo_with_change(tmp_path, "x = 1\n", "x = 2\n", name="grüße ä.py")
+    material = build_material(repo, base, head, inline=True)
+    [file] = material.files
+    assert file.path == "grüße ä.py"
+    assert file.mode == "full" and file.text == "x = 2\n"
+    assert material.complete and material.changes[0].diff
+
+
+def test_reload_is_not_used_to_drop_blocking_findings(tmp_path: Path) -> None:
+    from aido.engine.scheduler import _reload_wanted
+    from aido.models import Finding
+
+    blocking = Finding(severity="high", file="a.py", line=1, title="t", explanation="e")
+    review = _review(
+        context_complete=False, missing_context=("a.py:1-5",), coverage={"complete": True}
+    )
+    assert _reload_wanted([review]) == ("a.py:1-5",)
+    assert _reload_wanted([replace(review, findings=[blocking])]) == ()
+    assert _reload_wanted([review, review]) == ()  # one reload per commit
+
+
+def test_checks_requested_before_a_reload_still_run(tmp_path: Path) -> None:
+    from engine_helpers import TEST_COMMANDS, ScriptedReviewer
+
+    class FirstAsksForLint(ScriptedReviewer):
+        def review(self, request):  # noqa: ANN001, ANN202 - test double
+            result = super().review(request)
+            if not request.reload_sections:
+                return replace(result, requested_checks=("lint",))
+            return result
+
+    reviewer = FirstAsksForLint()
+    env = make_env(tmp_path, reviewer=reviewer, review_check_ids=["lint"])
+    env.orchestrator.test_commands = {**TEST_COMMANDS, "lint": ("python", "-c", "pass")}
+    env.store.create_task(
+        env.project_id, title="A", description="[mock-review:incomplete-once]", acceptance="- a"
+    )
+    env.orchestrator.start_run(env.project_id)
+    env.run_all()
+    task = env.task("T1")
+    assert task.status in (TaskStatus.COMPLETED, TaskStatus.INTEGRATED), task.status_reason
+    checks = [t.command_id for t in env.store.test_executions(task_id=task.id)]
+    assert "lint" in checks
+
+
+def test_reviews_without_coverage_record_are_repeated(tmp_path: Path) -> None:
+    env = make_env(tmp_path)
+    env.store.create_task(env.project_id, title="A", description="", acceptance="- a")
+    run = env.orchestrator.start_run(env.project_id)
+    task = env.task("T1")
+    for _ in range(20):
+        if env.task("T1").status is TaskStatus.REVIEWING:
+            break
+        env.orchestrator.tick(run.id)
+    task = env.task("T1")
+    # An approval recorded before coverage existed (e.g. by the previous AIDO version).
+    env.store.add_review(
+        task_id=task.id,
+        run_id=run.id,
+        attempt=task.attempt,
+        reviewer_role="reviewer",
+        harness="mock-reviewer",
+        requested_model=None,
+        observed_model=None,
+        effort=None,
+        session_id=None,
+        reviewed_sha=task.head_sha or "",
+        verdict=Verdict.APPROVED,
+        summary="old",
+        findings=[],
+        profile="single-review",
+        settings_version=run.settings_version,
+    )
+    env.run_all()
+    assert env.task("T1").status in (TaskStatus.COMPLETED, TaskStatus.INTEGRATED)
+    assert len(env.reviewer.requests) == 1  # a fresh, complete review was made
+
+
+def test_isolated_codex_never_reads_repository_instruction_files() -> None:
+    from aido.agents.codex import CodexReviewer
+
+    reviewer = CodexReviewer(command=["codex"], env={})
+    reviewer.features = lambda: frozenset({"shell_tool"})  # type: ignore[method-assign]
+    for isolation in ("sandbox", "none"):
+        argv = reviewer.sandbox_args(isolation, "read")
+        assert "project_doc_max_bytes=0" in argv
+
+
+def test_prompt_says_whether_the_reviewer_can_open_files(tmp_path: Path) -> None:
+    base = {
+        "task_key": "T1",
+        "title": "t",
+        "description": "",
+        "acceptance": "",
+        "checkout": tmp_path,
+        "base_sha": "a",
+        "sha": "b",
+        "diff": "",
+        "diff_truncated": False,
+        "attempt": 1,
+        "test_summary": "ok",
+        "coverage_manifest": "- a.py: nur Diff",
+    }
+    closed = review_prompt(ReviewRequest(**base, can_read_files=False))  # type: ignore[arg-type]
+    assert "You cannot open files" in closed
+    opened = review_prompt(ReviewRequest(**base))  # type: ignore[arg-type]
+    assert "You can open files" in opened

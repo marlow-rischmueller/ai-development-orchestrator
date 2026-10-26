@@ -455,8 +455,15 @@ def test_effort_must_match_the_chosen_cli() -> None:
     ProjectSettings(worker_harness="codex-cli", worker_effort="minimal")
     with pytest.raises(ValueError, match="not supported by Claude Code"):
         ProjectSettings(worker_harness="claude-code", worker_effort="minimal")
+    with pytest.raises(ValueError, match="not supported by Claude Code"):
+        ProjectSettings(worker_harness="claude-code", worker_effort="ultra")
     with pytest.raises(ValueError, match="not supported by Codex CLI"):
-        ProjectSettings(reviewer_harness="codex-cli", reviewer_effort="max")
+        ProjectSettings(reviewer_harness="codex-cli", reviewer_effort="extreme")
+    # codex-cli 0.164 reports max/ultra for its current models; "auto" lets AIDO choose.
+    ProjectSettings(reviewer_harness="codex-cli", reviewer_effort="max")
+    ProjectSettings(worker_model="auto", worker_effort="auto")
+    with pytest.raises(ValueError, match="highest automatic effort"):
+        ProjectSettings(worker_harness="claude-code", worker_auto_max_effort="ultra")
 
 
 def test_prompts_ask_reviewer_not_to_rerun_tests_and_show_increment(tmp_path: Path) -> None:

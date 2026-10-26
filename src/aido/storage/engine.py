@@ -115,6 +115,7 @@ class AgentCallRecord:
     stream_path: str | None = None
     usage: dict[str, Any] | None = None
     duration_seconds: float | None = None
+    routing: dict[str, Any] | None = None  # aido.engine.routing.Decision.to_json()
 
 
 def utcnow() -> datetime:
@@ -147,6 +148,10 @@ class EngineStore:
 
     def __init__(self, database: Database) -> None:
         self._database = database
+
+    @property
+    def database(self) -> Database:
+        return self._database
 
     @contextmanager
     def _tx(self) -> Iterator[sqlite3.Connection]:
@@ -729,6 +734,7 @@ class EngineStore:
         log_path: str | None = None,
         kind: str | None = None,
         stream_path: str | None = None,
+        routing: Mapping[str, Any] | None = None,
         now: datetime | None = None,
     ) -> tuple[AgentCallRecord, bool]:
         """Insert a ``running`` call unless the key exists; return (record, created)."""
@@ -743,7 +749,8 @@ class EngineStore:
             conn.execute(
                 "INSERT INTO agent_calls (id, run_id, task_id, idempotency_key, role, harness, "
                 "requested_model, effort, session_id, status, log_path, started_at, kind, "
-                "stream_path) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'running', ?, ?, ?, ?)",
+                "stream_path, routing_json) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'running', ?, ?, ?, "
+                "?, ?)",
                 (
                     call_id,
                     run_id,
@@ -758,6 +765,7 @@ class EngineStore:
                     _ts(now),
                     kind,
                     stream_path,
+                    json.dumps(dict(routing), ensure_ascii=False) if routing else None,
                 ),
             )
             row = conn.execute("SELECT * FROM agent_calls WHERE id = ?", (call_id,)).fetchone()
@@ -1209,6 +1217,7 @@ class EngineStore:
         status: str = "running",
         resume_at: datetime | None = None,
         error: str | None = None,
+        routing: Mapping[str, Any] | None = None,
         now: datetime | None = None,
     ) -> dict[str, Any]:
         now = now or utcnow()
@@ -1224,8 +1233,8 @@ class EngineStore:
                 raise ConflictError("a plan is already being created for this project")
             conn.execute(
                 "INSERT INTO plans (id, project_id, status, request_text, context_text, harness, "
-                "requested_model, effort, created_at, updated_at, resume_at, error) "
-                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                "requested_model, effort, created_at, updated_at, resume_at, error, "
+                "routing_json) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 (
                     plan_id,
                     project_id,
@@ -1239,6 +1248,7 @@ class EngineStore:
                     _ts(now),
                     _ts(resume_at) if resume_at else None,
                     error,
+                    json.dumps(dict(routing), ensure_ascii=False) if routing else None,
                 ),
             )
         return self.get_plan(plan_id)
@@ -1716,6 +1726,7 @@ def _call_from_row(row: sqlite3.Row) -> AgentCallRecord:
         stream_path=row["stream_path"],
         usage=json.loads(row["usage_json"]) if row["usage_json"] else None,
         duration_seconds=row["duration_seconds"],
+        routing=json.loads(row["routing_json"]) if row["routing_json"] else None,
     )
 
 
@@ -1766,7 +1777,7 @@ def _review_from_row(row: sqlite3.Row) -> ReviewRecord:
 
 def _plan_from_row(row: sqlite3.Row) -> dict[str, Any]:
     data = dict(row)
-    for name in ("result", "usage", "applied_keys"):
+    for name in ("result", "usage", "applied_keys", "routing"):
         raw = data.pop(f"{name}_json")
         data[name] = json.loads(raw) if raw else None
     return data

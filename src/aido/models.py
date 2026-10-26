@@ -14,7 +14,10 @@ from pydantic import BaseModel, ConfigDict, Field, StrictBool, field_validator, 
 SAFE_TOKEN_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:\-\[\]]{0,63}")
 COMMAND_ID_RE = re.compile(r"[a-z0-9][a-z0-9_\-]{0,39}")
 CLAUDE_EFFORTS = ("low", "medium", "high", "xhigh", "max")
-CODEX_EFFORTS = ("minimal", "low", "medium", "high", "xhigh")
+# Model/effort value that lets AIDO choose within the role's provider (aido.engine.routing).
+AUTO = "auto"
+# Union of what codex-cli 0.164 reports per model (the catalog narrows it per model).
+CODEX_EFFORTS = ("minimal", "low", "medium", "high", "xhigh", "max", "ultra")
 
 
 class TaskStatus(StrEnum):
@@ -162,6 +165,16 @@ class ProjectSettings(BaseModel):
     planner_harness: Harness = "claude-code"
     planner_model: str = "sonnet"
     planner_effort: str = "high"
+    # Bounds of the automatic choice ("auto" model/effort) within each role's provider:
+    # allowed models (empty = every usable model of the provider) and the highest effort.
+    worker_auto_models: list[str] = Field(default_factory=list, max_length=20)
+    worker_auto_max_effort: str = ""
+    reviewer_auto_models: list[str] = Field(default_factory=list, max_length=20)
+    reviewer_auto_max_effort: str = ""
+    planner_auto_models: list[str] = Field(default_factory=list, max_length=20)
+    planner_auto_max_effort: str = ""
+    # Learn from finished tasks which strength level a task class needs (aido.engine.learning).
+    routing_learning: StrictBool = True
     # Corrections continue the worker's previous CLI session (keeps its context).
     resume_worker_session: StrictBool = True
     # The worker may run the approved tests itself (inside the sandbox when isolated).
@@ -199,12 +212,28 @@ class ProjectSettings(BaseModel):
             raise ValueError("model name may only contain letters, digits and . _ : - [ ]")
         return value
 
+    @field_validator("worker_auto_models", "reviewer_auto_models", "planner_auto_models")
+    @classmethod
+    def _safe_models(cls, value: list[str]) -> list[str]:
+        for model in value:
+            if not SAFE_TOKEN_RE.fullmatch(model) or model == AUTO:
+                raise ValueError("model name may only contain letters, digits and . _ : - [ ]")
+        return value
+
     @model_validator(mode="after")
     def _efforts_match_harness(self) -> ProjectSettings:
         for role in ROLES:
             harness = getattr(self, f"{role}_harness")
             effort = getattr(self, f"{role}_effort")
             allowed = HARNESS_EFFORTS[harness]
+            ceiling = getattr(self, f"{role}_auto_max_effort")
+            if ceiling and ceiling not in allowed:
+                raise ValueError(
+                    f"{role} highest automatic effort {ceiling!r} is not offered by "
+                    f"{HARNESS_LABELS[harness]}"
+                )
+            if effort == AUTO:
+                continue
             if effort not in allowed:
                 raise ValueError(
                     f"{role} effort {effort!r} is not supported by {HARNESS_LABELS[harness]}; "
@@ -364,10 +393,17 @@ class ReviewRecord:
 
     @property
     def fully_covered(self) -> bool:
-        """False when AIDO or the reviewer reported that something needed was missing."""
-        if self.context_complete is False:
-            return False
-        return not (self.coverage is not None and not self.coverage.get("complete", False))
+        """True only with AIDO's complete coverage record and the reviewer's explicit "yes".
+
+        Records without them (written before coverage existed, or an answer without the
+        statement) are no proof that the reviewer saw the whole change.
+        """
+        return (
+            self.context_complete is True
+            and not self.missing_context
+            and self.coverage is not None
+            and self.coverage.get("complete") is True
+        )
 
 
 @dataclass(frozen=True)

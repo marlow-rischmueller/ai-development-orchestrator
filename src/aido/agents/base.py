@@ -115,6 +115,7 @@ class ReviewRequest:
     # For re-reviews: the previously reviewed commit and the change since then.
     previous_sha: str | None = None
     incremental_diff: str | None = None
+    incremental_truncated: bool = False
     test_output: str = ""
     # Full text of the changed files, for reviewers that cannot read files themselves.
     file_contents: tuple[tuple[str, str], ...] = ()
@@ -132,6 +133,8 @@ class ReviewRequest:
     project_rules: str = ""
     # What the reviewer has in front of it (aido.engine.review_context), one line per file.
     coverage_manifest: str = ""
+    # False for reviewers that cannot open files (isolated Codex without a shell).
+    can_read_files: bool = True
     # Context the reviewer asked for in the previous call of this commit: (heading, text).
     reload_sections: tuple[tuple[str, str], ...] = ()
     reload_unresolved: tuple[str, ...] = ()

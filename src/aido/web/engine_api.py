@@ -32,6 +32,7 @@ from aido.engine.narrative import STATE_LABELS, describe, harness, reason_de
 from aido.engine.overview import agent_lanes, attention, board, quota, usage_totals
 from aido.engine.planning import PlanningService
 from aido.engine.report import build_report, render_markdown
+from aido.engine.routing import RoutingError
 from aido.engine.scheduler import Orchestrator, QualityStop, RunStartError
 from aido.engine.service import LEASE_SCOPE, SchedulerService
 from aido.git.repo import GitError
@@ -322,6 +323,8 @@ def call_out(call: Any, keys: dict[str, str]) -> dict[str, Any]:
         "duration_seconds": call.duration_seconds,
         "usage": call.usage,
         "has_output": bool(call.stream_path and Path(call.stream_path).is_file()),
+        # Provider (the user's setting), model/effort and why (aido.engine.routing).
+        "routing": call.routing,
     }
 
 
@@ -577,13 +580,10 @@ def engine_router(
         warnings = []
         if settings.agent_mode == "real" and orchestrator.catalog is not None:
             for role in ("worker", "reviewer", "planner"):
-                problem = orchestrator.catalog.check_selection(
-                    getattr(settings, f"{role}_harness"),
-                    getattr(settings, f"{role}_model"),
-                    getattr(settings, f"{role}_effort"),
-                )
-                if problem:
-                    warnings.append(f"{FIELD_LABELS[f'{role}_model']}: {problem}")
+                try:
+                    orchestrator.routing.preview(settings, role)
+                except RoutingError as exc:
+                    warnings.append(f"{FIELD_LABELS[f'{role}_model']}: {exc}")
         return {"version": version, "settings": settings.model_dump(), "warnings": warnings}
 
     # --- tasks -------------------------------------------------------------------------

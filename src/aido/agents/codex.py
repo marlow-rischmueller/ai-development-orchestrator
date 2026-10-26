@@ -142,7 +142,10 @@ class _CodexBase:
 
     def sandbox_args(self, isolation: str, access: str) -> list[str]:
         mode = "workspace-write" if access == "write" else "read-only"
-        argv = ["--sandbox", mode, "-c", 'approval_policy="never"']
+        # project_doc_max_bytes=0: Codex must not read AGENTS.md (or fallback files) from the
+        # repository as instructions; only the user's approved project rules count (verified
+        # live with a canary AGENTS.md, codex-cli 0.164).
+        argv = ["--sandbox", mode, "-c", 'approval_policy="never"', "-c", "project_doc_max_bytes=0"]
         known = self.features()
         for name in EXTRA_TOOLS:
             if name in known:

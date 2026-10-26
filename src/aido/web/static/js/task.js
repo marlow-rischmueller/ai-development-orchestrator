@@ -199,10 +199,15 @@ function coverageLine(review) {
     const files = cov.files || [];
     const excerpts = files.filter((f) => f.mode === "excerpt");
     const own = files.filter((f) => f.mode === "diff-only" && f.reason.includes("selbst"));
-    if (!cov.complete) parts.push(`Diffs fehlen: ${(cov.omitted_diffs || []).join(", ")}`);
-    else if (excerpts.length) parts.push(`alle Änderungen gezeigt; ${excerpts.length} große Datei(en) als Ausschnitte (${excerpts.map((f) => f.path + " Z. " + f.ranges.map((r) => r.join("-")).join(", ")).join("; ")})`);
-    else if (own.length) parts.push("alle Änderungen gezeigt; Reviewer liest Dateien selbst");
-    else parts.push("alle Änderungen und Dateien vollständig gezeigt");
+    const diffOnly = files.filter((f) => f.mode === "diff-only" && !f.reason.includes("selbst"));
+    const full = files.filter((f) => f.mode === "full");
+    if ((cov.omitted_diffs || []).length) parts.push(`Diffs fehlen: ${cov.omitted_diffs.join(", ")}`);
+    if ((cov.unreviewable || []).length) parts.push(`nicht prüfbar: ${cov.unreviewable.join(", ")}`);
+    if (cov.complete) parts.push("alle Änderungen als Diff gezeigt");
+    if (full.length) parts.push(`${full.length} Datei(en) vollständig`);
+    if (excerpts.length) parts.push(`${excerpts.length} große Datei(en) als Ausschnitte (${excerpts.map((f) => f.path + " Z. " + f.ranges.map((r) => r.join("-")).join(", ")).join("; ")})`);
+    if (diffOnly.length) parts.push(`${diffOnly.length} Datei(en) nur als Diff (${diffOnly.map((f) => f.path).join(", ")})`);
+    if (own.length) parts.push("Reviewer liest die Dateien selbst");
     if ((cov.reload_sections || []).length) parts.push(`nachgeladen: ${cov.reload_sections.join(", ")}`);
   }
   if (review.context_complete === false) parts.push(`Reviewer: Kontext unvollständig (${review.missing_context.join(", ") || "ohne Angabe"})`);

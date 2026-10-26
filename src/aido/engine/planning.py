@@ -26,6 +26,7 @@ from aido.engine import backlog
 from aido.engine.narrative import harness as harness_label
 from aido.engine.narrative import local_time
 from aido.engine.quota import WINDOW_LABELS
+from aido.engine.routing import RoutingError
 from aido.git.repo import GitError
 from aido.models import LIMIT_CATEGORIES, ErrorCategory, TaskStatus
 from aido.storage.engine import ConflictError, EventIn, ValidationFailed
@@ -49,14 +50,16 @@ class PlanningService:
     def start(
         self, project_id: str, request_text: str, context_text: str = "", *, wait: bool = False
     ) -> dict[str, Any]:
-        settings, _ = self.store.get_settings(project_id)
-        harness = settings.planner_harness if settings.agent_mode == "real" else "mock-planner"
-        if settings.agent_mode == "real" and self.orch.catalog is not None:
-            problem = self.orch.catalog.check_selection(
-                settings.planner_harness, settings.planner_model, settings.planner_effort
-            )
-            if problem:
-                raise ValidationFailed(f"Planer: {problem}")
+        settings, version = self.store.get_settings(project_id)
+        real = settings.agent_mode == "real"
+        harness = settings.planner_harness if real else "mock-planner"
+        existing = [
+            t for t in self.store.list_tasks(project_id) if t.status is not TaskStatus.CANCELLED
+        ]
+        try:
+            decision = self.orch.routing.planner(settings, request_text, len(existing))
+        except RoutingError as exc:
+            raise ValidationFailed(f"Planer: {exc}") from exc
         agents = self.orch.agents_for(settings)  # raises if real calls are disabled
         if agents.planner is None:
             raise ValidationFailed("Für diese Einstellungen ist kein Planer verfügbar.")
@@ -70,11 +73,20 @@ class PlanningService:
             request_text=request_text,
             context_text=context_text,
             harness=harness,
-            model=settings.planner_model if settings.agent_mode == "real" else None,
-            effort=settings.planner_effort if settings.agent_mode == "real" else None,
+            model=decision.model if real else None,
+            effort=decision.effort if real else None,
             status="waiting_limit" if pause else "running",
             resume_at=pause.resume_at if pause else None,
             error=_pause_text(pause) if pause else None,
+            # Frozen with the request: the plan is made under exactly these rules and this choice,
+            # also when it starts later after a usage pause.
+            routing={
+                **decision.to_json(),
+                "project_rules": rules_for(
+                    settings.project_rules, settings.project_rules_roles, "planner"
+                ),
+                "settings_version": version,
+            },
         )
         if pause is not None:
             # Saved, not rejected: the scheduler starts it after the reset (resume_due).
@@ -178,9 +190,7 @@ class PlanningService:
                 stream_path=stream,
                 work_dir=self.orch.data_dir / "checkouts" / f"plan-{plan_id}-io",
                 isolation=settings.isolation,
-                project_rules=rules_for(
-                    settings.project_rules, settings.project_rules_roles, "planner"
-                ),
+                project_rules=str((plan.get("routing") or {}).get("project_rules") or ""),
                 cancel=cancel,
             )
             planner = self.orch.agents_for(settings).planner

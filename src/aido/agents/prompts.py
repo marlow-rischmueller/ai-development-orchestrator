@@ -273,7 +273,13 @@ def review_prompt(request: ReviewRequest) -> str:
         request.test_summary,
     ]
     if request.test_output.strip():
-        parts += ["", "```text", request.test_output.strip()[-3000:], "```"]
+        parts += [
+            "",
+            "Last part of the test output (at most 3000 characters):",
+            "```text",
+            request.test_output.strip()[-3000:],
+            "```",
+        ]
     parts += [
         "",
         "AIDO already ran the approved tests on exactly this commit (result above). Do not run "
@@ -318,7 +324,12 @@ def review_prompt(request: ReviewRequest) -> str:
     if request.incremental_diff is not None and request.previous_sha:
         parts += [
             "",
-            f"## Changes since the previously reviewed commit {request.previous_sha}",
+            f"## Changes since the previously reviewed commit {request.previous_sha}"
+            + (
+                " - TRUNCATED (the complete task diff below covers everything)"
+                if request.incremental_truncated
+                else ""
+            ),
             "",
             "Focus on whether these changes fix the findings above without new problems.",
             "",
@@ -366,7 +377,7 @@ def review_prompt(request: ReviewRequest) -> str:
 def _coverage_section(request: ReviewRequest) -> list[str]:
     if not request.coverage_manifest:
         return []
-    can_read = not request.file_contents and not request.reload_sections
+    can_read = request.can_read_files
     return [
         "",
         "## What you have in front of you (coverage)",

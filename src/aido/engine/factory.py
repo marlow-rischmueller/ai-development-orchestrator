@@ -98,5 +98,6 @@ def build_orchestrator(config: AidoConfig, paths: AidoPaths, database: Database)
         github.after_run(run)
 
     orchestrator.on_run_finished = finished
+    orchestrator.routing.tier_overrides = dict(config.model_tiers)
     orchestrator.on_task_integrated = github.after_integration
     return orchestrator

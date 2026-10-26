@@ -100,6 +100,9 @@ class AidoConfig(BaseModel):
     sandbox_read_roots: list[str] = Field(default_factory=list)
     # Keep Windows from sleeping while a run is active (released when idle).
     keep_awake: StrictBool = True
+    # Strength tier per model for the automatic choice (0 light, 1 standard, 2 strongest), for
+    # models whose tier AIDO cannot tell from the CLI's description.
+    model_tiers: dict[str, int] = Field(default_factory=dict)
 
     @field_validator("extra_models")
     @classmethod
@@ -110,6 +113,16 @@ class AidoConfig(BaseModel):
             for model in models:
                 if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._:\-\[\]]{0,63}", model):
                     raise ValueError(f"invalid model name {model!r}")
+        return value
+
+    @field_validator("model_tiers")
+    @classmethod
+    def _valid_tiers(cls, value: dict[str, int]) -> dict[str, int]:
+        for model, tier in value.items():
+            if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._:\-\[\]]{0,63}", model):
+                raise ValueError(f"invalid model name {model!r}")
+            if tier not in (0, 1, 2):
+                raise ValueError(f"model tier of {model!r} must be 0, 1 or 2")
         return value
 
     @field_validator("sandbox_read_roots")

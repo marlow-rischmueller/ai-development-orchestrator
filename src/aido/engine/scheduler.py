@@ -31,7 +31,7 @@ import threading
 import time
 import uuid
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -48,13 +48,16 @@ from aido.agents.limits import backoff_delay
 from aido.agents.process import LaunchError, api_key_violations, resolve_command
 from aido.agents.rules import rules_for
 from aido.engine.gate import GateDecision, dedupe, evaluate_gate
+from aido.engine.learning import RoutingService
 from aido.engine.quality import check_task, duplicate_issue, near_duplicates
 from aido.engine.quota import QuotaPause, precaution
 from aido.engine.review_context import ReviewMaterial, build_material, resolve_reload
+from aido.engine.routing import Decision, RoutingError
 from aido.engine.testrun import SandboxedTestRunner, TestRunner, summarize_output
 from aido.engine.window import next_window_start, within_window
 from aido.git.repo import GitError, GitRepo
 from aido.models import (
+    BLOCKING_SEVERITIES,
     DONE_TASK_STATUSES,
     HARNESS_LABELS,
     LIMIT_CATEGORIES,
@@ -171,6 +174,7 @@ class Orchestrator:
         self.quota_reader = quota_reader
         self.on_task_integrated = on_task_integrated
         self._stored_codex_quota: object = None
+        self.routing = RoutingService(self)
 
     def agents_for(self, settings: ProjectSettings) -> AgentSet:
         return self._agents(settings)
@@ -758,6 +762,9 @@ class Orchestrator:
             if c.role == role and c.idempotency_key.startswith(f"{task.id}:a{task.attempt}:")
         ]
         if not any(c.status == "done" for c in calls):
+            decision = self._route(
+                lambda: self.routing.worker(run, task, kind, self._last_decision(run, task, role))
+            )
             log = self._log_path(run, task, f"worker-n{len(calls) + 1}")
             stream = log.with_suffix(".jsonl")
             call, created = self.store.start_agent_call(
@@ -766,11 +773,12 @@ class Orchestrator:
                 idempotency_key=f"{task.id}:a{task.attempt}:{role}:n{len(calls) + 1}",
                 role=role,
                 harness=worker.harness,
-                requested_model=run.settings.worker_model,
-                effort=run.settings.worker_effort,
+                requested_model=decision.model,
+                effort=decision.effort,
                 log_path=str(log),
                 kind=kind,
                 stream_path=str(stream),
+                routing=decision.to_json(),
             )
             if not created:
                 return
@@ -782,14 +790,15 @@ class Orchestrator:
                 task,
                 f"{role}_started",
                 f"{task.key}: {worker.harness} {kind} attempt {task.attempt} started "
-                f"(model {run.settings.worker_model}, effort {run.settings.worker_effort})"
+                f"(model {decision.model}, effort {decision.effort}, {decision.selection})"
                 + (f", continuing session {resume}" if resume else ""),
                 payload={
                     "role": role,
                     "kind": kind,
                     "harness": worker.harness,
-                    "model": run.settings.worker_model,
-                    "effort": run.settings.worker_effort,
+                    "model": decision.model,
+                    "effort": decision.effort,
+                    "routing": decision.to_json(),
                     "attempt": task.attempt,
                     "round": task.correction_rounds,
                     "max_rounds": run.settings.max_correction_rounds,
@@ -810,8 +819,8 @@ class Orchestrator:
                 kind=kind,
                 feedback=tuple(task.feedback or ()),
                 test_command=tuple(argv) if argv else None,
-                model=run.settings.worker_model,
-                effort=run.settings.worker_effort,
+                model=decision.model,
+                effort=decision.effort,
                 timeout_seconds=run.settings.worker_timeout_minutes * 60,
                 log_path=log,
                 stream_path=stream,
@@ -869,6 +878,38 @@ class Orchestrator:
                 },
             )
         self._commit_worker_result(run, task, kind)
+
+    def _current_reviews(self, run: Run, task: Task, role: str, sha: str) -> list[ReviewRecord]:
+        """Reviews of ``sha`` under this run's settings that carry a coverage record.
+
+        Reviews recorded before coverage existed may have seen a cut file; they are ignored
+        here, so the commit gets a new, complete review.
+        """
+        return [
+            r
+            for r in self.store.reviews(task_id=task.id, sha=sha)
+            if r.reviewer_role == role
+            and r.settings_version == run.settings_version
+            and r.coverage is not None
+        ]
+
+    @staticmethod
+    def _route(choose: Callable[[], Decision]) -> Decision:
+        """Model/effort choice; no usable model of the user's provider pauses the run."""
+        try:
+            return choose()
+        except RoutingError as exc:
+            # The provider stays the user's decision: wait for a change instead of switching.
+            raise AgentError(ErrorCategory.POLICY_BLOCK, str(exc)) from exc
+
+    def _last_decision(self, run: Run, task: Task, role: str) -> Decision | None:
+        """The routing of the task's latest finished call of ``role`` in this run."""
+        done = [
+            c
+            for c in self.store.list_agent_calls(task_id=task.id)
+            if c.role == role and c.run_id == run.id and c.status == "done" and c.routing
+        ]
+        return Decision.from_json(done[-1].routing) if done else None
 
     def _resume_session(self, run: Run, task: Task, worker: Worker, kind: str) -> str | None:
         """For corrections: the session of the task's last successful worker call."""
@@ -1256,11 +1297,7 @@ class Orchestrator:
         if repo.try_rev_parse(f"refs/heads/{task.branch}") != sha:
             self._block(run, task, f"branch {task.branch} moved away from the reviewed commit")
             return
-        existing = [
-            r
-            for r in self.store.reviews(task_id=task.id, sha=sha)
-            if r.reviewer_role == reviewer.role and r.settings_version == run.settings_version
-        ]
+        existing = self._current_reviews(run, task, reviewer.role, sha)
         level = independence(agents.worker.harness, reviewer.harness)
         reload = _reload_wanted(existing)
         called = False
@@ -1298,20 +1335,23 @@ class Orchestrator:
                     run, task, agents, repo, sha, level, material, sections, unresolved, cancel
                 )
                 called = True
-        current = [
-            r
-            for r in self.store.reviews(task_id=task.id, sha=sha)
-            if r.reviewer_role == reviewer.role and r.settings_version == run.settings_version
-        ]
+        current = self._current_reviews(run, task, reviewer.role, sha)
         if not current or (called and len(current) == len(existing)):
             return  # the call was not started here (another one is still recorded as running)
         if called and not existing and _reload_wanted(current):
             return  # the next step provides the context the reviewer asked for
         review = current[-1]
+        # Checks asked for in the first pass stay requested after a reload (the gate needs all).
+        wanted = tuple(
+            dict.fromkeys(
+                c for r in current if r.verdict is Verdict.APPROVED for c in r.requested_checks
+            )
+        )
         if (
             review.verdict is Verdict.APPROVED
-            and review.requested_checks
-            and self._review_checks(run, task, review, cancel) is None
+            and wanted
+            and self._review_checks(run, task, replace(review, requested_checks=wanted), cancel)
+            is None
         ):
             return
         decision = self._gate(run, task, agents)
@@ -1352,6 +1392,15 @@ class Orchestrator:
     ) -> None:
         """One reviewer call for ``sha``; records the review (or raises AgentError)."""
         reviewer = agents.reviewer
+        decision = self._route(
+            lambda: self.routing.reviewer(
+                run,
+                task,
+                [c.path for c in material.changes],
+                sum(c.added + c.removed for c in material.changes),
+                self._last_decision(run, task, reviewer.role),
+            )
+        )
         calls = [
             c
             for c in self.store.list_agent_calls(task_id=task.id)
@@ -1366,11 +1415,12 @@ class Orchestrator:
             idempotency_key=f"{task.id}:a{task.attempt}:{reviewer.role}:n{len(calls) + 1}",
             role=reviewer.role,
             harness=reviewer.harness,
-            requested_model=run.settings.reviewer_model,
-            effort=run.settings.reviewer_effort,
+            requested_model=decision.model,
+            effort=decision.effort,
             log_path=str(log),
             kind="review-reload" if sections else "review",
             stream_path=str(stream),
+            routing=decision.to_json(),
         )
         if not created:
             return
@@ -1395,10 +1445,16 @@ class Orchestrator:
         test_output = self._last_test_output(task, sha)
         earlier = [r for r in self.store.reviews(task_id=task.id) if r.reviewed_sha != sha]
         previous = [f for r in earlier for f in r.findings]
+        if sections:
+            # A reload repeats the review of this commit: the first pass's findings stay on it.
+            previous += [
+                f for r in self._current_reviews(run, task, reviewer.role, sha) for f in r.findings
+            ]
         previous_sha = earlier[-1].reviewed_sha if earlier else None
         incremental = None
+        incremental_cut = False
         if previous_sha and repo.is_ancestor(previous_sha, sha):
-            incremental, _ = repo.diff(previous_sha, sha, max_bytes=60_000)
+            incremental, incremental_cut = repo.diff(previous_sha, sha, max_bytes=60_000)
         contents = tuple(
             (f.path, (f"Outline:\n{f.outline}\n\n" if f.outline else "") + f.text)
             for f in material.files
@@ -1410,13 +1466,14 @@ class Orchestrator:
             task,
             "review_started",
             f"{task.key}: independent review of {sha} by {reviewer.harness} "
-            f"(model {run.settings.reviewer_model}, effort {run.settings.reviewer_effort})"
+            f"(model {decision.model}, effort {decision.effort}, {decision.selection})"
             + (f" with {len(sections)} requested context section(s)" if sections else ""),
             payload={
                 "role": reviewer.role,
                 "harness": reviewer.harness,
-                "model": run.settings.reviewer_model,
-                "effort": run.settings.reviewer_effort,
+                "model": decision.model,
+                "effort": decision.effort,
+                "routing": decision.to_json(),
                 "sha": sha,
                 "independence": level,
                 "incremental": incremental is not None,
@@ -1440,10 +1497,12 @@ class Orchestrator:
             previous_findings=tuple(dedupe(previous)[-30:]),
             previous_sha=previous_sha,
             incremental_diff=incremental,
+            incremental_truncated=incremental_cut,
             test_output=test_output,
             file_contents=contents,
-            model=run.settings.reviewer_model,
-            effort=run.settings.reviewer_effort,
+            can_read_files=not material.inline,
+            model=decision.model,
+            effort=decision.effort,
             timeout_seconds=run.settings.reviewer_timeout_minutes * 60,
             log_path=log,
             stream_path=stream,
@@ -1493,9 +1552,9 @@ class Orchestrator:
             attempt=task.attempt,
             reviewer_role=reviewer.role,
             harness=reviewer.harness,
-            requested_model=run.settings.reviewer_model,
+            requested_model=decision.model,
             observed_model=result.observed_model,
-            effort=run.settings.reviewer_effort,
+            effort=decision.effort,
             session_id=result.session_id,
             reviewed_sha=sha,
             verdict=result.verdict,
@@ -1584,6 +1643,7 @@ class Orchestrator:
                 event_type="corrections_exhausted",
                 payload={"source": source, "rounds": task.correction_rounds, "limit": limit},
             )
+            self._record_outcome(run, task, "blocked")
             return
         self.store.transition_task(
             task.id,
@@ -1697,6 +1757,9 @@ class Orchestrator:
                 )
             ],
         )
+        self._record_outcome(
+            run, task, "first_pass" if task.correction_rounds == 0 else "corrected"
+        )
         if self.on_task_integrated is not None:
             try:
                 self.on_task_integrated(self.store.get_run(run.id))
@@ -1774,6 +1837,13 @@ class Orchestrator:
             ],
             **fields,  # type: ignore[arg-type]
         )
+
+    def _record_outcome(self, run: Run, task: Task, outcome: str) -> None:
+        """Feed the learning routing rules; never allowed to disturb the run itself."""
+        try:
+            self.routing.record_outcome(run, self.store.get_task(task.id), outcome)
+        except Exception:
+            logger.exception("routing outcome of %s could not be recorded", task.key)
 
     def _technical_failure(self, run: Run, task: Task, message: str) -> None:
         limit = run.settings.max_technical_retries
@@ -2022,15 +2092,13 @@ class Orchestrator:
             if self.catalog is not None:
                 problems = []
                 for role in ("worker", "reviewer"):
-                    harness = getattr(settings, f"{role}_harness")
-                    problem = self.catalog.check_selection(
-                        harness,
-                        getattr(settings, f"{role}_model"),
-                        getattr(settings, f"{role}_effort"),
-                    )
-                    if problem:
+                    try:
+                        # Fixed values are checked as they are; "auto" needs a usable model of
+                        # the role's provider (the provider itself is never changed).
+                        self.routing.preview(settings, role)
+                    except RoutingError as exc:
                         role_label = "Worker" if role == "worker" else "Reviewer"
-                        problems.append(f"{role_label}: {problem}")
+                        problems.append(f"{role_label}: {exc}")
                 if problems:
                     raise RunStartError(" ".join(problems))
             if self._login_check is not None:
@@ -2177,7 +2245,8 @@ def _reload_wanted(reviews: Sequence[ReviewRecord]) -> tuple[str, ...]:
     if len(reviews) != 1:
         return ()
     latest = reviews[0]
-    if latest.verdict is Verdict.APPROVED and latest.context_complete is False:
+    blocking = [f for f in latest.findings if f.severity in BLOCKING_SEVERITIES]
+    if latest.verdict is Verdict.APPROVED and latest.context_complete is False and not blocking:
         return latest.missing_context
     return ()
 

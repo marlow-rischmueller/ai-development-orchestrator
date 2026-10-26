@@ -29,6 +29,7 @@ from __future__ import annotations
 import ast
 import re
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Any, Protocol
 
 DIFF_BUDGET = 240_000  # characters of diff (all changes, mandatory)
@@ -39,6 +40,28 @@ MAX_FUNCTION_LINES = 400  # an enclosing function larger than this is shown arou
 MAX_RELOAD_ITEMS = 8
 MAX_RELOAD_LINES = 400
 RELOAD_BUDGET = 60_000
+# Binary changes of these types are listed but cannot hide program code the reviewer misses;
+# any other binary change makes the review incomplete.
+MEDIA_EXTENSIONS = frozenset(
+    {
+        ".png",
+        ".jpg",
+        ".jpeg",
+        ".gif",
+        ".webp",
+        ".ico",
+        ".bmp",
+        ".pdf",
+        ".woff",
+        ".woff2",
+        ".ttf",
+        ".otf",
+        ".mp3",
+        ".mp4",
+        ".wav",
+        ".ogg",
+    }
+)
 
 _HUNK = re.compile(r"^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@")
 
@@ -81,10 +104,12 @@ class ReviewMaterial:
     inline: bool  # contents are part of the prompt (reviewer cannot open files)
     diff_chars: int = 0
     context_chars: int = 0
+    # Changed files whose content no reviewer can check (non-media binaries, unreadable).
+    unreviewable: list[str] = field(default_factory=list)
 
     @property
     def complete(self) -> bool:
-        return self.diff_complete
+        return self.diff_complete and not self.unreviewable
 
     def coverage(self) -> dict[str, Any]:
         return {
@@ -93,6 +118,7 @@ class ReviewMaterial:
             "diff_chars": self.diff_chars,
             "context_chars": self.context_chars,
             "omitted_diffs": self.omitted_diffs,
+            "unreviewable": self.unreviewable,
             "files": [
                 {
                     "path": f.path,
@@ -117,7 +143,9 @@ class ReviewMaterial:
             elif f.mode == "deleted":
                 what = "gelöscht (nur Diff)"
             elif f.mode == "binary":
-                what = "Binärdatei (nicht prüfbar)"
+                what = "Binärdatei"
+            elif f.mode == "unreadable":
+                what = "NICHT lesbar"
             else:
                 what = "nur Diff"
             size = f" ({f.size // 1024} KB, {f.lines} Zeilen)" if f.size else ""
@@ -314,6 +342,45 @@ def _size(ranges: list[tuple[int, int]], lines: list[str]) -> int:
     return sum(len(line) + 8 for a, b in ranges for line in lines[a - 1 : b])
 
 
+def changed_files(repo: _Repo, base: str, sha: str) -> list[tuple[str, str, str | None]]:
+    """(status letter, path, old path) per changed file, from NUL-separated Git output.
+
+    ``-z`` gives the paths verbatim (no C-style quoting of non-ASCII or special characters).
+    """
+    raw = repo.run("diff", "--name-status", "-z", "-M", f"{base}..{sha}", "--").stdout
+    parts = raw.split("\0")
+    entries: list[tuple[str, str, str | None]] = []
+    index = 0
+    while index < len(parts) and parts[index]:
+        status = parts[index][:1]
+        if status in ("R", "C"):
+            entries.append((status, parts[index + 2], parts[index + 1]))
+            index += 3
+        else:
+            entries.append((status, parts[index + 1], None))
+            index += 2
+    return entries
+
+
+def _file_change(
+    repo: _Repo, base: str, sha: str, status: str, path: str, old: str | None
+) -> FileChange:
+    paths = [old, path] if old else [path]
+    text = repo.run(
+        "diff", "--no-color", "--no-ext-diff", "-M", f"{base}..{sha}", "--", *paths
+    ).stdout
+    parsed = parse_diff(text)
+    change = parsed[0] if parsed else FileChange(path=path, diff=text)
+    change.path, change.old_path = path, old
+    if change.status != "binary" and "GIT binary patch" not in text:
+        change.status = {"A": "added", "D": "deleted", "R": "renamed", "C": "renamed"}.get(
+            status, "modified"
+        )
+    else:
+        change.status = "binary"
+    return change
+
+
 def build_material(
     repo: _Repo,
     base: str,
@@ -324,8 +391,7 @@ def build_material(
     context_budget: int = CONTEXT_BUDGET,
     full_file_limit: int = FULL_FILE_LIMIT,
 ) -> ReviewMaterial:
-    raw = repo.run("diff", "--no-color", "--no-ext-diff", "-M", f"{base}..{sha}", "--").stdout
-    changes = parse_diff(raw)
+    changes = [_file_change(repo, base, sha, *entry) for entry in changed_files(repo, base, sha)]
     # Mandatory: every file's diff. Smallest first, so one huge file cannot crowd out others.
     used = 0
     omitted: list[str] = []
@@ -337,15 +403,31 @@ def build_material(
         else:
             omitted.append(change.path)
     files: list[FileMaterial] = []
+    unreviewable: list[str] = []
     context_used = 0
     for change in changes:
         if change.status == "deleted":
             files.append(FileMaterial(change.path, "deleted"))
             continue
         if change.status == "binary":
-            files.append(FileMaterial(change.path, "binary", reason="Inhalt nicht darstellbar"))
+            media = Path(change.path).suffix.lower() in MEDIA_EXTENSIONS
+            files.append(
+                FileMaterial(
+                    change.path,
+                    "binary",
+                    reason="Mediendatei, Inhalt nicht prüfbar"
+                    if media
+                    else "Binärinhalt - nicht prüfbar",
+                )
+            )
+            if not media:
+                unreviewable.append(change.path)
             continue
-        text = repo.show_file(sha, change.path, max_bytes=10_000_000) or ""
+        text = repo.show_file(sha, change.path, max_bytes=10_000_000)
+        if text is None:
+            files.append(FileMaterial(change.path, "unreadable", reason="Inhalt nicht lesbar"))
+            unreviewable.append(change.path)
+            continue
         size, total = len(text), len(text.splitlines())
         material = FileMaterial(change.path, "diff-only", size, total)
         if not inline:
@@ -395,6 +477,7 @@ def build_material(
         inline=inline,
         diff_chars=used,
         context_chars=context_used,
+        unreviewable=sorted(unreviewable),
     )
 
 

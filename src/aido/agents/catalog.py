@@ -66,6 +66,10 @@ class ModelOption:
     efforts: tuple[str, ...]
     default_effort: str | None = None
     note: str = ""
+    # What the CLI says about the model (Codex: description and list priority); used by the
+    # automatic selection to tell light, standard and frontier models apart.
+    description: str = ""
+    priority: int | None = None
 
     @property
     def runnable(self) -> bool:
@@ -161,6 +165,10 @@ class ModelCatalog:
                     "visible": item.get("visibility") == "list",
                     "efforts": tuple(levels) or CODEX_EFFORTS,
                     "default": item.get("default_reasoning_level"),
+                    "description": str(item.get("description") or "")[:300],
+                    "priority": item.get("priority")
+                    if isinstance(item.get("priority"), int)
+                    else None,
                 }
             )
         return models, str(data.get("fetched_at") or "") or None
@@ -263,6 +271,8 @@ class ModelCatalog:
                     item["efforts"],
                     item["default"],
                     note,
+                    item["description"],
+                    item["priority"],
                 )
             )
         extra = [*self._extra.get("codex-cli", [])]
