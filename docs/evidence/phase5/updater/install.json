@@ -1,0 +1,33 @@
+{
+  "source": "C:\\aidoupd\\source",
+  "branch": "main",
+  "versions": {
+    "v0.5.0": {
+      "tag": "v0.5.0",
+      "commit": "1f33b480ac0a90435bda4aec59a527fb6f4adff6",
+      "version": "0.5.0",
+      "schema": 5,
+      "unreleased": false,
+      "installed_at": "2026-10-26T19:06:39+0100"
+    },
+    "v0.5.1": {
+      "tag": "v0.5.1",
+      "commit": "0a6f034fdf7a7dcc315a82803a123247692fd59d",
+      "version": "0.5.1",
+      "schema": 5,
+      "unreleased": false,
+      "installed_at": "2026-10-26T19:06:58+0100"
+    },
+    "v0.5.2": {
+      "tag": "v0.5.2",
+      "commit": "38297e14c154c3da2a33f79287b1cd88c6f52c07",
+      "version": "0.5.2",
+      "schema": 5,
+      "unreleased": false,
+      "installed_at": "2026-10-26T19:07:21+0100"
+    }
+  },
+  "current": "v0.5.0",
+  "previous": "v0.5.1",
+  "failed": "v0.5.2"
+}

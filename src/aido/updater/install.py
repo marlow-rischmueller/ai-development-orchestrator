@@ -147,7 +147,7 @@ class Installation:
         progress("eigene Python-Umgebung wird angelegt")
         python = base_python or Path(getattr(sys, "_base_executable", "") or sys.executable)
         _run([str(python), "-m", "venv", str(venv)])
-        progress("AIDO und seine Abhängigkeiten (laut pyproject.toml) werden installiert")
+        progress("AIDO und Abhängigkeiten (pyproject.toml, mit Testwerkzeugen) werden installiert")
         _run(
             [
                 str(_python_of(venv)),
@@ -157,7 +157,9 @@ class Installation:
                 "--quiet",
                 "--disable-pip-version-check",
                 "--no-input",
-                str(src),
+                # dev extras (pytest, ruff, httpx): the stable AIDO can then test projects - also
+                # its own development repository - with its own interpreter.
+                f"{src}[dev]",
             ]
         )
         progress("Selbsttest der neuen Version")

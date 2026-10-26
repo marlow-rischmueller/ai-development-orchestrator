@@ -1,0 +1,18 @@
+19:06:24 released v0.5.0 at 1f33b480ac
+19:06:24 released v0.5.1 at 0a6f034fdf
+19:06:24 install-stable v0.5.0
+19:06:40 Start AIDO with: C:\aidoupd\install\AIDO starten.cmd
+19:06:41 server answers with version 0.5.0
+19:06:41 project and task created in v0.5.0
+19:06:45 clicked update to 0.5.1 in the GUI
+19:06:59 server answers with version 0.5.1
+19:07:06 update-state: succeeded backup=C:\aidoupd\home\update-backups\20261026-190658
+19:07:06 data preserved after update
+19:07:06 released v0.5.2 at 38297e14c1
+19:07:08 clicked update to 0.5.2 in the GUI
+19:07:26 update-state: rolled_back reason=process ended with exit code 1
+19:07:26 server answers with version 0.5.1
+19:07:33 install.json current=v0.5.1 previous=v0.5.0 failed=v0.5.2
+19:07:34 clicked rollback to v0.5.0 in the GUI
+19:07:36 server answers with version 0.5.0
+19:07:43 data preserved after manual rollback

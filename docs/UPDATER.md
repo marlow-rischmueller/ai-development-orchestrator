@@ -1,0 +1,108 @@
+# AIDO aktualisieren – stabile Installation und Update per Knopfdruck
+
+Stand: 26.10.2026 (Ausbauphase 5). Code: `src/aido/updater/`, GUI: „System & Hilfe → Aktualisierung“.
+
+## Kurzanleitung
+
+1. **Einmal einrichten** (ohne Administratorrechte, ca. 2–5 Minuten):
+
+   ```powershell
+   C:\Users\Darts\Projects\AIDO\.venv\Scripts\aido.exe install-stable --source https://github.com/marlow-rischmueller/ai-development-orchestrator.git
+   ```
+
+   Ohne `--tag` wird die neueste *freigegebene* Version installiert. Solange es noch keine gibt,
+   kann mit `--ref <Branch oder Commit>` ausdrücklich ein unveröffentlichter Entwicklungsstand
+   installiert werden (wird als „Entwicklungsstand“ gekennzeichnet). Optional `--root <Ordner>`;
+   Standard ist `%LOCALAPPDATA%\Programs\AIDO`.
+2. **Starten** mit `AIDO starten.cmd` im Installationsordner (Verknüpfung auf den Desktop ziehen).
+   AIDO läuft dann wie gewohnt auf http://127.0.0.1:8000.
+3. **Aktualisieren:** „System & Hilfe → Aktualisierung → Nach Updates suchen“. Ist eine neuere
+   freigegebene Version da, zeigt AIDO Version, Hinweise und Änderungen. „Auf x.y.z aktualisieren“
+   → bestätigen. AIDO bereitet alles vor, startet neu und lädt die Seite selbst neu.
+4. **Zurück:** „Zurück zu vX“ startet die vorherige Version wieder.
+
+Sie müssen dafür keine Git-, Python- oder Installationsbefehle eingeben.
+
+## Was beim Klick passiert
+
+| Schritt | Wer | Was |
+|---|---|---|
+| Prüfen | Server | `git fetch` der festgelegten Quelle in einen eigenen Spiegel (`<root>\source.git`), Freigaberegeln prüfen (s. u.) |
+| Vorbereiten | Server, laufende Version läuft weiter | `versions\<tag>\src` = genau der Release-Commit, eigene venv, normale Installation (`pip install`, Abhängigkeiten laut `pyproject.toml` von PyPI), Selbsttest (`aido --version`, Schema-Version) |
+| Umschalten anfordern | Server | `install.json` bekommt `pending`, Server beendet sich mit Exit-Code 75 |
+| Sichern | Launcher | SQLite-Sicherung der Datenbank und Kopie von `config.yaml` nach `<Datenordner>\update-backups\<Zeit>` – erst *nach* dem Ende des alten Servers, es schreibt also niemand mehr |
+| Starten und prüfen | Launcher | neue Version starten, bis zu 120 s auf `/api/health` mit genau der neuen Versionsnummer warten |
+| Wiederherstellen (nur bei Fehler) | Launcher | neue Version stoppen, Datenbank aus der Sicherung zurück, vorherige Version starten; Ergebnis „zurückgerollt“ mit Grund |
+
+Fortschritt und Ergebnis stehen in `<root>\update-state.json` und in der GUI-Karte.
+
+## Welche Versionen angeboten werden (Vertrauensregeln)
+
+Ein Tag wird nur angeboten, wenn **alle** Regeln erfüllt sind:
+
+- Name `v<Major>.<Minor>.<Patch>` und **annotiertes** Tag,
+- der Commit liegt im **Freigabe-Branch** der Quelle (Standard `main`) – nur was Sie dort
+  übernommen haben, gilt als freigegeben,
+- die Tag-Nachricht enthält den **Release-Gate-Nachweis** `AIDO-Release-Gates: passed
+  commit=<genau dieser Commit> …`, den `aido release-gates --tag` erzeugt,
+- die Versionsnummer in `src/aido/__init__.py` stimmt mit dem Tag überein,
+- optional (`update_require_signature: true` in `config.yaml`): `git verify-tag` bestätigt die
+  Signatur mit Ihren Schlüsseln,
+- die Version ist neuer als die installierte.
+
+Abgelehnte Tags zeigt die GUI mit Grund an. Die Quelle (`update_source`, `update_branch`) kann
+nur in `config.yaml` geändert werden, nicht über die Oberfläche; erlaubt sind https-Adressen und
+lokale Pfade (keine `ext::`-/ssh-Helfer).
+
+**Grenze:** Ohne Signaturpflicht vertraut AIDO darauf, dass nur Sie Tags in die Quelle schreiben
+und `main` ändern können (GitHub-Rechte). Der Gate-Nachweis belegt den Prozess, ist aber keine
+Kryptografie. Mit Signaturpflicht ist auch das abgesichert.
+
+## Release-Gates (Freigabe einer neuen stabilen Version)
+
+```powershell
+# im sauberen Checkout des freizugebenden Commits, alle AIDO-Instanzen gestoppt
+aido release-gates --tag --notes "Was ist neu"
+git push origin v0.2.0        # Ihre Entscheidung, nach dem Merge nach main
+```
+
+Pflicht-Gates: Testumgebung A (sandbox-geeignet), Testumgebung B (Loopback/Git-Transport, führt
+Code ohne Isolation aus – deshalb müssen alle AIDO-Instanzen gestoppt sein; Port 8000 wird
+geprüft), `ruff check .`, `ruff format --check src tests`. Schlägt eines fehl, entsteht kein Tag.
+Ohne erfüllte Gates bietet der Updater nichts an.
+
+## Datenschutz und Wiederherstellung
+
+- Projekte, Aufgaben, Einstellungen und die Datenbank liegen weiter in `%APPDATA%\AIDO` und
+  `%LOCALAPPDATA%\AIDO`; der Installationsordner enthält nur Programmversionen. Zugangsdaten
+  (Claude-/Codex-/gh-Logins) gehören den CLIs und werden nicht berührt.
+- Vor jedem Umschalten entsteht eine Sicherung. Eine neue Version darf die Datenbank migrieren;
+  schlägt ihr Start fehl, wird genau diese Sicherung zurückgespielt.
+- Updates sind gesperrt, solange ein Run arbeitet oder ein Plan erstellt wird (erst pausieren
+  oder beenden) – laufende Entwicklungsaufträge werden nicht unbemerkt unterbrochen.
+- **Manuelles Zurück** nach einem gelungenen Update: Kennt die alte Version das Datenbankformat
+  (gleiche Schema-Version), bleibt die Datenbank unverändert. Ist das Format neuer, sagt die GUI
+  das vorher und setzt die Daten nur nach ausdrücklicher Bestätigung auf die Sicherung vor dem
+  Update zurück (Änderungen seitdem gehen dann verloren).
+- Eine fehlgeschlagene *Vorbereitung* ändert nichts: die laufende Version läuft weiter.
+
+## Trennung von der Entwicklung
+
+Eine AIDO, die aus einem Entwicklungsordner läuft (`aido serve` in der Entwicklungs-venv),
+zeigt keinen Update-Knopf. Die stabile Installation hat eigene Quellkopien und venvs je Version;
+ein Worker, der im registrierten Entwicklungsrepository arbeitet, kann sie nicht verändern.
+
+## Bewertete Alternativen
+
+| Ansatz | Bewertung |
+|---|---|
+| `pip install --upgrade git+…` in die laufende venv | unter Windows gesperrte Dateien, kein sauberer Rückweg, halbe Installation bei Abbruch |
+| `git pull` im Programmordner | gleiche Probleme, plus Verwechslung mit der Entwicklung |
+| Installer/MSI, Auto-Update-Frameworks | Zusatzkomponenten, Signatur-Infrastruktur, Adminrechte |
+| **Versionen nebeneinander + kleiner Launcher (gewählt)** | alte Version bleibt vollständig erhalten, Umschalten erst nach fertiger Vorbereitung, Wiederherstellung = vorherige Version + Datensicherung, nur Standardbibliothek im Launcher |
+
+## Getestet
+
+Siehe `docs/evidence/phase5/README.md`: echter Ablauf über die GUI mit zwei freigegebenen
+Testversionen aus einem lokalen Git-Repository, einer defekten dritten Version (automatische
+Rückkehr) und einem manuellen Zurück; Unit-Tests in `tests/test_updater.py`.
