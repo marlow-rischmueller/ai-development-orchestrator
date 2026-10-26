@@ -218,6 +218,28 @@ class Installation:
         }
         self.save(data)
 
+    def cancel_switch(self) -> None:
+        """Drop a requested but not yet started switch (preparation failed afterwards)."""
+        data = self.data()
+        if data.pop("pending", None) is not None:
+            self.save(data)
+
+    def install_launcher_from(self, tag: str) -> None:
+        """Use the launcher of the prepared version from the next start on.
+
+        The running launcher keeps its code in memory for this switch; a launcher fix thus
+        reaches existing installations with their first update.
+        """
+        source = self.versions / tag / "src" / "src" / "aido" / "updater" / "launcher.py"
+        if not source.is_file():
+            return
+        target = self.root / "launcher.py"
+        if target.is_file() and target.read_bytes() == source.read_bytes():
+            return
+        tmp = self.root / "launcher.py.new"
+        shutil.copy2(source, tmp)
+        os.replace(tmp, target)
+
     # --- first installation ----------------------------------------------------------------
 
     def bootstrap(

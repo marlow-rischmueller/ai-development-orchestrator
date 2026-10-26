@@ -13,6 +13,7 @@ development work is interrupted unnoticed.
 
 from __future__ import annotations
 
+import contextlib
 import os
 import sys
 import threading
@@ -110,9 +111,16 @@ class UpdateService:
             self.orch.maintenance = None
 
     def _work_in_flight(self) -> bool:
-        return any(
+        """Runs or plans that got going despite the lock (e.g. started just before it)."""
+        if any(
             run.state is RunState.RUNNING or run.active_task_id
             for run in self.orch.store.open_runs()
+        ):
+            return True
+        return any(
+            p["status"] == "running"
+            for project_id in self.orch.store.list_project_ids()
+            for p in self.orch.store.list_plans(project_id, 5)
         )
 
     def status(self) -> dict[str, Any]:
@@ -180,20 +188,23 @@ class UpdateService:
                 raise UpdateError(f"{tag} gibt es in der Update-Quelle nicht.")
             if not release.trusted:
                 raise UpdateError(f"{tag} wird nicht angeboten: " + "; ".join(release.problems))
+            mirror = inst.mirror(
+                self.config.update_source or None, self.config.update_branch or None
+            )
+            inst.progress(
+                reset=True,
+                phase="preparing",
+                kind="update",
+                from_version=self.launched,
+                to_version=tag,
+                message=f"Update {self.launched} -> {tag} wird vorbereitet",
+            )
         except BaseException:
             self._release()
             raise
-        mirror = inst.mirror(self.config.update_source or None, self.config.update_branch or None)
-        inst.progress(
-            reset=True,
-            phase="preparing",
-            kind="update",
-            from_version=self.launched,
-            to_version=tag,
-            message=f"Update {self.launched} -> {tag} wird vorbereitet",
-        )
 
         def work() -> None:
+            restarting = False
             try:
                 inst.prepare(
                     tag,
@@ -203,6 +214,7 @@ class UpdateService:
                 )
                 if self._work_in_flight():
                     raise SourceError("Inzwischen hat Arbeit begonnen - Update abgebrochen.")
+                inst.install_launcher_from(tag)
                 inst.request_switch(
                     tag,
                     kind="update",
@@ -211,17 +223,23 @@ class UpdateService:
                     port=self.config.port,
                     host=self.config.host,
                 )
+                restarting = True
                 inst.progress(phase="restarting", message="AIDO startet mit der neuen Version neu")
             except Exception as exc:  # noqa: BLE001 - any failure must end "preparing"
-                inst.progress(
-                    phase="done",
-                    result="failed",
-                    reason=str(exc) or type(exc).__name__,
-                    message=f"Vorbereitung fehlgeschlagen, nichts geändert: {exc!r}",
-                )
-                self._release()
-                return
-            if self.lifecycle is not None:
+                restarting = False
+                # e.g. a full disk: the release in `finally` must happen anyway
+                with contextlib.suppress(OSError):
+                    inst.cancel_switch()
+                    inst.progress(
+                        phase="done",
+                        result="failed",
+                        reason=str(exc) or type(exc).__name__,
+                        message=f"Vorbereitung fehlgeschlagen, nichts geändert: {exc!r}",
+                    )
+            finally:
+                if not restarting:
+                    self._release()
+            if restarting and self.lifecycle is not None:
                 self.lifecycle.request_restart()
 
         self._worker = threading.Thread(target=work, name="aido-update", daemon=True)

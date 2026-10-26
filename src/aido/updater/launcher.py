@@ -33,7 +33,7 @@ import sys
 import time
 import urllib.error
 import urllib.request
-from contextlib import closing
+from contextlib import closing, suppress
 from pathlib import Path
 from typing import Any
 
@@ -68,6 +68,23 @@ def health_host(host: str) -> str:
     if host.lower() == "localhost":
         return "127.0.0.1"
     return f"[{host}]" if ":" in host else host
+
+
+def kill_tree(pid: object) -> None:
+    """End a process (and its children) left over from an interrupted switch."""
+    if not isinstance(pid, int) or pid <= 0:
+        return
+    if os.name == "nt":
+        subprocess.run(  # noqa: S603 - fixed argument list
+            ["taskkill", "/PID", str(pid), "/T", "/F"],  # noqa: S607
+            capture_output=True,
+            timeout=30,
+        )
+        return
+    import signal
+
+    with suppress(OSError):
+        os.kill(pid, signal.SIGTERM)
 
 
 def version_python(root: Path, tag: str) -> Path:
@@ -224,17 +241,32 @@ class Launcher:
             folder = data_dir / "update-backups" / time.strftime("%Y%m%d-%H%M%S")
             backup = self.snapshot(data_dir, config_file, folder)
         except (OSError, sqlite3.Error) as exc:
-            # Nothing was switched yet: the old version simply starts again.
-            install.pop("pending", None)
-            write_json(self.install_file, install)
-            self.state(
-                phase="done",
-                result="failed",
-                reason=f"Datensicherung fehlgeschlagen: {exc}",
-                message=f"backup failed ({exc}); nothing switched, starting {current} again",
-            )
+            # Nothing was switched yet: the old version simply starts again - even if the
+            # disk is so full that the state cannot be written.
+            try:
+                install.pop("pending", None)
+                write_json(self.install_file, install)
+                self.state(
+                    phase="done",
+                    result="failed",
+                    reason=f"Datensicherung fehlgeschlagen: {exc}",
+                    message=f"backup failed ({exc}); nothing switched, starting {current} again",
+                )
+            except OSError:
+                pass
             return None
-        backup.update({"from_version": current, "to_version": target, "kind": kind})
+        backup.update(
+            {
+                "from_version": current,
+                "to_version": target,
+                "kind": kind,
+                "host": pending.get("host") or "127.0.0.1",
+                "port": int(pending.get("port") or 8000),
+            }
+        )
+        restore_from = pending.get("restore_backup") or None
+        # A restored config file brings back its own address: check the server there.
+        address = restore_from if restore_from and restore_from.get("port") else pending
         install.setdefault("backups", []).append(backup)
         install["backups"] = install["backups"][-20:]
         install["switching"] = {
@@ -243,8 +275,8 @@ class Launcher:
             "kind": kind,
             "backup": backup,
             "data_dir": str(data_dir),
-            "host": pending.get("host") or "127.0.0.1",
-            "port": int(pending.get("port") or 8000),
+            "host": address.get("host") or "127.0.0.1",
+            "port": int(address.get("port") or 8000),
         }
         install.pop("pending", None)
         write_json(self.install_file, install)
@@ -256,6 +288,9 @@ class Launcher:
                 self.restore(pending["restore_backup"], data_dir)
                 self.state(message=f"data restored from {pending['restore_backup']['path']}")
             process = self.start(target)
+            install = self.install()
+            install["switching"]["pid"] = process.pid
+            write_json(self.install_file, install)
         except (OSError, KeyError) as exc:
             return self._rollback(f"start failed: {exc}")
         ok, detail = self.healthy(
@@ -300,7 +335,9 @@ class Launcher:
         install = self.install()
         process: subprocess.Popen[bytes] | None = None
         if install.get("switching"):
-            # The launcher ended during a switch: return to the version that worked before.
+            # The launcher ended during a switch: end the new version if it still runs, then
+            # return to the version that worked before.
+            kill_tree(install["switching"].get("pid"))
             process = self._rollback("the launcher was interrupted during the switch")
         elif install.get("pending"):
             process = self.switch()

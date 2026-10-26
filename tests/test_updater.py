@@ -243,6 +243,7 @@ def test_update_api_refuses_outside_the_stable_installation(make_client) -> None
 
 class _Done:
     returncode = 0
+    pid = 0
 
     def wait(self, *_a: object) -> int:
         return 0
@@ -384,3 +385,95 @@ def test_rollback_uses_the_backup_bound_to_the_versions(tmp_path: Path) -> None:
     service.rollback(confirm_restore=True)
     pending = inst.data()["pending"]
     assert pending["to"] == "v1.0.0" and pending["restore_backup"]["path"] == str(good)
+
+
+def test_interrupted_switch_ends_the_surviving_new_server_first(
+    tmp_path: Path, monkeypatch
+) -> None:  # noqa: ANN001
+    import aido.updater.launcher as launcher_module
+
+    killed: list[object] = []
+    monkeypatch.setattr(launcher_module, "kill_tree", killed.append)
+    root, data = tmp_path / "install", _data(tmp_path)
+    backup = Launcher.snapshot(data, None, data / "update-backups" / "b1")
+
+    class Quiet(Launcher):
+        def start(self, tag):  # noqa: ANN001, ANN202 - test double
+            return _Done()
+
+    Installation(root).save(
+        {
+            "current": "v1.0.0",
+            "switching": {
+                "from": "v1.0.0",
+                "to": "v1.1.0",
+                "backup": backup,
+                "data_dir": str(data),
+                "pid": 4242,
+            },
+        }
+    )
+    assert Quiet(root).run() == 0
+    assert killed == [4242]
+
+
+def test_schema_rollback_checks_the_address_of_the_restored_config(tmp_path: Path) -> None:
+    root, data = tmp_path / "install", _data(tmp_path)
+    (root / "versions" / "v1.0.0").mkdir(parents=True)
+    (root / "versions" / "v1.0.0" / "aido-version.json").write_text("{}", encoding="utf-8")
+    seen: list[tuple[str, int]] = []
+
+    class Probe(Launcher):
+        def start(self, tag):  # noqa: ANN001, ANN202 - test double
+            return _Done()
+
+        def healthy(self, process, host, port, version):  # noqa: ANN001, ANN202
+            seen.append((host, port))
+            return True, "ok"
+
+    old = Launcher.snapshot(data, None, data / "update-backups" / "old")
+    old.update({"host": "127.0.0.1", "port": 8000})
+    inst = Installation(root)
+    inst.save({"current": "v2.0.0"})
+    inst.request_switch(
+        "v1.0.0", kind="rollback", data_dir=data, config_file=None, port=8001, restore_backup=old
+    )
+    Probe(root).switch()
+    assert seen == [("127.0.0.1", 8000)]
+    assert inst.data()["current"] == "v1.0.0"
+
+
+def test_prepared_version_brings_its_launcher(tmp_path: Path) -> None:
+    root = tmp_path / "install"
+    new = root / "versions" / "v3.0.0" / "src" / "src" / "aido" / "updater"
+    new.mkdir(parents=True)
+    (new / "launcher.py").write_text("# new launcher\n", encoding="utf-8")
+    (root / "launcher.py").write_text("# old launcher\n", encoding="utf-8")
+    Installation(root).install_launcher_from("v3.0.0")
+    assert (root / "launcher.py").read_text(encoding="utf-8") == "# new launcher\n"
+
+
+def test_a_plan_started_during_preparation_cancels_the_switch(tmp_path: Path) -> None:
+    from aido.config import AidoConfig, AidoPaths
+    from aido.updater.service import UpdateService
+
+    from engine_helpers import make_env
+
+    env = make_env(tmp_path)
+    service = UpdateService(
+        env.orchestrator,
+        AidoConfig(),
+        AidoPaths(config_dir=tmp_path, data_dir=tmp_path),
+        None,
+        env={},
+    )
+    assert service._work_in_flight() is False  # noqa: SLF001
+    env.store.create_plan(
+        env.project_id,
+        request_text="x",
+        context_text="",
+        harness="mock-planner",
+        model=None,
+        effort=None,
+    )
+    assert service._work_in_flight() is True  # noqa: SLF001
