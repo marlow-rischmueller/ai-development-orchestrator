@@ -40,6 +40,7 @@ BUILTIN_TEST_COMMANDS: dict[str, tuple[str, ...]] = {
 }
 _COMMAND_ID = re.compile(r"[a-z0-9][a-z0-9_\-]{0,39}")
 
+AIDO_PYTHON = "{aido_python}"
 ENV_HOME = "AIDO_HOME"
 ENV_HOST = "AIDO_HOST"
 ENV_PORT = "AIDO_PORT"
@@ -151,7 +152,14 @@ class AidoConfig(BaseModel):
 
     def allowed_test_commands(self) -> dict[str, tuple[str, ...]]:
         merged = dict(BUILTIN_TEST_COMMANDS)
-        merged.update({k: tuple(v) for k, v in self.test_commands.items()})
+        # "{aido_python}" = the interpreter of the running AIDO (its venv has pytest and ruff);
+        # stays valid across updates, where every version has its own venv.
+        merged.update(
+            {
+                k: tuple(sys.executable if a == AIDO_PYTHON else a for a in v)
+                for k, v in self.test_commands.items()
+            }
+        )
         return merged
 
     @field_validator("host")

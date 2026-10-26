@@ -197,3 +197,10 @@ def test_aido_home_with_tilde_is_expanded(tmp_path: Path, monkeypatch: pytest.Mo
     monkeypatch.setenv("USERPROFILE", str(tmp_path))
     paths = default_paths(env={"AIDO_HOME": "~/aido"}, home=HOME)
     assert paths.data_dir == tmp_path / "aido"
+
+
+def test_aido_python_placeholder_resolves_to_the_running_interpreter() -> None:
+    import sys
+
+    config = AidoConfig(test_commands={"own": ["{aido_python}", "-m", "pytest"]})
+    assert config.allowed_test_commands()["own"] == (sys.executable, "-m", "pytest")
