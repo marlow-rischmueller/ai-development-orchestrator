@@ -179,6 +179,9 @@ class ProjectSettings(BaseModel):
     reviewer_timeout_minutes: int = Field(default=20, ge=1, le=120)
     planner_timeout_minutes: int = Field(default=20, ge=1, le=120)
     test_timeout_minutes: int = Field(default=15, ge=1, le=120)
+    # Upper bound for the diffs one review may contain (all changes are mandatory; a larger
+    # change is not reviewed but blocked with the request to split it).
+    review_diff_budget_kb: int = Field(default=240, ge=50, le=800)
     # Precautionary pause: no new call of a provider once one of its subscription windows
     # reports at least this utilization (percent); 100 = only at the real limit.
     claude_pause_percent: int = Field(default=90, ge=50, le=100)
@@ -353,6 +356,18 @@ class ReviewRecord:
     independence: str = "separate-provider"
     # Allowlisted check ids the reviewer asked AIDO to run on ``reviewed_sha``.
     requested_checks: tuple[str, ...] = ()
+    # The reviewer's own statement whether it saw enough to judge (None: legacy record).
+    context_complete: bool | None = None
+    missing_context: tuple[str, ...] = ()
+    # What AIDO presented (aido.engine.review_context.ReviewMaterial.coverage()).
+    coverage: dict[str, Any] | None = None
+
+    @property
+    def fully_covered(self) -> bool:
+        """False when AIDO or the reviewer reported that something needed was missing."""
+        if self.context_complete is False:
+            return False
+        return not (self.coverage is not None and not self.coverage.get("complete", False))
 
 
 @dataclass(frozen=True)

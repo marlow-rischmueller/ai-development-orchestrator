@@ -130,6 +130,11 @@ class ReviewRequest:
     # Allowlisted extra checks the reviewer may ask AIDO to run: (id, command line).
     available_checks: tuple[tuple[str, str], ...] = ()
     project_rules: str = ""
+    # What the reviewer has in front of it (aido.engine.review_context), one line per file.
+    coverage_manifest: str = ""
+    # Context the reviewer asked for in the previous call of this commit: (heading, text).
+    reload_sections: tuple[tuple[str, str], ...] = ()
+    reload_unresolved: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -142,6 +147,8 @@ class ReviewResult:
     observed_model: str | None = None
     usage: dict[str, Any] | None = None
     rate_limits: dict[str, Any] | None = None
+    context_complete: bool | None = None
+    missing_context: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)

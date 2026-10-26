@@ -24,11 +24,21 @@ QUESTION_MARKER = "AIDO-QUESTION:"
 REVIEW_SCHEMA: dict[str, Any] = {
     "type": "object",
     "additionalProperties": False,
-    "required": ["verdict", "summary", "findings", "requested_checks"],
+    "required": [
+        "verdict",
+        "summary",
+        "findings",
+        "requested_checks",
+        "context_complete",
+        "missing_context",
+    ],
     "properties": {
         "verdict": {"type": "string", "enum": ["approved", "changes_requested"]},
         "summary": {"type": "string"},
         "requested_checks": {"type": "array", "items": {"type": "string"}, "maxItems": 4},
+        # The reviewer's statement whether it saw everything it needed to judge the change.
+        "context_complete": {"type": "boolean"},
+        "missing_context": {"type": "array", "items": {"type": "string"}, "maxItems": 8},
         "findings": {
             "type": "array",
             "items": {
@@ -99,6 +109,21 @@ def requested_checks(data: Any) -> tuple[str, ...]:
         if isinstance(item, str) and item.strip() and item.strip()[:40] not in seen:
             seen.append(item.strip()[:40])
     return tuple(seen[:4])
+
+
+def context_statement(data: Any) -> tuple[bool | None, tuple[str, ...]]:
+    """(context_complete, missing_context) of a review answer; None if not stated."""
+    if not isinstance(data, dict):
+        return None, ()
+    stated = data.get("context_complete")
+    complete = stated if isinstance(stated, bool) else None
+    raw = data.get("missing_context")
+    missing = (
+        tuple(str(m).strip()[:200] for m in raw if isinstance(m, str) and m.strip())[:8]
+        if isinstance(raw, list)
+        else ()
+    )
+    return complete, missing
 
 
 def format_findings(findings: Sequence[Finding]) -> str:
@@ -301,18 +326,33 @@ def review_prompt(request: ReviewRequest) -> str:
             request.incremental_diff,
             "```",
         ]
+    parts += _coverage_section(request)
     if request.file_contents:
         parts += [
             "",
-            "## Full content of the changed files at this commit (you cannot open files; "
-            "everything you need is here)",
+            "## Content of the changed files at this commit (full or excerpts with line "
+            "numbers - see the coverage list above for what is shown)",
         ]
         for path, text in request.file_contents:
             parts += ["", f"### {path}", "```", text, "```"]
+    if request.reload_sections:
+        parts += ["", "## Additional context you asked for in the previous review"]
+        for heading, text in request.reload_sections:
+            parts += ["", f"### {heading}", "```", text, "```"]
+    if request.reload_unresolved:
+        parts += [
+            "",
+            "Could not be provided (unknown file/function or too large): "
+            + "; ".join(request.reload_unresolved),
+        ]
     parts += [
         "",
         "## Diff of the whole task (base..commit)"
-        + (" - truncated, read the files for the rest" if request.diff_truncated else ""),
+        + (
+            " - INCOMPLETE: the diffs of some files are missing (see coverage)"
+            if request.diff_truncated
+            else ""
+        ),
         "",
         "```diff",
         request.diff,
@@ -321,6 +361,29 @@ def review_prompt(request: ReviewRequest) -> str:
         "Answer with the JSON object described by the output schema.",
     ]
     return "\n".join(parts)
+
+
+def _coverage_section(request: ReviewRequest) -> list[str]:
+    if not request.coverage_manifest:
+        return []
+    can_read = not request.file_contents and not request.reload_sections
+    return [
+        "",
+        "## What you have in front of you (coverage)",
+        "",
+        request.coverage_manifest,
+        "",
+        (
+            "You can open files in the checkout yourself; read what you need around the changes."
+            if can_read
+            else "You cannot open files. Gaps in excerpts are marked with '…'."
+        ),
+        "Set `context_complete` to true only if you saw everything needed to judge the "
+        "change. Otherwise set it to false and name what is missing in `missing_context` as "
+        "`path:START-END` or `path:function_name` (at most 8 items); AIDO then provides it. "
+        "Never approve based on assumptions about code you have not seen; an approval with "
+        "`context_complete` false does not count.",
+    ]
 
 
 def plan_prompt(request: PlanRequest) -> str:

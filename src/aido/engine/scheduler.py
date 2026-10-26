@@ -50,6 +50,7 @@ from aido.agents.rules import rules_for
 from aido.engine.gate import GateDecision, dedupe, evaluate_gate
 from aido.engine.quality import check_task, duplicate_issue, near_duplicates
 from aido.engine.quota import QuotaPause, precaution
+from aido.engine.review_context import ReviewMaterial, build_material, resolve_reload
 from aido.engine.testrun import SandboxedTestRunner, TestRunner, summarize_output
 from aido.engine.window import next_window_start, within_window
 from aido.git.repo import GitError, GitRepo
@@ -1261,178 +1262,52 @@ class Orchestrator:
             if r.reviewer_role == reviewer.role and r.settings_version == run.settings_version
         ]
         level = independence(agents.worker.harness, reviewer.harness)
-        if not existing:
-            calls = [
-                c
-                for c in self.store.list_agent_calls(task_id=task.id)
-                if c.role == reviewer.role
-                and c.idempotency_key.startswith(f"{task.id}:a{task.attempt}:")
-            ]
-            log = self._log_path(run, task, f"review-n{len(calls) + 1}")
-            stream = log.with_suffix(".jsonl")
-            call, created = self.store.start_agent_call(
-                run_id=run.id,
-                task_id=task.id,
-                idempotency_key=f"{task.id}:a{task.attempt}:{reviewer.role}:n{len(calls) + 1}",
-                role=reviewer.role,
-                harness=reviewer.harness,
-                requested_model=run.settings.reviewer_model,
-                effort=run.settings.reviewer_effort,
-                log_path=str(log),
-                kind="review",
-                stream_path=str(stream),
+        reload = _reload_wanted(existing)
+        called = False
+        if not existing or reload:
+            inline = reviewer.harness == "codex-cli" and run.settings.isolation == "sandbox"
+            material = build_material(
+                repo,
+                task.base_sha or "",
+                sha,
+                inline=inline,
+                diff_budget=run.settings.review_diff_budget_kb * 1000,
             )
-            if not created:
+            if not material.complete:
+                # Asking for an approval of a change the reviewer cannot see would waste a call.
+                self._block(
+                    run,
+                    task,
+                    "change too large for a complete review: the diffs of "
+                    f"{len(material.omitted_diffs)} file(s) "
+                    f"({', '.join(material.omitted_diffs[:5])}) exceed the limit of "
+                    f"{run.settings.review_diff_budget_kb} KB; split the task or raise the "
+                    "limit in the settings",
+                    event_type="review_incomplete",
+                    payload={"coverage": material.coverage()},
+                )
                 return
-            checkout = self.data_dir / "checkouts" / task.id / f"review-a{task.attempt}"
-            self._fresh_checkout(repo, checkout, sha)
-            diff, truncated = repo.diff(task.base_sha or "", sha)
-            latest: dict[str, TestRecord] = {}
-            for record in self.store.test_executions(task_id=task.id, sha=sha):
-                latest[record.command_id] = record
-            test_summary = (
-                "\n".join(
-                    f"- {t.command_id}: {t.status} (exit code {t.exit_code})"
-                    + (f" - {t.summary}" if t.summary else "")
-                    for t in latest.values()
+            sections: list[tuple[str, str]] = []
+            unresolved: list[str] = []
+            if reload:
+                sections, unresolved = resolve_reload(repo, sha, list(reload))
+                if not sections:
+                    reload = ()  # nothing to add: the gate decides on the incomplete review
+            if not existing or reload:
+                self._review_call(
+                    run, task, agents, repo, sha, level, material, sections, unresolved, cancel
                 )
-                or "no test run recorded"
-            )
-            available = tuple(
-                (c, " ".join(self.test_commands[c]))
-                for c in run.settings.review_check_ids
-                if c in self.test_commands
-            )
-            test_output = self._last_test_output(task, sha)
-            earlier = [r for r in self.store.reviews(task_id=task.id) if r.reviewed_sha != sha]
-            previous = [f for r in earlier for f in r.findings]
-            previous_sha = earlier[-1].reviewed_sha if earlier else None
-            incremental = None
-            if previous_sha and repo.is_ancestor(previous_sha, sha):
-                incremental, _ = repo.diff(previous_sha, sha, max_bytes=60_000)
-            contents = (
-                self._changed_file_contents(repo, task.base_sha or "", sha)
-                if reviewer.harness == "codex-cli" and run.settings.isolation == "sandbox"
-                else ()
-            )
-            self._event(
-                run,
-                task,
-                "review_started",
-                f"{task.key}: independent review of {sha} by {reviewer.harness} "
-                f"(model {run.settings.reviewer_model}, effort {run.settings.reviewer_effort})",
-                payload={
-                    "role": reviewer.role,
-                    "harness": reviewer.harness,
-                    "model": run.settings.reviewer_model,
-                    "effort": run.settings.reviewer_effort,
-                    "sha": sha,
-                    "independence": level,
-                    "incremental": incremental is not None,
-                    "call_id": call.id,
-                },
-            )
-            request = ReviewRequest(
-                task_key=task.key,
-                title=task.title,
-                description=task.description,
-                acceptance=task.acceptance,
-                checkout=checkout,
-                base_sha=task.base_sha or "",
-                sha=sha,
-                diff=diff,
-                diff_truncated=truncated,
-                attempt=task.attempt,
-                test_summary=test_summary,
-                previous_findings=tuple(dedupe(previous)[-30:]),
-                previous_sha=previous_sha,
-                incremental_diff=incremental,
-                test_output=test_output,
-                file_contents=contents,
-                model=run.settings.reviewer_model,
-                effort=run.settings.reviewer_effort,
-                timeout_seconds=run.settings.reviewer_timeout_minutes * 60,
-                log_path=log,
-                stream_path=stream,
-                work_dir=self.data_dir / "checkouts" / task.id / f"review-a{task.attempt}-io",
-                isolation=run.settings.isolation,
-                read_roots=self._runtime_roots(run),
-                cancel=cancel,
-                available_checks=available,
-                project_rules=rules_for(
-                    run.settings.project_rules, run.settings.project_rules_roles, "reviewer"
-                ),
-            )
-            started = time.monotonic()
-            try:
-                result = reviewer.review(request)
-            except AgentError as exc:
-                self.store.finish_agent_call(
-                    call.id,
-                    status="cancelled" if exc.category is ErrorCategory.CANCELLED else "failed",
-                    session_id=exc.session_id,
-                    error_category=exc.category.value,
-                    error_detail=f"{exc}\n{exc.detail or ''}",
-                    usage=exc.usage,
-                    duration_seconds=round(time.monotonic() - started, 1),
-                )
-                raise
-            finally:
-                repo.remove_worktree(checkout)
-            self.store.finish_agent_call(
-                call.id,
-                status="done",
-                observed_model=result.observed_model,
-                session_id=result.session_id,
-                usage=result.usage,
-                duration_seconds=round(time.monotonic() - started, 1),
-            )
-            if result.rate_limits:
-                self.store.add_quota_snapshot(reviewer.harness, result.rate_limits)
-            self.store.add_review(
-                task_id=task.id,
-                run_id=run.id,
-                attempt=task.attempt,
-                reviewer_role=reviewer.role,
-                harness=reviewer.harness,
-                requested_model=run.settings.reviewer_model,
-                observed_model=result.observed_model,
-                effort=run.settings.reviewer_effort,
-                session_id=result.session_id,
-                reviewed_sha=sha,
-                verdict=result.verdict,
-                summary=result.summary,
-                findings=result.findings,
-                profile=run.settings.review_profile,
-                settings_version=run.settings_version,
-                independence=level,
-                requested_checks=result.requested_checks,
-            )
-            self._event(
-                run,
-                task,
-                "review_recorded",
-                f"{task.key}: {reviewer.harness} verdict {result.verdict} for {sha} "
-                f"with {len(result.findings)} finding(s)",
-                payload={
-                    "summary": result.summary[:2000],
-                    "verdict": result.verdict.value,
-                    "findings": len(result.findings),
-                    "blocking": sum(
-                        1 for f in result.findings if f.severity in ("critical", "high", "medium")
-                    ),
-                    "harness": reviewer.harness,
-                    "sha": sha,
-                    "independence": level,
-                    "usage": result.usage,
-                    "requested_checks": list(result.requested_checks),
-                },
-            )
-        review = [
+                called = True
+        current = [
             r
             for r in self.store.reviews(task_id=task.id, sha=sha)
             if r.reviewer_role == reviewer.role and r.settings_version == run.settings_version
-        ][-1]
+        ]
+        if not current or (called and len(current) == len(existing)):
+            return  # the call was not started here (another one is still recorded as running)
+        if called and not existing and _reload_wanted(current):
+            return  # the next step provides the context the reviewer asked for
+        review = current[-1]
         if (
             review.verdict is Verdict.APPROVED
             and review.requested_checks
@@ -1462,21 +1337,205 @@ class Orchestrator:
         else:
             self._block(run, task, "; ".join(decision.reasons))
 
-    @staticmethod
-    def _changed_file_contents(
-        repo: GitRepo, base: str, sha: str, budget: int = 120_000
-    ) -> tuple[tuple[str, str], ...]:
-        """Changed files at ``sha`` for reviewers without file access (bounded size)."""
-        contents: list[tuple[str, str]] = []
-        for path in repo.changed_files(base, sha)[:40]:
-            text = repo.show_file(sha, path, max_bytes=min(60_000, budget))
-            if text is None:
-                continue
-            contents.append((path, text))
-            budget -= len(text)
-            if budget <= 0:
-                break
-        return tuple(contents)
+    def _review_call(
+        self,
+        run: Run,
+        task: Task,
+        agents: AgentSet,
+        repo: GitRepo,
+        sha: str,
+        level: str,
+        material: ReviewMaterial,
+        sections: list[tuple[str, str]],
+        unresolved: list[str],
+        cancel: threading.Event,
+    ) -> None:
+        """One reviewer call for ``sha``; records the review (or raises AgentError)."""
+        reviewer = agents.reviewer
+        calls = [
+            c
+            for c in self.store.list_agent_calls(task_id=task.id)
+            if c.role == reviewer.role
+            and c.idempotency_key.startswith(f"{task.id}:a{task.attempt}:")
+        ]
+        log = self._log_path(run, task, f"review-n{len(calls) + 1}")
+        stream = log.with_suffix(".jsonl")
+        call, created = self.store.start_agent_call(
+            run_id=run.id,
+            task_id=task.id,
+            idempotency_key=f"{task.id}:a{task.attempt}:{reviewer.role}:n{len(calls) + 1}",
+            role=reviewer.role,
+            harness=reviewer.harness,
+            requested_model=run.settings.reviewer_model,
+            effort=run.settings.reviewer_effort,
+            log_path=str(log),
+            kind="review-reload" if sections else "review",
+            stream_path=str(stream),
+        )
+        if not created:
+            return
+        checkout = self.data_dir / "checkouts" / task.id / f"review-a{task.attempt}"
+        self._fresh_checkout(repo, checkout, sha)
+        latest: dict[str, TestRecord] = {}
+        for record in self.store.test_executions(task_id=task.id, sha=sha):
+            latest[record.command_id] = record
+        test_summary = (
+            "\n".join(
+                f"- {t.command_id}: {t.status} (exit code {t.exit_code})"
+                + (f" - {t.summary}" if t.summary else "")
+                for t in latest.values()
+            )
+            or "no test run recorded"
+        )
+        available = tuple(
+            (c, " ".join(self.test_commands[c]))
+            for c in run.settings.review_check_ids
+            if c in self.test_commands
+        )
+        test_output = self._last_test_output(task, sha)
+        earlier = [r for r in self.store.reviews(task_id=task.id) if r.reviewed_sha != sha]
+        previous = [f for r in earlier for f in r.findings]
+        previous_sha = earlier[-1].reviewed_sha if earlier else None
+        incremental = None
+        if previous_sha and repo.is_ancestor(previous_sha, sha):
+            incremental, _ = repo.diff(previous_sha, sha, max_bytes=60_000)
+        contents = tuple(
+            (f.path, (f"Outline:\n{f.outline}\n\n" if f.outline else "") + f.text)
+            for f in material.files
+            if f.mode in ("full", "excerpt")
+        )
+        coverage = material.coverage()
+        self._event(
+            run,
+            task,
+            "review_started",
+            f"{task.key}: independent review of {sha} by {reviewer.harness} "
+            f"(model {run.settings.reviewer_model}, effort {run.settings.reviewer_effort})"
+            + (f" with {len(sections)} requested context section(s)" if sections else ""),
+            payload={
+                "role": reviewer.role,
+                "harness": reviewer.harness,
+                "model": run.settings.reviewer_model,
+                "effort": run.settings.reviewer_effort,
+                "sha": sha,
+                "independence": level,
+                "incremental": incremental is not None,
+                "call_id": call.id,
+                "reload": len(sections),
+                "coverage": coverage,
+            },
+        )
+        request = ReviewRequest(
+            task_key=task.key,
+            title=task.title,
+            description=task.description,
+            acceptance=task.acceptance,
+            checkout=checkout,
+            base_sha=task.base_sha or "",
+            sha=sha,
+            diff="".join(c.diff for c in material.changes),
+            diff_truncated=not material.diff_complete,
+            attempt=task.attempt,
+            test_summary=test_summary,
+            previous_findings=tuple(dedupe(previous)[-30:]),
+            previous_sha=previous_sha,
+            incremental_diff=incremental,
+            test_output=test_output,
+            file_contents=contents,
+            model=run.settings.reviewer_model,
+            effort=run.settings.reviewer_effort,
+            timeout_seconds=run.settings.reviewer_timeout_minutes * 60,
+            log_path=log,
+            stream_path=stream,
+            work_dir=self.data_dir / "checkouts" / task.id / f"review-a{task.attempt}-io",
+            isolation=run.settings.isolation,
+            read_roots=self._runtime_roots(run),
+            cancel=cancel,
+            available_checks=available,
+            project_rules=rules_for(
+                run.settings.project_rules, run.settings.project_rules_roles, "reviewer"
+            ),
+            coverage_manifest=material.manifest(),
+            reload_sections=tuple(sections),
+            reload_unresolved=tuple(unresolved),
+        )
+        started = time.monotonic()
+        try:
+            result = reviewer.review(request)
+        except AgentError as exc:
+            self.store.finish_agent_call(
+                call.id,
+                status="cancelled" if exc.category is ErrorCategory.CANCELLED else "failed",
+                session_id=exc.session_id,
+                error_category=exc.category.value,
+                error_detail=f"{exc}\n{exc.detail or ''}",
+                usage=exc.usage,
+                duration_seconds=round(time.monotonic() - started, 1),
+            )
+            raise
+        finally:
+            repo.remove_worktree(checkout)
+        self.store.finish_agent_call(
+            call.id,
+            status="done",
+            observed_model=result.observed_model,
+            session_id=result.session_id,
+            usage=result.usage,
+            duration_seconds=round(time.monotonic() - started, 1),
+        )
+        if result.rate_limits:
+            self.store.add_quota_snapshot(reviewer.harness, result.rate_limits)
+        coverage["reload_sections"] = [heading for heading, _ in sections]
+        coverage["reload_unresolved"] = list(unresolved)
+        self.store.add_review(
+            task_id=task.id,
+            run_id=run.id,
+            attempt=task.attempt,
+            reviewer_role=reviewer.role,
+            harness=reviewer.harness,
+            requested_model=run.settings.reviewer_model,
+            observed_model=result.observed_model,
+            effort=run.settings.reviewer_effort,
+            session_id=result.session_id,
+            reviewed_sha=sha,
+            verdict=result.verdict,
+            summary=result.summary,
+            findings=result.findings,
+            profile=run.settings.review_profile,
+            settings_version=run.settings_version,
+            independence=level,
+            requested_checks=result.requested_checks,
+            context_complete=result.context_complete,
+            missing_context=result.missing_context,
+            coverage=coverage,
+        )
+        self._event(
+            run,
+            task,
+            "review_recorded",
+            f"{task.key}: {reviewer.harness} verdict {result.verdict} for {sha} "
+            f"with {len(result.findings)} finding(s)"
+            + (
+                f"; context incomplete: {'; '.join(result.missing_context) or 'not specified'}"
+                if result.context_complete is False
+                else ""
+            ),
+            payload={
+                "summary": result.summary[:2000],
+                "verdict": result.verdict.value,
+                "findings": len(result.findings),
+                "blocking": sum(
+                    1 for f in result.findings if f.severity in ("critical", "high", "medium")
+                ),
+                "harness": reviewer.harness,
+                "sha": sha,
+                "independence": level,
+                "usage": result.usage,
+                "requested_checks": list(result.requested_checks),
+                "context_complete": result.context_complete,
+                "missing_context": list(result.missing_context),
+            },
+        )
 
     def _last_test_output(self, task: Task, sha: str) -> str:
         for event in reversed(self.store.events(task_id=task.id, limit=5000)):
@@ -2107,6 +2166,20 @@ def _log_tail(record: TestRecord, chars: int = 3000) -> str:
         return Path(record.log_path).read_text(encoding="utf-8", errors="replace")[-chars:]
     except OSError:
         return ""
+
+
+def _reload_wanted(reviews: Sequence[ReviewRecord]) -> tuple[str, ...]:
+    """Context the reviewer asked for, if AIDO has not provided it yet for this commit.
+
+    Only an approval without complete context is worth a second call (findings stand on their
+    own); one reload per commit bounds the cost.
+    """
+    if len(reviews) != 1:
+        return ()
+    latest = reviews[0]
+    if latest.verdict is Verdict.APPROVED and latest.context_complete is False:
+        return latest.missing_context
+    return ()
 
 
 def _next_action(task: Task) -> str:

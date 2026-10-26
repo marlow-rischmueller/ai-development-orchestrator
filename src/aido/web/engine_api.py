@@ -77,6 +77,7 @@ FIELD_LABELS = {
     "reviewer_timeout_minutes": "Reviewer-Zeitlimit",
     "planner_timeout_minutes": "Planer-Zeitlimit",
     "test_timeout_minutes": "Test-Zeitlimit",
+    "review_diff_budget_kb": "Review: max. Änderungsumfang",
     "project_rules": "Projektregeln",
     "project_rules_roles": "Projektregeln für Rollen",
 }
@@ -665,6 +666,10 @@ def engine_router(
                     "findings": [f.model_dump() for f in r.findings],
                     "created_at": r.created_at.isoformat(),
                     "attempt": r.attempt,
+                    "context_complete": r.context_complete,
+                    "missing_context": list(r.missing_context),
+                    "coverage": r.coverage,
+                    "fully_covered": r.fully_covered,
                 }
                 for r in store.reviews(task_id=task_id)
             ],

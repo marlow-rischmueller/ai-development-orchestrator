@@ -26,6 +26,9 @@ from aido.models import Finding, Verdict
 
 _CHANGES = re.compile(r"\[mock-review:changes=(\d)\]")
 _CHECK = re.compile(r"\[mock-review:check=([a-z0-9][a-z0-9_\-]{0,39})\]")
+# "[mock-review:incomplete]": every approval says context is missing;
+# "[mock-review:incomplete-once]": only until AIDO provided the requested context.
+_INCOMPLETE = re.compile(r"\[mock-review:incomplete(-once)?\]")
 
 
 class MockWorker:
@@ -81,11 +84,22 @@ class MockReviewer:
                 observed_model="mock",
             )
         checks = tuple(self.requested_checks) + tuple(_CHECK.findall(request.description))
+        incomplete = _INCOMPLETE.search(request.description)
+        if incomplete and not (incomplete.group(1) and request.reload_sections):
+            return ReviewResult(
+                Verdict.APPROVED,
+                f"mock review of {request.sha[:12]}: approved, but context was missing",
+                requested_checks=checks,
+                observed_model="mock",
+                context_complete=False,
+                missing_context=(f"aido-mock/{request.task_key}.md:1-2",),
+            )
         return ReviewResult(
             Verdict.APPROVED,
             f"mock review of {request.sha[:12]}: approved",
             requested_checks=checks,
             observed_model="mock",
+            context_complete=True,
         )
 
 

@@ -325,6 +325,55 @@ MIGRATIONS: tuple[tuple[str, ...], ...] = (
         # A planning request that waits for a usage window to reset.
         "ALTER TABLE plans ADD COLUMN resume_at TEXT",
     ),
+    # 5 -> 6 (expansion phase 5): review coverage, model routing and learned routing rules.
+    (
+        # What the reviewer said about its context (NULL: recorded before coverage existed).
+        "ALTER TABLE reviews ADD COLUMN context_complete INTEGER",
+        "ALTER TABLE reviews ADD COLUMN missing_context_json TEXT NOT NULL DEFAULT '[]'",
+        # What AIDO presented to the reviewer (files, ranges, whether every change was shown).
+        "ALTER TABLE reviews ADD COLUMN coverage_json TEXT",
+        # How model and effort of a call were chosen (manual/automatic, level, reasons).
+        "ALTER TABLE agent_calls ADD COLUMN routing_json TEXT",
+        "ALTER TABLE plans ADD COLUMN routing_json TEXT",
+        # Per-task exception of the model/effort choice, set by the user.
+        "ALTER TABLE tasks ADD COLUMN routing_json TEXT",
+        """
+        CREATE TABLE routing_outcomes (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            project_id TEXT NOT NULL,
+            task_id TEXT NOT NULL,
+            run_id TEXT NOT NULL,
+            attempt INTEGER NOT NULL,
+            role TEXT NOT NULL,
+            harness TEXT NOT NULL,
+            model TEXT NOT NULL,
+            effort TEXT NOT NULL,
+            level INTEGER,
+            task_class TEXT NOT NULL,
+            selection TEXT NOT NULL,
+            outcome TEXT NOT NULL,
+            correction_rounds INTEGER NOT NULL,
+            tokens INTEGER,
+            created_at TEXT NOT NULL,
+            UNIQUE (task_id, attempt, role)
+        )
+        """,
+        """
+        CREATE TABLE routing_rules (
+            id TEXT PRIMARY KEY,
+            role TEXT NOT NULL,
+            harness TEXT NOT NULL,
+            task_class TEXT NOT NULL,
+            delta INTEGER NOT NULL,
+            status TEXT NOT NULL,
+            origin TEXT NOT NULL,
+            reason TEXT NOT NULL,
+            evidence_json TEXT NOT NULL,
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL
+        )
+        """,
+    ),
 )
 SCHEMA_VERSION = len(MIGRATIONS)
 

@@ -92,6 +92,17 @@ def evaluate_gate(
                 "blocked", (f"review by {review.harness!r} is not accepted in {agent_mode} mode",)
             )
         blocking = [f for f in review.findings if f.severity in BLOCKING_SEVERITIES]
+        if review.verdict is Verdict.APPROVED and not blocking and not review.fully_covered:
+            # An approval of code the reviewer did not (fully) see is no approval.
+            missing = "; ".join(review.missing_context) or (
+                "the reviewer did not see every change"
+                if review.context_complete is not False
+                else "the reviewer reported missing context"
+            )
+            return GateDecision(
+                "blocked",
+                (f"{role} ({review.harness}) approved {sha} without complete context: {missing}",),
+            )
         if review.verdict is Verdict.APPROVED and not blocking:
             reasons.append(f"{role} ({review.harness}) approved {sha}")
         elif review.verdict in (Verdict.APPROVED, Verdict.CHANGES_REQUESTED):

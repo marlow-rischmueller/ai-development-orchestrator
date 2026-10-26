@@ -170,6 +170,7 @@ function history(data) {
           el("span", { text: ` ${review.harness_label} (${review.model || "Standard"}${review.observed_model && review.observed_model !== review.model ? ", gemeldet: " + review.observed_model : ""}) · Versuch ${review.attempt} · Commit ` }),
           el("code", { text: short(review.sha) }), review.independence === "same-provider" ? chip("gleicher Anbieter", "warning", "Worker und Reviewer nutzen dieselbe CLI; das Review läuft aber in einer eigenen, frischen Sitzung.") : null),
         el("p", { class: "small", text: review.summary }),
+        coverageLine(review),
         review.findings.length ? el("ul", { class: "small" }, ...review.findings.map((f) => el("li", { text: `[${f.severity}] ${f.file || ""}${f.line ? ":" + f.line : ""} ${f.title} – ${f.explanation}` }))) : null));
     }
   }
@@ -187,4 +188,24 @@ function history(data) {
     box.append(el("p", { class: "muted", text: "Noch nicht bearbeitet." }));
   }
   return box;
+}
+
+function coverageLine(review) {
+  // What the reviewer actually had in front of it, and whether it said that was enough.
+  const cov = review.coverage;
+  if (!cov && review.context_complete === null) return null;
+  const parts = [];
+  if (cov) {
+    const files = cov.files || [];
+    const excerpts = files.filter((f) => f.mode === "excerpt");
+    const own = files.filter((f) => f.mode === "diff-only" && f.reason.includes("selbst"));
+    if (!cov.complete) parts.push(`Diffs fehlen: ${(cov.omitted_diffs || []).join(", ")}`);
+    else if (excerpts.length) parts.push(`alle Änderungen gezeigt; ${excerpts.length} große Datei(en) als Ausschnitte (${excerpts.map((f) => f.path + " Z. " + f.ranges.map((r) => r.join("-")).join(", ")).join("; ")})`);
+    else if (own.length) parts.push("alle Änderungen gezeigt; Reviewer liest Dateien selbst");
+    else parts.push("alle Änderungen und Dateien vollständig gezeigt");
+    if ((cov.reload_sections || []).length) parts.push(`nachgeladen: ${cov.reload_sections.join(", ")}`);
+  }
+  if (review.context_complete === false) parts.push(`Reviewer: Kontext unvollständig (${review.missing_context.join(", ") || "ohne Angabe"})`);
+  else if (review.context_complete === true) parts.push("Reviewer: Kontext ausreichend");
+  return el("p", { class: review.fully_covered ? "muted small" : "warn small", text: "Prüfumfang: " + parts.join(" · ") + (review.fully_covered ? "" : " – zählt nicht als Freigabe") });
 }

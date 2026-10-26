@@ -57,6 +57,7 @@ from aido.agents.prompts import (
     PLAN_SCHEMA,
     QUESTION_MARKER,
     REVIEW_SCHEMA,
+    context_statement,
     plan_prompt,
     requested_checks,
     review_prompt,
@@ -299,6 +300,7 @@ def parse_review_output(result: ProcessResult, last_message: str | None) -> Revi
         findings = tuple(Finding.model_validate(f) for f in data.get("findings") or [])
         summary = str(data.get("summary") or "")
         checks = requested_checks(data)
+        complete, missing = context_statement(data)
     except (json.JSONDecodeError, KeyError, ValueError, TypeError, ValidationError) as exc:
         raise AgentError(
             ErrorCategory.BAD_OUTPUT,
@@ -314,6 +316,8 @@ def parse_review_output(result: ProcessResult, last_message: str | None) -> Revi
         summary[:8000],
         findings,
         requested_checks=checks,
+        context_complete=complete,
+        missing_context=missing,
         session_id=session_id,
         usage=usage,
     )

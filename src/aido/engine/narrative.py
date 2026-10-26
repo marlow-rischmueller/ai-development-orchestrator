@@ -107,6 +107,14 @@ _REASONS = (
     (r"^retrying: (.+)$", r"neuer Versuch geplant: \1"),
     (r"^outside the time window; next start (.+)$", r"außerhalb des Zeitfensters, Start \1"),
     (r"^integrated as (\w+)$", r"integriert als \1"),
+    (
+        r"^change too large for a complete review: (.+)$",
+        r"Änderung zu groß für ein vollständiges Review: \1",
+    ),
+    (
+        r"^(\w+) \((.+)\) approved (\w+) without complete context: (.+)$",
+        r"Freigabe ohne vollständigen Kontext (\2) - zählt nicht: \4",
+    ),
     (r"^re-queued by user$", "vom Benutzer neu eingeplant"),
     (r"^cancelled by user$", "vom Benutzer abgebrochen"),
 )

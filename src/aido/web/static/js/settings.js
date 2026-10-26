@@ -210,10 +210,7 @@ function independenceNote() {
 function rulesCard() {
   const roles = s().project_rules_roles || [];
   const area = el("textarea", { rows: 8, maxlength: 8000, "aria-label": "Projektregeln für Agenten",
-    placeholder: "z. B.
-- Python 3.13, pathlib statt os.path, typisierte Funktionen
-- Neue Funktionen immer mit Tests im Mock-Modus
-- Keine neuen Abhängigkeiten ohne Begründung",
+    placeholder: "z. B.\n- Python 3.13, pathlib statt os.path, typisierte Funktionen\n- Neue Funktionen immer mit Tests im Mock-Modus\n- Keine neuen Abhängigkeiten ohne Begründung",
     on: { input: (e) => { set("project_rules", e.target.value); rulesCheck = null; } } });
   area.value = s().project_rules || "";
   const roleBox = (role, label) => el("label", { class: "checkbox" },
@@ -232,11 +229,9 @@ function rulesCard() {
   }, "small ghost");
   const files = (repoRules?.repository_files || []).map((f) => el("details", { class: "small" },
     el("summary", {}, `${f.path} (${Math.round(f.size / 1024)} KB) – nur zur Analyse eingelesen, nicht freigegeben`),
-    el("pre", { class: "log", text: f.excerpt + (f.truncated ? "
-… (gekürzt)" : "") }),
+    el("pre", { class: "log", text: f.excerpt + (f.truncated ? "\n… (gekürzt)" : "") }),
     button("Text in die Regeln übernehmen (danach prüfen und speichern)", () => {
-      set("project_rules", ((s().project_rules || "") + "
-" + f.excerpt).trim().slice(0, 8000));
+      set("project_rules", ((s().project_rules || "") + "\n" + f.excerpt).trim().slice(0, 8000));
       rulesCheck = null;
       draw();
     }, "small ghost")));
@@ -324,7 +319,8 @@ function workflowCard() {
       number("worker_timeout_minutes", "Worker-Zeitlimit (min)", 1, 240),
       number("reviewer_timeout_minutes", "Reviewer-Zeitlimit (min)", 1, 120),
       number("planner_timeout_minutes", "Planer-Zeitlimit (min)", 1, 120),
-      number("test_timeout_minutes", "Test-Zeitlimit (min)", 1, 120)),
+      number("test_timeout_minutes", "Test-Zeitlimit (min)", 1, 120),
+      number("review_diff_budget_kb", "Review: max. Änderungsumfang (KB)", 50, 800, "größere Änderungen prüft AIDO nicht unvollständig, sondern hält die Aufgabe zum Teilen an")),
     el("h3", { text: "Kontingent-Vorsorge" }),
     el("div", { class: "row wrap" },
       number("claude_pause_percent", "Claude: Pause ab (%)", 50, 100, "5-Stunden- und Wochenfenster"),

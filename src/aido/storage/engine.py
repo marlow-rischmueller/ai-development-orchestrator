@@ -966,6 +966,9 @@ class EngineStore:
         settings_version: int,
         independence: str = "separate-provider",
         requested_checks: Sequence[str] = (),
+        context_complete: bool | None = None,
+        missing_context: Sequence[str] = (),
+        coverage: Mapping[str, Any] | None = None,
         now: datetime | None = None,
     ) -> ReviewRecord:
         now = now or utcnow()
@@ -975,8 +978,8 @@ class EngineStore:
                 "INSERT INTO reviews (id, task_id, run_id, attempt, reviewer_role, harness, "
                 "requested_model, observed_model, effort, session_id, reviewed_sha, verdict, "
                 "summary, findings_json, profile, settings_version, created_at, independence, "
-                "requested_checks_json) "
-                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                "requested_checks_json, context_complete, missing_context_json, coverage_json) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 (
                     record_id,
                     task_id,
@@ -997,6 +1000,9 @@ class EngineStore:
                     _ts(now),
                     independence,
                     json.dumps(list(requested_checks)),
+                    None if context_complete is None else int(context_complete),
+                    json.dumps(list(missing_context)[:20], ensure_ascii=False),
+                    json.dumps(dict(coverage), ensure_ascii=False) if coverage else None,
                 ),
             )
         return self.reviews(record_id=record_id)[0]
@@ -1752,6 +1758,9 @@ def _review_from_row(row: sqlite3.Row) -> ReviewRecord:
         created_at=datetime.fromisoformat(row["created_at"]),
         independence=row["independence"],
         requested_checks=tuple(json.loads(row["requested_checks_json"])),
+        context_complete=None if row["context_complete"] is None else bool(row["context_complete"]),
+        missing_context=tuple(json.loads(row["missing_context_json"])),
+        coverage=json.loads(row["coverage_json"]) if row["coverage_json"] else None,
     )
 
 

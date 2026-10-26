@@ -211,8 +211,16 @@ def test_claude_reviewer_is_read_only_and_structured(tmp_path: Path) -> None:
     assert argv[argv.index("--tools") + 1] == "Read,Grep,Glob"
     assert "--permission-mode" not in argv  # no edits possible at all
     schema = json.loads(argv[argv.index("--json-schema") + 1])
-    assert schema["required"] == ["verdict", "summary", "findings", "requested_checks"]
+    assert schema["required"] == [
+        "verdict",
+        "summary",
+        "findings",
+        "requested_checks",
+        "context_complete",
+        "missing_context",
+    ]
     assert result.requested_checks == ()  # older answers without the field still parse
+    assert result.context_complete is None  # not stated: AIDO's own coverage decides
     bad = FakeRunner(result_line(structured_output={"verdict": "maybe"}))
     with pytest.raises(AgentError) as excinfo:
         ClaudeCodeReviewer(command=["claude"], runner=bad, env={}).review(review(tmp_path))
