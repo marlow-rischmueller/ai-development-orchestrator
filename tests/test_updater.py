@@ -387,34 +387,33 @@ def test_rollback_uses_the_backup_bound_to_the_versions(tmp_path: Path) -> None:
     assert pending["to"] == "v1.0.0" and pending["restore_backup"]["path"] == str(good)
 
 
-def test_interrupted_switch_ends_the_surviving_new_server_first(
-    tmp_path: Path, monkeypatch
-) -> None:  # noqa: ANN001
+def test_interrupted_switch_waits_while_a_server_still_answers(tmp_path: Path, monkeypatch) -> None:  # noqa: ANN001
     import aido.updater.launcher as launcher_module
 
-    killed: list[object] = []
-    monkeypatch.setattr(launcher_module, "kill_tree", killed.append)
     root, data = tmp_path / "install", _data(tmp_path)
     backup = Launcher.snapshot(data, None, data / "update-backups" / "b1")
+    started: list[str] = []
 
     class Quiet(Launcher):
         def start(self, tag):  # noqa: ANN001, ANN202 - test double
+            started.append(tag)
             return _Done()
 
-    Installation(root).save(
-        {
-            "current": "v1.0.0",
-            "switching": {
-                "from": "v1.0.0",
-                "to": "v1.1.0",
-                "backup": backup,
-                "data_dir": str(data),
-                "pid": 4242,
-            },
-        }
-    )
+    switching = {
+        "from": "v1.0.0",
+        "to": "v1.1.0",
+        "backup": backup,
+        "data_dir": str(data),
+        "host": "127.0.0.1",
+        "port": 1,
+    }
+    Installation(root).save({"current": "v1.0.0", "switching": switching})
+    monkeypatch.setattr(launcher_module, "port_answers", lambda host, port: True)
+    assert Quiet(root).run() == 2  # nothing restored, nothing killed, nothing started
+    assert started == [] and "switching" in Installation(root).data()
+    monkeypatch.setattr(launcher_module, "port_answers", lambda host, port: False)
     assert Quiet(root).run() == 0
-    assert killed == [4242]
+    assert started == ["v1.0.0"] and "switching" not in Installation(root).data()
 
 
 def test_schema_rollback_checks_the_address_of_the_restored_config(tmp_path: Path) -> None:

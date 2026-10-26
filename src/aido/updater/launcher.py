@@ -27,13 +27,14 @@ from __future__ import annotations
 import json
 import os
 import shutil
+import socket
 import sqlite3
 import subprocess
 import sys
 import time
 import urllib.error
 import urllib.request
-from contextlib import closing, suppress
+from contextlib import closing
 from pathlib import Path
 from typing import Any
 
@@ -70,21 +71,13 @@ def health_host(host: str) -> str:
     return f"[{host}]" if ":" in host else host
 
 
-def kill_tree(pid: object) -> None:
-    """End a process (and its children) left over from an interrupted switch."""
-    if not isinstance(pid, int) or pid <= 0:
-        return
-    if os.name == "nt":
-        subprocess.run(  # noqa: S603 - fixed argument list
-            ["taskkill", "/PID", str(pid), "/T", "/F"],  # noqa: S607
-            capture_output=True,
-            timeout=30,
-        )
-        return
-    import signal
-
-    with suppress(OSError):
-        os.kill(pid, signal.SIGTERM)
+def port_answers(host: str, port: int) -> bool:
+    """True if something still listens on the server address (e.g. a surviving AIDO)."""
+    family = socket.AF_INET6 if ":" in (host or "") else socket.AF_INET
+    address = health_host(host).strip("[]")
+    with socket.socket(family, socket.SOCK_STREAM) as sock:
+        sock.settimeout(1.0)
+        return sock.connect_ex((address, int(port))) == 0
 
 
 def version_python(root: Path, tag: str) -> Path:
@@ -288,9 +281,6 @@ class Launcher:
                 self.restore(pending["restore_backup"], data_dir)
                 self.state(message=f"data restored from {pending['restore_backup']['path']}")
             process = self.start(target)
-            install = self.install()
-            install["switching"]["pid"] = process.pid
-            write_json(self.install_file, install)
         except (OSError, KeyError) as exc:
             return self._rollback(f"start failed: {exc}")
         ok, detail = self.healthy(
@@ -335,9 +325,21 @@ class Launcher:
         install = self.install()
         process: subprocess.Popen[bytes] | None = None
         if install.get("switching"):
-            # The launcher ended during a switch: end the new version if it still runs, then
-            # return to the version that worked before.
-            kill_tree(install["switching"].get("pid"))
+            # The launcher ended during a switch. If the new server still runs (its process can
+            # outlive the launcher on Windows), restoring the data under it would be unsafe and
+            # killing by a stored pid could hit an unrelated process: ask the user instead.
+            switching = install["switching"]
+            if port_answers(switching.get("host", "127.0.0.1"), switching.get("port", 8000)):
+                self.state(
+                    phase="done",
+                    result="failed",
+                    reason="interrupted switch: a server still answers on its port",
+                    message="An AIDO server from the interrupted switch still runs. Close all "
+                    "AIDO windows (or end python.exe of AIDO) and start AIDO again; it then "
+                    "returns to the previous version and its data.",
+                )
+                print("AIDO: an earlier AIDO server still runs - please close it and start again.")
+                return 2
             process = self._rollback("the launcher was interrupted during the switch")
         elif install.get("pending"):
             process = self.switch()
