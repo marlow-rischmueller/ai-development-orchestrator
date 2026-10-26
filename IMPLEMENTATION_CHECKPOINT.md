@@ -5,7 +5,7 @@
 - Environment: Windows 11 Pro 26200, Python 3.13, Claude Code (Pro login), codex-cli 0.164.0
   (ChatGPT Plus login), gh 2.102.1 (keyring login). No API keys. WSL/Windows Sandbox/Docker not
   installed (user decision: evaluated, installation postponed).
-- Tests on the host: `pytest` → 542 passed, 28 skipped (POSIX-only), including the Edge/Playwright
+- Tests on the host: `pytest` → 551 passed, 28 skipped (POSIX-only), including the Edge/Playwright
   GUI test; `ruff check .` and `ruff format --check src tests` clean.
 
 ## Phase 0 – Windows isolation
@@ -59,6 +59,17 @@ A real limit has not occurred naturally in this phase.
 | R6 | `0f48c1e` | targeted re-check of R4/R5 | 14/16 fixed; 2 major (quoted JSON secrets, stale backup as restore proof), 2 minor (historical rounds, `.aido-tmp` collision) | `0872027` (2nd correction round, verified by tests; covered by the final review) |
 
 Token use reported by Codex per review: 94k, 113k, 127k, 79k, 117k, 97k.
+
+**Final overall review** (`gpt-6.1-sol`, high): attempt 1 on `f4b91d3` aborted by Codex with
+"Selected model is at capacity" after 147k tokens - no result, not counted as approval (AIDO now
+classifies this message as a technical retry, `agents/limits.py`). Attempt 2 (181k tokens):
+CHANGES_REQUESTED, 5 major (continuation over an externally changed integration branch, force
+removal of dirty task worktrees, `insteadOf` redirect to another repository, unscrubbed PR body,
+unbounded task-setup retries); requirements: sandbox honestly deferred, GitHub partial (not
+validated against GitHub), self-development correctly "not ready". Fixed in `7c75f3d`; targeted
+re-check (58k tokens): 4 FIXED, 2 NOT FIXED (ignored files still lost on cleanup, filesystem setup
+errors unbounded) → fixed in `b844df9` with regression tests (second correction round; no further
+review run, so these two fixes are verified by tests only).
 
 ## Self-development (feature 8)
 
