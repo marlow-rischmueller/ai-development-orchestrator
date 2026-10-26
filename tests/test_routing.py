@@ -175,6 +175,7 @@ def test_wilson_bound_and_rule_evaluation() -> None:
                 "outcome": names[k],
                 "level": level,
                 "rule_offset": offset,
+                "selection": "auto",
                 "correction_rounds": 0 if k == "f" else 1,
                 "model": "sonnet",
                 "effort": "high",
@@ -399,6 +400,7 @@ def _o(kinds: str, offset: int, level: int) -> list[dict[str, object]]:
             "outcome": names[k],
             "level": level,
             "rule_offset": offset,
+            "selection": "auto",
             "correction_rounds": int(k == "c"),
             "model": "sonnet",
             "effort": "high",
@@ -450,3 +452,20 @@ def test_waiting_plan_runs_with_the_provider_it_was_requested_with() -> None:
     assert (planned.planner_harness, planned.planner_model) == ("codex-cli", "gpt-6.1-sol")
     assert _plan_rules(plan, now) == "R"  # saved before rules were frozen: today's rules
     assert _plan_rules({**plan, "routing": {"project_rules": ""}}, now) == ""
+
+
+def test_manual_choices_are_no_evidence_for_the_automatic_regime() -> None:
+    manual = [
+        {**o, "selection": "manual", "model": "opus", "effort": "max"} for o in _o("ffffff", 0, 6)
+    ]
+    assert (
+        evaluate(role="worker", profile=STANDARD, offset=0, outcomes=manual, lowered_last=False)
+        is None
+    )
+    task_exceptions = [{**o, "selection": "task"} for o in _o("cccc", 0, 3)]
+    assert (
+        evaluate(
+            role="worker", profile=STANDARD, offset=0, outcomes=task_exceptions, lowered_last=False
+        )
+        is None
+    )

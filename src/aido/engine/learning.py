@@ -102,9 +102,18 @@ def evaluate(
     level = max(floor, min(MAX_LEVEL, start + offset))
     # Grouped by the rule regime (offset), not by the level that ran: bounds such as a
     # highest effort may run tasks lower than the plan, they must not hide the results.
-    here = [o for o in outcomes if o.get("rule_offset", 0) == offset]
+    # Only automatic choices are evidence for the automatic regime: a task the user ran with a
+    # fixed (maybe much stronger) model says nothing about what "auto" would have picked.
+    automatic = ("auto", "mixed")
+    here = [
+        o for o in outcomes if o.get("rule_offset", 0) == offset and o.get("selection") in automatic
+    ]
     earlier = history if history is not None else outcomes
-    below = [o for o in earlier if o.get("rule_offset", 0) == offset - 1]
+    below = [
+        o
+        for o in earlier
+        if o.get("rule_offset", 0) == offset - 1 and o.get("selection") in automatic
+    ]
     n = len(here)
     fixes = sum(1 for o in here if _needs_fix(o))
     first = n - fixes
