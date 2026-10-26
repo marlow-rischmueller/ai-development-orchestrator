@@ -211,3 +211,12 @@ def test_history_of_a_run_does_not_change_when_tasks_are_requeued(tmp_path: Path
     env.store.requeue_task(env.task("T2").id)
     after = efficiency(env.store, [run])
     assert after["blocked"] == 1 and after["technical_retries"] == before["technical_retries"]
+
+
+def test_model_capacity_errors_are_technical_not_limits() -> None:
+    # Seen live from Codex during this phase; retried with backoff, never a model switch.
+    from aido.agents.limits import classify_failure
+    from aido.models import ErrorCategory
+
+    text = "ERROR: Selected model is at capacity. Please try a different model."
+    assert classify_failure(text) is ErrorCategory.NETWORK_ERROR

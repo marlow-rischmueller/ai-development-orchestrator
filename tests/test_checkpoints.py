@@ -275,3 +275,55 @@ def test_period_report_keeps_the_historical_correction_count(tmp_path: Path) -> 
     )
     t1 = next(t for t in report["done"] if t["key"] == "T1")
     assert t1["corrections"] == 1 and t1["restored_later"] and t1["tests"]
+
+
+def test_a_foreign_commit_on_the_integration_branch_stops_the_next_run(tmp_path: Path) -> None:
+    from aido.engine.scheduler import RunStartError
+
+    env, run = three_tasks(tmp_path)
+    wt = tmp_path / "foreign"
+    git(env.repo, "worktree", "add", "--quiet", str(wt), run.integration_branch)
+    git(wt, "commit", "--allow-empty", "-qm", "unreviewed")
+    git(env.repo, "worktree", "remove", str(wt))
+    env.store.create_task(env.project_id, title="D", description="d", acceptance="-")
+    with pytest.raises(RunStartError, match="nicht mehr auf dem geprüften Stand"):
+        env.orchestrator.start_run(env.project_id)
+
+
+def test_completion_keeps_a_worktree_with_changes(tmp_path: Path) -> None:
+    env = make_env(tmp_path)
+    env.store.create_task(env.project_id, title="A", description="a", acceptance="-")
+    env.orchestrator.start_run(env.project_id)
+    for _ in range(200):
+        task = env.task("T1")
+        if task.status is TaskStatus.INTEGRATED:
+            break
+        env.service().run_until_idle(max_ticks=1)
+    task = env.task("T1")
+    assert task.status is TaskStatus.INTEGRATED
+    worktree = Path(task.worktree_path or "")
+    (worktree / "note.txt").write_text("my unsaved notes", encoding="utf-8")
+    env.run_all()
+    assert env.task("T1").status is TaskStatus.COMPLETED
+    assert (worktree / "note.txt").read_text(encoding="utf-8") == "my unsaved notes"
+    assert any(e.type == "worktree_kept" for e in env.store.events(task_id=task.id))
+
+
+def test_task_setup_failures_are_bounded_and_explained(tmp_path: Path) -> None:
+    from aido.git.repo import GitError
+
+    env = make_env(tmp_path, max_technical_retries=2)
+    env.store.create_task(env.project_id, title="A", description="a", acceptance="-")
+    run = env.orchestrator.start_run(env.project_id)
+
+    def broken(*_a, **_k):  # noqa: ANN002, ANN003, ANN202
+        raise GitError("git worktree failed (exit 128)", detail="Permission denied")
+
+    env.orchestrator._start_task = broken  # type: ignore[method-assign]  # noqa: SLF001
+    for _ in range(10):
+        env.run_all()
+        env.clock.advance(hours=1)
+    task = env.task("T1")
+    assert task.status is TaskStatus.BLOCKED and "Permission denied" in (task.status_reason or "")
+    retries = [e for e in env.store.events(run_id=run.id) if e.type == "technical_retry"]
+    assert len(retries) == 2

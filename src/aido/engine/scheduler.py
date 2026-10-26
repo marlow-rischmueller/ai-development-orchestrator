@@ -633,8 +633,54 @@ class Orchestrator:
                 reason += "; waiting on blocked dependencies or locked: " + ", ".join(waiting)
             self._finish(run, RunState.COMPLETED, reason)
             return True
-        self._start_task(run, task)
+        try:
+            self._start_task(run, task)
+        except GitError as exc:
+            self._setup_failure(run, task, f"Git: {exc} {exc.detail or ''}".strip())
         return True
+
+    def _setup_failure(self, run: Run, task: Task, message: str) -> None:
+        """A task could not be set up (worktree/branch): bounded retries, then blocked."""
+        limit = run.settings.max_technical_retries
+        if task.technical_retries >= limit:
+            self.store.transition_task(
+                task.id,
+                TaskStatus.QUEUED,
+                TaskStatus.BLOCKED,
+                run_id=run.id,
+                status_reason=f"technical failure after {limit} retries: {message[:500]}",
+                events=[
+                    EventIn(
+                        "task_blocked",
+                        f"{task.key} blocked: setup failed {limit + 1} times: {message[:500]}",
+                        payload={
+                            "reason": f"technical failure after {limit} retries: {message[:300]}",
+                            "status": "queued",
+                        },
+                    )
+                ],
+            )
+            return
+        self.store.add_technical_retry(task.id)
+        resume = self._clock() + backoff_delay(ErrorCategory.UNKNOWN, task.technical_retries)
+        self.store.update_run(
+            run.id,
+            resume_at=resume,
+            state_reason=f"retrying: {message[:300]}",
+            events=[
+                EventIn(
+                    "technical_retry",
+                    f"{task.key}: setup failed ({message[:300]}); technical retry "
+                    f"{task.technical_retries + 1}/{limit} at {resume.isoformat()}",
+                    payload={
+                        "retry": task.technical_retries + 1,
+                        "limit": limit,
+                        "resume_at": resume.isoformat(),
+                        "reason": message[:300],
+                    },
+                )
+            ],
+        )
 
     def next_ready_task(self, project_id: str) -> Task | None:
         tasks = self.store.list_tasks(project_id)
@@ -1609,8 +1655,22 @@ class Orchestrator:
         for message in self.store.messages(task_id=task.id, status="pending"):
             self.store.mark_message(message["id"], "undelivered", None)
         if task.worktree_path:
+            path = Path(task.worktree_path)
             try:
-                self._project_repo(run).remove_worktree(Path(task.worktree_path))
+                dirty = path.exists() and self._project_repo(run).at(path).is_dirty()
+                if dirty:
+                    # Changes after the reviewed commit (by someone, or an interrupted tool):
+                    # keep them and say where, never delete them automatically.
+                    self._event(
+                        run,
+                        task,
+                        "worktree_kept",
+                        f"{task.key}: worktree {path} has changes after the reviewed commit; "
+                        "kept for you, nothing was deleted",
+                        payload={"path": str(path)},
+                    )
+                else:
+                    self._project_repo(run).remove_worktree(path)
             except GitError:
                 logger.info("could not remove worktree of %s", task.key)
 
@@ -1918,6 +1978,14 @@ class Orchestrator:
         head = repo.try_rev_parse(f"refs/heads/{previous.integration_branch}")
         if head is None or repo.is_ancestor(head, base_sha):
             return base_sha, False
+        if head != previous.integration_sha:
+            # Something else was committed onto AIDO's branch: building on it would carry
+            # unreviewed code into the next run (and its completion).
+            raise RunStartError(
+                f"{previous.integration_branch} steht nicht mehr auf dem geprüften Stand "
+                f"{previous.integration_sha[:12]} (gefunden {head[:12]}). AIDO setzt darauf nicht "
+                "auf. Bitte die fremden Commits entfernen oder als eigene Aufgabe prüfen lassen."
+            )
         if not repo.is_ancestor(base_sha, head):
             # The base branch moved independently; continuing would hide its new commits.
             raise RunStartError(

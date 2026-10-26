@@ -87,7 +87,9 @@ def setup(tmp_path: Path, **settings: Any):  # noqa: ANN201
     run = env.store.get_run(run.id)
     assert run.state is RunState.COMPLETED and run.integration_sha != run.base_sha
     gh = FakeGh()
-    return env, run, bare, gh, GitHubService(env.orchestrator, gh)
+    service = GitHubService(env.orchestrator, gh)
+    service.allow_local_targets = True  # the fixture redirects github.com to a bare repo
+    return env, run, bare, gh, service
 
 
 def remote_head(bare: Path, branch: str) -> str | None:
@@ -375,3 +377,27 @@ def test_every_push_url_must_be_the_displayed_repository(tmp_path: Path) -> None
     with pytest.raises(RemoteError):
         service.push(env.project_id, run.integration_branch, confirm=True)
     assert remote_head(bare, run.integration_branch) is None
+
+
+def test_rewriting_to_another_repository_is_refused(tmp_path: Path) -> None:
+    env, run, _bare, _gh, service = setup(tmp_path)
+    git(env.repo, "config", "--unset-all", f"url.{(tmp_path / 'remote.git').as_posix()}.insteadOf")
+    git(env.repo, "config", "url.https://github.com/other/undisclosed.git.insteadOf", URL)
+    with pytest.raises(RemoteError, match="angezeigten Repository"):
+        service.push(env.project_id, run.integration_branch, confirm=True)
+
+
+def test_without_the_test_seam_a_local_target_is_refused(tmp_path: Path) -> None:
+    env, run, _bare, gh, _service = setup(tmp_path)
+    strict = GitHubService(env.orchestrator, gh)
+    with pytest.raises(RemoteError, match="angezeigten Repository"):
+        strict.push(env.project_id, run.integration_branch, confirm=True)
+
+
+def test_pr_body_is_scrubbed_before_it_leaves_the_machine(tmp_path: Path) -> None:
+    env, run, _bare, gh, service = setup(tmp_path)
+    task = env.task("T1")
+    env.store.update_task(task.id, title="A ghp_abcdefghijklmnopqrstuvwxyz0123456789")
+    service.create_or_update_pr(run.id, confirm=True)
+    body = gh.stdin[next(i for i, c in enumerate(gh.calls) if c[:2] == ["pr", "create"])] or ""
+    assert "ghp_abcdefghij" not in body and "| T1 A" in body

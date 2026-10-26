@@ -50,6 +50,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from aido.engine.finalize import FinalizeError, _verify_evidence
+from aido.engine.handoff import Scrubber
 from aido.git.repo import GitError, GitRepo
 from aido.models import Run, TaskStatus
 from aido.storage.engine import EventIn
@@ -185,6 +186,9 @@ def checks_state(rollup: Any) -> tuple[str, list[str]]:
 
 
 class GitHubService:
+    # Test seam only: lets the test suite redirect a github.com URL to a local bare repository.
+    allow_local_targets = False
+
     def __init__(self, orch: Orchestrator, gh: GhCli | None = None) -> None:
         self.orch = orch
         self.store = orch.store
@@ -209,8 +213,7 @@ class GitHubService:
         self._check_push_target(repo, name, slug)
         return repo, name, url, slug
 
-    @staticmethod
-    def _check_push_target(repo: GitRepo, name: str, slug: str) -> None:
+    def _check_push_target(self, repo: GitRepo, name: str, slug: str) -> None:
         """Pushes must go exactly where the user is shown: no separate push URL."""
         pushurls = repo.run(
             "config", "--get-all", f"remote.{name}.pushurl", check=False
@@ -228,6 +231,15 @@ class GitHubService:
                 f"Remote „{name}“ liest von {fetch[0] if fetch else '?'}, pusht aber nach "
                 f"{', '.join(push) or '?'} (pushInsteadOf oder mehrere Push-Adressen?). AIDO "
                 "pusht nur dorthin, wo es auch liest."
+            )
+        # After insteadOf rewriting it must still be exactly the displayed GitHub repository.
+        effective = repo_slug(fetch[0])
+        if effective != slug and not (
+            self.allow_local_targets and effective is None and "://" not in fetch[0]
+        ):
+            raise RemoteError(
+                f"Remote „{name}“ zeigt {slug} an, Git verwendet aber {fetch[0]} "
+                "(url.*.insteadOf?). AIDO arbeitet nur mit dem angezeigten Repository."
             )
 
     def _remote_heads(self, repo: GitRepo, remote: str) -> dict[str, str]:
@@ -413,7 +425,8 @@ class GitHubService:
         ]
         if blocked:
             lines += ["", f"Nicht enthalten (blockiert): {', '.join(blocked)}"]
-        return "\n".join(lines)[:MAX_BODY]
+        scrub = Scrubber(self.store.project_path(run.project_id))
+        return scrub("\n".join(lines))[:MAX_BODY]
 
     def create_or_update_pr(
         self, run_id: str, *, confirm: bool, automatic: bool = False

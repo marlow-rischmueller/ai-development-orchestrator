@@ -30,7 +30,7 @@ _AUTH = re.compile(
 _NETWORK = re.compile(
     r"ENOTFOUND|ECONNRESET|ECONNREFUSED|ETIMEDOUT|EAI_AGAIN|network error|"
     r"stream disconnected|connection (reset|refused|error)|\b50[234]\b|overloaded|"
-    r"service unavailable",
+    r"service unavailable|model is at capacity|at capacity|temporarily unavailable",
     re.IGNORECASE,
 )
 _EPOCH = re.compile(r"limit reached\|(\d{10})")
