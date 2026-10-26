@@ -240,10 +240,11 @@ class Installation:
                 raise SourceError(f"{tag} ist nicht freigegeben: " + "; ".join(release.problems))
             name, commit, unreleased = tag, release.commit, False
         elif ref:
-            commit = mirror.run("rev-parse", "--verify", f"{ref}^{{commit}}").stdout.strip()
-            if not commit:
-                mirror.run("fetch", "--quiet", mirror.source, ref)
-                commit = mirror.run("rev-parse", "--verify", "FETCH_HEAD^{commit}").stdout.strip()
+            if ref.startswith("-") or ".." in ref:
+                raise SourceError(f"Ungültige Referenz {ref!r}.")
+            # Only the release branch and tags are mirrored; fetch the named ref explicitly.
+            mirror.run("fetch", "--quiet", mirror.source, ref)
+            commit = mirror.run("rev-parse", "--verify", "FETCH_HEAD^{commit}").stdout.strip()
             name, unreleased = f"dev-{commit[:10]}", True
         else:
             releases = [r for r in mirror.releases(None) if r.trusted]
