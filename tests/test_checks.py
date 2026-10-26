@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import sys
 from pathlib import Path
 
 import pytest
@@ -265,3 +266,20 @@ def test_failed_check_survives_an_interruption_before_the_correction(tmp_path: P
     assert calls["n"] == 1
     assert task.status is TaskStatus.COMPLETED and task.correction_rounds == 1
     assert len(reviewer.requests) == 2  # no repeated review of the failed commit
+
+
+def test_sandboxed_runner_survives_a_project_file_named_like_its_temp_dir(tmp_path: Path) -> None:
+    import threading
+
+    from aido.engine.testrun import SandboxedTestRunner
+
+    class Wrap:
+        def wrap(self, argv, spec):  # noqa: ANN001, ANN201
+            return [sys.executable, "-c", "import os; print(os.environ['TMP'])"]
+
+    (tmp_path / ".aido-tmp").write_text("a project file", encoding="utf-8")
+    outcome = SandboxedTestRunner(Wrap()).run(  # type: ignore[arg-type]
+        ["x"], cwd=tmp_path, timeout=30, log_path=None, cancel=threading.Event()
+    )
+    assert outcome.status == "passed" and ".aido-tmp-" in outcome.output_tail
+    assert (tmp_path / ".aido-tmp").read_text(encoding="utf-8") == "a project file"

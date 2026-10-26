@@ -45,6 +45,9 @@ def test_scrubber_removes_tokens_home_and_project_paths(tmp_path: Path) -> None:
     for leaked in ("synthetic-password-123", "abc def", "hunter2", "someone", "bob"):
         assert leaked not in more, more
     assert "DATABASE_PASSWORD=[ENTFERNT]" in more and "postgres://[ENTFERNT]@db.local" in more
+    as_json = scrub('{"password": "synthetic-password-123", "api_key": "k-123", "name": "ok"}')
+    assert "synthetic-password-123" not in as_json and "k-123" not in as_json
+    assert '"name": "ok"' in as_json and '"password": [ENTFERNT]' in as_json
 
 
 def done_env(tmp_path: Path):  # noqa: ANN201

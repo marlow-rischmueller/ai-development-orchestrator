@@ -52,9 +52,10 @@ _INTERRUPTIONS = {
 }
 
 
+# NAME=value, NAME: value, "name": "value" (JSON/YAML) - the key stays, the value goes.
 _ASSIGNED_SECRET = re.compile(
-    r"(?i)\b([A-Z0-9_.-]*(?:PASSWORD|PASSWD|SECRET|TOKEN|API[_-]?KEY|PRIVATE[_-]?KEY|"
-    r"CREDENTIALS?)[A-Z0-9_.-]*)(\s*[=:]\s*)(\"[^\"]*\"|'[^']*'|\S+)"
+    r"(?i)([\"']?)\b([A-Z0-9_.-]*(?:PASSWORD|PASSWD|SECRET|TOKEN|API[_-]?KEY|PRIVATE[_-]?KEY|"
+    r"CREDENTIALS?)[A-Z0-9_.-]*)\1(\s*[=:]\s*)(\"[^\"]*\"|'[^']*'|[^\s,;}]+)"
 )
 _URL_CREDENTIALS = re.compile(r"(?i)\b([a-z][a-z0-9+.-]*://)[^\s/@:]+:[^\s/@]+@")
 _PERSONAL_PATH = re.compile(
@@ -82,7 +83,9 @@ class Scrubber:
     def __call__(self, value: Any) -> Any:
         if isinstance(value, str):
             text = redact(value)
-            text = _ASSIGNED_SECRET.sub(lambda m: f"{m.group(1)}{m.group(2)}[ENTFERNT]", text)
+            text = _ASSIGNED_SECRET.sub(
+                lambda m: f"{m.group(1)}{m.group(2)}{m.group(1)}{m.group(3)}[ENTFERNT]", text
+            )
             text = _URL_CREDENTIALS.sub(lambda m: f"{m.group(1)}[ENTFERNT]@", text)
             for pattern, label in self._replacements:
                 text = pattern.sub(label, text)
@@ -143,7 +146,7 @@ def period_report(
             task = tasks.get(event.task_id or "")
             text = describe(event, task.key if task else None, task.title if task else "")
             if event.type == "task_completed" and task is not None:
-                finished.append((run, task, at, str(event.payload.get("sha") or "")))
+                finished.append((run, task, at, event.payload))
             elif event.type in _INTERRUPTIONS:
                 interruptions.append({"at": at.isoformat(), "text": text["title"]})
             elif event.type.startswith("github_"):
@@ -154,7 +157,10 @@ def period_report(
             if event.type == "checkpoint_restored":
                 restored |= set(event.payload.get("tasks") or [])
     done = []
-    for run, task, at, sha in finished:
+    for run, task, at, completion in finished:
+        sha = str(completion.get("sha") or "")
+        # Only this run's events of the task: a later attempt must not rewrite the history.
+        task_events = [e for e in store.events(task_id=task.id, limit=1000) if e.run_id == run.id]
         # Evidence of the commit that was completed then, not of a later attempt.
         latest: dict[str, str] = {}
         for test in store.test_executions(task_id=task.id, sha=sha):
@@ -163,13 +169,11 @@ def period_report(
             r for r in store.reviews(task_id=task.id, sha=sha) if r.verdict is Verdict.APPROVED
         ]
         summaries = [
-            str(e.payload.get("summary") or "")
-            for e in store.events(task_id=task.id, limit=500)
-            if e.type == "worker_finished"
+            str(e.payload.get("summary") or "") for e in task_events if e.type == "worker_finished"
         ]
         files: list[str] = []
-        for event in store.events(task_id=task.id, limit=500):
-            if event.type == "commit_recorded":
+        for event in task_events:
+            if event.type == "commit_recorded" and event.payload.get("sha") in (sha, None):
                 files += [f for f in event.payload.get("files") or [] if f not in files]
         done.append(
             {
@@ -178,7 +182,7 @@ def period_report(
                 "at": at.isoformat(),
                 "run_id": run.id,
                 "sha": sha,
-                "corrections": task.correction_rounds,
+                "corrections": int(completion.get("rounds") or 0),
                 "tests": latest,
                 "review": (
                     f"{harness(reviews[-1].harness)}"

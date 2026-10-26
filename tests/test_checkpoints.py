@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import os
 import time
 from pathlib import Path
@@ -162,9 +163,24 @@ def test_crash_between_branch_move_and_state_save_is_finished_on_recover(
     env, run = three_tasks(tmp_path)
     points = checkpoints.run_checkpoints(env.orchestrator, run)
     # What a restore leaves behind if the process dies right after moving the branch:
-    git(env.repo, "update-ref", f"refs/aido/backup/{run.id}/1", run.integration_sha)
+    intent = env.orchestrator.data_dir / "restore-intents" / f"{run.id}.json"
+    intent.parent.mkdir(parents=True)
+    backup = f"refs/aido/backup/{run.id}/1"
+    intent.write_text(
+        json.dumps(
+            {
+                "run_id": run.id,
+                "from": run.integration_sha,
+                "to": points[1]["sha"],
+                "backup": backup,
+            }
+        ),
+        encoding="utf-8",
+    )
+    git(env.repo, "update-ref", backup, run.integration_sha)
     git(env.repo, "update-ref", f"refs/heads/{run.integration_branch}", points[1]["sha"])
     env.orchestrator.recover()
+    assert not intent.exists()
     assert env.store.get_run(run.id).integration_sha == points[1]["sha"]
     assert env.task("T2").status is TaskStatus.QUEUED
     assert env.task("T3").status is TaskStatus.QUEUED
@@ -209,3 +225,53 @@ def test_stale_git_lock_in_aido_worktrees_is_removed_on_recover(tmp_path: Path) 
     assert not lock.exists()
     assert fresh.exists()
     fresh.unlink()
+
+
+def test_a_stale_backup_without_intent_never_authorizes_a_foreign_move(tmp_path: Path) -> None:
+    env, run = three_tasks(tmp_path)
+    points = checkpoints.run_checkpoints(env.orchestrator, run)
+    original = env.store.restore_run_checkpoint
+
+    def broken(*_a, **_k):  # noqa: ANN002, ANN003, ANN202
+        raise RuntimeError("database is gone")
+
+    env.store.restore_run_checkpoint = broken  # type: ignore[method-assign]
+    with pytest.raises(RestoreError):
+        checkpoints.restore(
+            env.orchestrator,
+            run.id,
+            points[1]["sha"],
+            confirm=True,
+            expected_head=run.integration_sha,
+        )
+    env.store.restore_run_checkpoint = original  # type: ignore[method-assign]
+    # The compensated attempt left a backup ref, but no intent. The user moves the branch:
+    git(env.repo, "update-ref", f"refs/heads/{run.integration_branch}", points[2]["sha"])
+    env.orchestrator.recover()
+    assert env.store.get_run(run.id).integration_sha == run.integration_sha
+    assert env.task("T3").status is TaskStatus.COMPLETED
+
+
+def test_period_report_keeps_the_historical_correction_count(tmp_path: Path) -> None:
+    from datetime import UTC, datetime, timedelta
+
+    from aido.engine import handoff
+
+    env = make_env(tmp_path)
+    env.store.create_task(
+        env.project_id, title="A", description="[mock-review:changes=1]", acceptance="-"
+    )
+    env.store.create_task(env.project_id, title="B", description="b", acceptance="-")
+    run = env.orchestrator.start_run(env.project_id)
+    env.run_all()
+    run = env.store.get_run(run.id)
+    points = checkpoints.run_checkpoints(env.orchestrator, run)
+    checkpoints.restore(
+        env.orchestrator, run.id, points[0]["sha"], confirm=True, expected_head=run.integration_sha
+    )
+    now = datetime.now(UTC)
+    report = handoff.period_report(
+        env.orchestrator, env.project_id, now - timedelta(days=2), now + timedelta(minutes=1), "t"
+    )
+    t1 = next(t for t in report["done"] if t["key"] == "T1")
+    assert t1["corrections"] == 1 and t1["restored_later"] and t1["tests"]

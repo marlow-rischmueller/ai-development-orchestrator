@@ -23,12 +23,14 @@ as the branch still points at what AIDO put there.
 
 from __future__ import annotations
 
+import json
 import threading
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from aido.git.repo import GitError, GitRepo
 from aido.models import Run, Verdict
+from aido.storage.engine import NotFoundError
 
 if TYPE_CHECKING:
     from aido.engine.scheduler import Orchestrator
@@ -210,6 +212,13 @@ def _restore(orch: Orchestrator, run_id: str, sha: str, expected_head: str) -> d
         "for-each-ref", "--format=%(refname)", f"refs/aido/backup/{run.id}/", check=False
     ).stdout.split()
     backup = f"refs/aido/backup/{run.id}/{len(backups) + 1}"
+    # The intent names the exact move; only with it can recovery finish an interrupted restore.
+    intent = _intent_path(orch, run.id)
+    intent.parent.mkdir(parents=True, exist_ok=True)
+    intent.write_text(
+        json.dumps({"run_id": run.id, "from": head, "to": sha, "backup": backup}),
+        encoding="utf-8",
+    )
     try:
         repo.run("update-ref", "-m", "aido: backup before restoring a checkpoint", backup, head, "")
         repo.run(
@@ -221,9 +230,11 @@ def _restore(orch: Orchestrator, run_id: str, sha: str, expected_head: str) -> d
             head,
         )
     except GitError as exc:
+        intent.unlink(missing_ok=True)
         raise RestoreError(f"Git hat das Zurücksetzen abgelehnt: {exc}") from exc
     try:
         _record(orch, run, head, sha, backup, undone)
+        intent.unlink(missing_ok=True)
     except Exception as exc:
         # Keep Git and AIDO's state together: move the branch back (compare-and-set).
         repo.run(
@@ -235,6 +246,7 @@ def _restore(orch: Orchestrator, run_id: str, sha: str, expected_head: str) -> d
             sha,
             check=False,
         )
+        intent.unlink(missing_ok=True)
         raise RestoreError(
             "Der Zustand konnte nicht gespeichert werden; der Branch wurde zurückgestellt."
         ) from exc
@@ -267,39 +279,45 @@ def _record(
 def reconcile(orch: Orchestrator) -> list[str]:
     """After a crash between moving the branch and saving the state: finish the restore.
 
-    Recognised only when the branch stands on one of the run's own checkpoints *and* a
-    backup ref of this run holds exactly the head AIDO still has on record - the trace a
-    restore leaves before it saves the state. Anything else is left alone (and shows up as
-    "changed outside AIDO").
+    Recognised only from the intent file a restore writes before it moves anything: the
+    branch must stand exactly on the intended target, AIDO's record still on the intended
+    source and the backup ref on that source. Anything else is left alone (and shows up as
+    "changed outside AIDO"); a stale intent is removed.
     """
     done = []
-    for project in orch.store.list_project_ids():
-        run = orch.store.last_finished_run(project)
-        if run is None or orch.store.open_run_for_project(project) is not None:
+    for intent in sorted((orch.data_dir / "restore-intents").glob("*.json")):
+        try:
+            data = json.loads(intent.read_text(encoding="utf-8"))
+            run = orch.store.get_run(str(data["run_id"]))
+        except (OSError, ValueError, KeyError, NotFoundError):
+            intent.unlink(missing_ok=True)
             continue
-        repo = _repo(orch, project)
+        repo = _repo(orch, run.project_id)
         head = repo.try_rev_parse(f"refs/heads/{run.integration_branch}")
-        if head is None or head == run.integration_sha:
-            continue
-        refs = repo.run(
-            "for-each-ref",
-            "--format=%(objectname) %(refname)",
-            f"refs/aido/backup/{run.id}/",
-            check=False,
-        ).stdout.splitlines()
-        backups = [
-            ref
-            for line in refs
-            for sha, _, ref in [line.partition(" ")]
-            if sha == run.integration_sha
-        ]
+        backup = repo.try_rev_parse(str(data.get("backup") or ""))
         points = run_checkpoints(orch, run)
         shas = [p["sha"] for p in points]
-        if not backups or head not in shas:
-            continue
-        _record(orch, run, run.integration_sha, head, backups[-1], points[shas.index(head) + 1 :])
-        done.append(run.id)
+        if (
+            head == data.get("to")
+            and run.integration_sha == data.get("from")
+            and backup == data.get("from")
+            and head in shas
+        ):
+            _record(
+                orch,
+                run,
+                run.integration_sha,
+                head,
+                str(data["backup"]),
+                points[shas.index(head) + 1 :],
+            )
+            done.append(run.id)
+        intent.unlink(missing_ok=True)
     return done
+
+
+def _intent_path(orch: Orchestrator, run_id: str) -> Path:
+    return orch.data_dir / "restore-intents" / f"{run_id}.json"
 
 
 def undo_finalize(orch: Orchestrator, run_id: str, *, confirm: bool) -> dict[str, Any]:

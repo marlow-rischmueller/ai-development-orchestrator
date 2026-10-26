@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import re
 import shutil
+import tempfile
 import threading
 from collections.abc import Sequence
 from dataclasses import dataclass
@@ -109,9 +110,9 @@ class SandboxedTestRunner:
         try:
             wrapped = self.sandbox.wrap(argv, SandboxSpec(workspace=cwd, workspace_access="write"))
             # The sandbox's own temp folder is not writable; tests that use temp files get one
-            # inside the (discarded) checkout - the only place they may write anyway.
-            temp = cwd / ".aido-tmp"
-            temp.mkdir(exist_ok=True)
+            # inside the (discarded) checkout - the only place they may write anyway. A fresh
+            # unique name cannot collide with the project's own files.
+            temp = Path(tempfile.mkdtemp(prefix=".aido-tmp-", dir=cwd))
             env = minimal_env(
                 extra={
                     "PYTHONDONTWRITEBYTECODE": "1",
@@ -129,7 +130,7 @@ class SandboxedTestRunner:
             result = run_process(
                 wrapped, cwd=cwd, timeout=timeout, env=env, cancel=cancel, log_path=log_path
             )
-        except (LaunchError, SandboxError) as exc:
+        except (LaunchError, SandboxError, OSError) as exc:
             finished = datetime.now(UTC)
             if log_path is not None:
                 log_path.parent.mkdir(parents=True, exist_ok=True)
