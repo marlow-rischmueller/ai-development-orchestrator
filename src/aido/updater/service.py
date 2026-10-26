@@ -69,7 +69,10 @@ class UpdateService:
                 "„AIDO starten“ gestartete Installation – so bleibt Entwicklung getrennt."
             )
         data = inst.data()
-        if data.get("current") != self.launched:
+        # During a switch the new version already answers before the launcher records it as
+        # current (that happens right after the health check): it is the managed version then.
+        switching_to = (data.get("switching") or {}).get("to")
+        if self.launched not in (data.get("current"), switching_to):
             return "install.json passt nicht zur laufenden Version - bitte AIDO neu starten."
         prefix = Path(sys.prefix).resolve()
         if not str(prefix).startswith(str((inst.versions / self.launched).resolve())):

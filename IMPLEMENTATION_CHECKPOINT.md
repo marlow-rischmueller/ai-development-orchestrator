@@ -12,7 +12,7 @@
   self-development run (stable AIDO on port 8780 developed AIDO: planner -> worker -> sandbox
   tests + checks -> Codex review approved -> `aido/integration/20261026-183155-33b2` = `807fa8b`).
 - Reviews (Codex gpt-6.1-sol, high): R1-R3 rules+coverage APPROVED, R4-R6 routing APPROVED,
-  R7-R9 updater not approved after two rounds, final overall review:
+  R7-R9 updater not approved after two rounds; final overall review not approved after two rounds (open: late server start, YAML address parsing):
   `docs/evidence/phase5/reviews/final-overall.md`.
 
 # Implementation checkpoint – 2026-10-26 evening (real GitHub test, self-development analysis)

@@ -30,19 +30,38 @@ unveröffentlichter Stand `dev-8e9fd38017`) mit Projekt `C:\Users\Darts\Projects
 
 Screenshots/Log: `selfdev/`. Updater-Nachweise: `updater/`. Review-Berichte: `reviews/`.
 
+## Abschließendes Gesamtreview (Codex gpt-6.1-sol, high)
+
+| Durchgang | Stand | Ergebnis |
+|---|---|---|
+| Gesamtreview | `177c02f` | CHANGES_REQUESTED: 8 major, 1 minor (keine nachgewiesene Regression früheren Verhaltens) |
+| Nachprüfung 1 | `ec06925` | 4 behoben, 5 teilweise, 3 neue major (Fehlerpfade im Updater, Plan-Wiederaufnahme) |
+| Nachprüfung 2 | `8c98ef2` | NEU-1/NEU-2/Launcher-Hinweis/Watchdog behoben; offen siehe unten |
+
+Beide Korrekturrunden sind ausgeschöpft; das Gesamtreview ist damit **nicht freigegeben**.
+Behoben u. a.: Server-Sperre statt PID-Kill, keine Wiederherstellung unter laufendem Server,
+kein Serverstart nach nicht protokollierter Wiederherstellung, gemeinsame Sperre für neue Arbeit
+und Update-Wartung, Gate-Nachprüfung vor dem ersten Fast-Forward (Altfreigaben ohne Abdeckung),
+Lernen nur aus vollautomatischen Entscheidungen, wiederverwendeter Effort beachtet heutige Grenzen.
+
 ## Tests
 
-Host, Umgebung A: 429 passed, 28 skipped (vor den letzten Updater-Korrekturen); Updater-Tests 14
-passed; ruff/format sauber. Vollständige Suite inkl. Umgebung B auf dem Endstand: **nicht mehr
-gelaufen** (Nutzungslimit).
+- Vollständige Suite auf `8c98ef2` (Host, A + B): siehe unten „Endlauf“.
+- Umgebung B auf dem Selbstentwicklungsergebnis `807fa8b`: **188 passed** (A lief in AIDOs Sandbox: bestanden).
+- Echtes Updater-E2E über die GUI auf `ec06925` und `8c98ef2` wiederholt (siehe `updater/`).
 
 ## Offen (ehrlich)
 
-- **Abschließendes Codex-Gesamtreview nicht durchgeführt** (Nutzungslimit) – nicht als bestanden werten.
-- Updater nach 2 Korrekturrunden nicht freigegeben: Rennfenster Plan-Start vs. Wartungssperre,
-  `cancel_switch` bei vollem Datenträger, `AIDO_HOST/PORT`-Umgebungsvariablen vs. wiederhergestellte
-  Konfiguration, laufender Launcher lädt neue Launcher-Datei erst beim nächsten Start. Die letzte
-  Sicherheitsänderung (`2d674c0`, kein PID-Kill) ist ungeprüft.
-- Umgebung B auf `aido/integration/20261026-183155-33b2` ausführen, dann über Übernahme entscheiden.
-- Risiko-Heuristik der Modellwahl hat die Selbstentwicklungsaufgabe fälschlich als „sensibel“ eingestuft (Stichwortliste).
-- Release-Tags für AIDO existieren noch nicht; Freigabe (`aido release-gates --tag`) ist Ihre Entscheidung.
+- Gesamtreview nicht freigegeben. Offene Punkte: (1) ein Server-Prozess der Installation, der
+  nach einem abgebrochenen Wechsel erst nach >10 s startet, wird nicht erkannt (Restrisiko,
+  dokumentiert in `docs/UPDATER.md`); (2) `config_address` liest `port`/`host` der
+  wiederhergestellten `config.yaml` nur in der Standardschreibweise `port: 8001` – bei ungewöhnlicher,
+  aber gültiger YAML-Schreibweise wird ein bestätigter Schema-Rollback als fehlgeschlagen
+  gewertet und zurückgenommen (sicherer Ausgang, kein Datenverlust). Vorschlag: Adresse mit dem
+  Python der Zielversion über `aido.config.load_config()` bestimmen.
+- Lernregeln nur simuliert belegt (zu wenige echte Ergebnisse).
+- Risiko-Heuristik der Modellwahl wertet Stichworte auch in Verneinungen („keine …
+  Sicherheitsprüfungen“) – im Lauf ohne Auswirkung, aber ungenau.
+- Sporadischer Fehler aus Umgebung B nicht reproduziert (10/10 grün); Watchdog/Protokoll vorhanden.
+- Release-Tags für AIDO existieren noch nicht; Freigabe (`aido release-gates --tag`) und Übernahme
+  von `aido/integration/20261026-183155-33b2` sind Ihre Entscheidungen.

@@ -666,3 +666,23 @@ def test_waiting_plans_do_not_resume_during_maintenance(tmp_path: Path) -> None:
     env.orchestrator.maintenance = "Ein AIDO-Update wird vorbereitet."
     assert PlanningService(env.orchestrator).resume_due() == 0
     assert env.store.get_plan(plan["id"])["status"] == "waiting_limit"
+
+
+def test_the_target_of_a_running_switch_counts_as_managed(tmp_path: Path) -> None:
+    from aido.config import AidoConfig, AidoPaths
+    from aido.updater.service import UpdateService
+
+    from engine_helpers import make_env
+
+    env = make_env(tmp_path / "e")
+    root = tmp_path / "install"
+    Installation(root).save({"current": "v1.0.0", "switching": {"from": "v1.0.0", "to": "v1.1.0"}})
+    service = UpdateService(
+        env.orchestrator,
+        AidoConfig(),
+        AidoPaths(config_dir=tmp_path, data_dir=tmp_path),
+        None,
+        env={"AIDO_INSTALL_ROOT": str(root), "AIDO_LAUNCHED_VERSION": "v1.1.0"},
+    )
+    problem = service.managed_problem()
+    assert problem is None or "install.json" not in problem  # only the interpreter check remains
