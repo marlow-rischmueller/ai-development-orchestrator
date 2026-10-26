@@ -46,9 +46,9 @@ Lernen nur aus vollautomatischen Entscheidungen, wiederverwendeter Effort beacht
 
 ## Tests
 
-- Vollständige Suite auf `8c98ef2` (Host, A + B): siehe unten „Endlauf“.
+- Vollständige Suite auf `8c98ef2` (Host, A + B): **632 passed, 28 skipped** (POSIX-only), 7:53 min; ruff/format sauber.
 - Umgebung B auf dem Selbstentwicklungsergebnis `807fa8b`: **188 passed** (A lief in AIDOs Sandbox: bestanden).
-- Echtes Updater-E2E über die GUI auf `ec06925` und `8c98ef2` wiederholt (siehe `updater/`).
+- Echtes Updater-E2E über die GUI: bestanden auf `ec06925`; auf `8c98ef2` deckte es einen Fehler auf (direkt nach einem gelungenen Update meldete die GUI kurz „install.json passt nicht“) – behoben in `d829b99`, dort erneut **bestanden** (Nachweise in `updater/`).
 
 ## Offen (ehrlich)
 

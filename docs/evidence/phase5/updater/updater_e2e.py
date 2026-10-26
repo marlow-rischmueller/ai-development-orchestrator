@@ -136,6 +136,7 @@ def main() -> None:
 
             def open_system():
                 page.goto(f"{URL}/#system")
+                page.reload()  # a hash-only goto would keep a card rendered before the restart
                 page.wait_for_selector("#update-card h2")
                 page.wait_for_timeout(800)
 
