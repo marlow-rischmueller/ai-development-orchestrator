@@ -103,6 +103,12 @@ class AidoConfig(BaseModel):
     # Strength tier per model for the automatic choice (0 light, 1 standard, 2 strongest), for
     # models whose tier AIDO cannot tell from the CLI's description.
     model_tiers: dict[str, int] = Field(default_factory=dict)
+    # Updates of the stable installation (docs/UPDATER.md). Empty: the source recorded at
+    # installation. Only https URLs or local paths; changed here, never through the GUI.
+    update_source: str = ""
+    update_branch: str = ""
+    # Additionally require `git verify-tag` to succeed with the user's configured keys.
+    update_require_signature: StrictBool = False
 
     @field_validator("extra_models")
     @classmethod

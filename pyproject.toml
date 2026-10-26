@@ -4,7 +4,8 @@ build-backend = "hatchling.build"
 
 [project]
 name = "aido-orchestrator"
-version = "0.1.0"
+# Single source of the version: src/aido/__init__.py (release tags must match it).
+dynamic = ["version"]
 description = "Local-first AI development orchestrator"
 requires-python = ">=3.13"
 dependencies = [
@@ -23,6 +24,9 @@ e2e = ["playwright>=1.48,<2"]
 
 [project.scripts]
 aido = "aido.cli:app"
+
+[tool.hatch.version]
+path = "src/aido/__init__.py"
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/aido"]

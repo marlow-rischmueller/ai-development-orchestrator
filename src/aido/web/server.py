@@ -20,6 +20,23 @@ class ServerError(Exception):
     """Raised when the dashboard server cannot be started safely."""
 
 
+# Exit code of `aido serve` that asks the launcher to (re)start the installed version.
+RESTART_EXIT_CODE = 75
+
+
+class Lifecycle:
+    """Lets the app end the server gracefully so the launcher can switch versions."""
+
+    def __init__(self) -> None:
+        self.restart_requested = False
+        self.server: uvicorn.Server | None = None
+
+    def request_restart(self) -> None:
+        self.restart_requested = True
+        if self.server is not None:
+            self.server.should_exit = True
+
+
 def bind_address(host: str) -> tuple[socket.AddressFamily, str]:
     """Map a configured loopback host to a socket family and literal address."""
     if not is_loopback_host(host):
@@ -59,8 +76,14 @@ def bind_socket(host: str, port: int) -> socket.socket:
     return sock
 
 
-def run_server(app: FastAPI, sock: socket.socket, host: str, port: int) -> None:
-    """Serve ``app`` on the pre-bound socket until interrupted."""
+def run_server(
+    app: FastAPI,
+    sock: socket.socket,
+    host: str,
+    port: int,
+    lifecycle: Lifecycle | None = None,
+) -> None:
+    """Serve ``app`` on the pre-bound socket until interrupted or a restart is requested."""
     config = uvicorn.Config(
         app,
         host=host,
@@ -71,4 +94,7 @@ def run_server(app: FastAPI, sock: socket.socket, host: str, port: int) -> None:
         server_header=False,
         workers=1,
     )
-    uvicorn.Server(config).run(sockets=[sock])
+    server = uvicorn.Server(config)
+    if lifecycle is not None:
+        lifecycle.server = server
+    server.run(sockets=[sock])

@@ -3,6 +3,7 @@
 import { api, post } from "./api.js";
 import { button, chip, clear, dateTime, el, kv, toast } from "./dom.js";
 import { emitRefresh, remember, state } from "./state.js";
+import { stopUpdatePolling, updateCard } from "./update.js";
 
 let root = null;
 
@@ -29,6 +30,7 @@ export function render(view) {
 
 export function leave() {
   root = null;
+  stopUpdatePolling();
 }
 
 export async function refresh() {}
@@ -49,6 +51,7 @@ async function load() {
   if (!root) return;
   clear(root.body,
     checklist({ doctor, config, sandbox, projects, settings, tasks }),
+    updateCard(),
     projectCard(projects),
     el("div", { class: "grid-2" }, doctorCard(doctor), statusCard({ config, power, quota, scheduler })),
     glossaryCard());

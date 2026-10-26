@@ -5,6 +5,7 @@ from __future__ import annotations
 import contextlib
 import json
 import os
+import subprocess
 import time
 from pathlib import Path
 from typing import Annotated
@@ -19,7 +20,14 @@ from aido.engine.planning import PlanningService
 from aido.engine.service import SchedulerService
 from aido.storage import StorageError, initialize_database
 from aido.web.app import create_app
-from aido.web.server import ServerError, bind_socket, run_server, server_url
+from aido.web.server import (
+    RESTART_EXIT_CODE,
+    Lifecycle,
+    ServerError,
+    bind_socket,
+    run_server,
+    server_url,
+)
 
 app = typer.Typer(
     name="aido",
@@ -112,6 +120,7 @@ def serve() -> None:
             raise typer.Exit(code=1) from None
 
         orchestrator = build_orchestrator(config, paths, database)
+        lifecycle = Lifecycle()
         service = (
             SchedulerService(orchestrator, keep_awake=config.keep_awake)
             if config.scheduler_enabled
@@ -123,6 +132,7 @@ def serve() -> None:
             database=database,
             orchestrator=orchestrator,
             service=service,
+            lifecycle=lifecycle,
         )
         typer.echo(f"AIDO dashboard: {server_url(config.host, config.port)}")
         typer.echo(f"Database: {database.path}")
@@ -135,12 +145,16 @@ def serve() -> None:
         try:
             # Uvicorn re-raises SIGINT after its graceful shutdown.
             with contextlib.suppress(KeyboardInterrupt):
-                run_server(web_app, sock, config.host, config.port)
+                run_server(web_app, sock, config.host, config.port, lifecycle)
         finally:
             if service is not None:
                 typer.echo("Stopping scheduler; a running step is repeated on the next start.")
                 service.stop()
     typer.echo("AIDO dashboard stopped.")
+    if lifecycle.restart_requested:
+        # The launcher of the stable installation switches the version and starts it again.
+        typer.echo("Restart requested (update/rollback) - the launcher continues.")
+        raise typer.Exit(code=RESTART_EXIT_CODE)
 
 
 @app.command()
@@ -209,6 +223,71 @@ def sandbox_test() -> None:
         typer.echo("aido sandbox-test: tests timed out", err=True)
         raise typer.Exit(code=124)
     raise typer.Exit(code=result.exit_code or 0)
+
+
+@app.command("install-stable")
+def install_stable(
+    source: str = typer.Option(..., help="Git source: https URL or local path"),
+    tag: str = typer.Option("", help="released version to install (default: newest released)"),
+    ref: str = typer.Option(
+        "", help="install an UNRELEASED branch/commit instead (marked as development build)"
+    ),
+    branch: str = typer.Option("main", help="release branch of the source"),
+    root: str = typer.Option("", help="install folder (default: per-user programs folder)"),
+) -> None:
+    """Set up the stable AIDO installation once; later updates come from the GUI.
+
+    The installation is separate from any development checkout: its own source copy and
+    virtual environment per version, started with "AIDO starten" in the install folder.
+    Data (projects, settings, database) stay in the normal AIDO data folders.
+    """
+    from aido.updater.install import Installation, default_root
+    from aido.updater.releases import SourceError
+
+    target = Path(root).expanduser() if root else default_root()
+    if tag and ref:
+        typer.echo("Error: use either --tag or --ref.", err=True)
+        raise typer.Exit(code=2)
+    installation = Installation(target)
+    if installation.data().get("current"):
+        typer.echo(f"Error: {target} already contains an installation; update it in the GUI.")
+        raise typer.Exit(code=1)
+    try:
+        record = installation.bootstrap(
+            source, branch=branch, tag=tag or None, ref=ref or None, progress=typer.echo
+        )
+    except (SourceError, OSError) as exc:
+        typer.echo(f"Error: {exc}", err=True)
+        raise typer.Exit(code=1) from None
+    if record.get("unreleased"):
+        typer.echo("Note: this is an unreleased development build, not a released version.")
+    start = "AIDO starten.cmd" if os.name == "nt" else "aido-start.command"
+    typer.echo(f"Start AIDO with: {target / start}")
+
+
+@app.command("release-gates")
+def release_gates(
+    tag: bool = typer.Option(False, "--tag", help="create the annotated release tag locally"),
+    notes: str = typer.Option("", help="release notes for the tag message"),
+) -> None:
+    """Run every release gate on the current clean commit; optionally tag it as released."""
+    from aido.updater import gates
+
+    repo = Path.cwd()
+    try:
+        version = gates.code_version(repo)
+        sha, results = gates.run_gates(repo, echo=typer.echo)
+    except (RuntimeError, OSError, subprocess.SubprocessError) as exc:
+        typer.echo(f"Error: {exc}", err=True)
+        raise typer.Exit(code=1) from None
+    failed = [r.name for r in results if not r.passed]
+    if failed:
+        typer.echo(f"Release gates FAILED: {', '.join(failed)} - no release.", err=True)
+        raise typer.Exit(code=1)
+    typer.echo(gates.gate_line(sha, results))
+    if tag:
+        name = gates.create_tag(repo, version, sha, results, notes or f"AIDO {version}")
+        typer.echo(f"Created local tag {name}. Push it yourself after merging into main.")
 
 
 def _format_check(result: CheckResult) -> str:
