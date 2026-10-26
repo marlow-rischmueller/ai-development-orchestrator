@@ -127,6 +127,19 @@ class UpdateService:
             self._busy = False
             self.orch.maintenance = None
 
+    def _launcher_outdated(self) -> bool:
+        """The running launcher is older than `<root>/launcher.py` (one AIDO restart helps)."""
+        inst = self.installation
+        if inst is None or self.managed_problem():
+            return False
+        import hashlib
+
+        try:
+            current = hashlib.sha256((inst.root / "launcher.py").read_bytes()).hexdigest()
+        except OSError:
+            return False
+        return inst.data().get("launcher_sha") != current
+
     def _work_in_flight(self) -> bool:
         """Runs or plans that got going despite the lock (e.g. started just before it)."""
         if any(
@@ -164,6 +177,7 @@ class UpdateService:
             "available": offered.to_json() if offered else None,
             "releases": [r.to_json() for r in releases[:10]],
             "blockers": self.blockers(),
+            "launcher_restart_needed": self._launcher_outdated(),
             "state": inst.state() if inst else {},
         }
 

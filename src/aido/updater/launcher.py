@@ -24,6 +24,7 @@ Every step is written to ``update-state.json``. Any other exit code ends the lau
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import shutil
@@ -34,7 +35,7 @@ import sys
 import time
 import urllib.error
 import urllib.request
-from contextlib import closing
+from contextlib import closing, suppress
 from pathlib import Path
 from typing import Any
 
@@ -63,6 +64,21 @@ def write_json(path: Path, data: dict[str, Any]) -> None:
     os.replace(tmp, path)
 
 
+def config_address(backup: dict[str, Any]) -> dict[str, Any]:
+    """Host/port of the config file in a backup (top-level keys; AIDO's defaults otherwise)."""
+    host, port = "127.0.0.1", 8000
+    path = Path(str(backup.get("path", ""))) / "config.yaml"
+    if backup.get("config_existed") and path.is_file():
+        for line in path.read_text(encoding="utf-8", errors="replace").splitlines():
+            key, _, value = line.partition(":")
+            value = value.split("#", 1)[0].strip().strip("'\"")
+            if key == "port" and value.isdigit():
+                port = int(value)
+            elif key == "host" and value:
+                host = value
+    return {"host": host, "port": port}
+
+
 def _read(path: Path) -> bytes:
     try:
         return path.read_bytes()
@@ -88,7 +104,8 @@ def port_answers(host: str, port: int) -> bool:
 
 
 LOCK_FILE = "server.lock"
-RECOVERY_WAIT = 15.0  # a surviving server may still be importing before it takes the lock
+RECOVERY_WAIT = 15.0  # how long a surviving server may keep the lock before we ask the user
+RECOVERY_GRACE = 10.0  # time a surviving server gets to take the lock at all
 
 
 def hold_server_lock(root: Path) -> Any:
@@ -150,6 +167,10 @@ def _unlock(handle: Any) -> None:
 def version_python(root: Path, tag: str) -> Path:
     venv = root / "versions" / tag / "venv"
     return venv / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
+
+
+class RecoveryError(Exception):
+    """A rollback could not be recorded; no server may start before the next launcher start."""
 
 
 class Launcher:
@@ -335,8 +356,9 @@ class Launcher:
             }
         )
         restore_from = pending.get("restore_backup") or None
-        # A restored config file brings back its own address: check the server there.
-        address = restore_from if restore_from and restore_from.get("port") else pending
+        # A restored config file brings back its own address (its port/host lines, defaults
+        # otherwise); the current environment overrides it below, as aido.config does.
+        address = config_address(restore_from) if restore_from else pending
         install.setdefault("backups", []).append(backup)
         install["backups"] = install["backups"][-20:]
         # AIDO_HOST/AIDO_PORT of the launcher environment win over any config file (same order
@@ -394,9 +416,13 @@ class Launcher:
         try:
             write_json(self.install_file, install)
         except OSError as exc:
-            # Starting the working version matters more; "switching" stays and the next start
-            # repeats this same rollback.
-            print(f"AIDO launcher: install.json not updated ({exc})")
+            # Not recorded: a server started now could take new work that the next start would
+            # erase by repeating this restore. Stop here; the data are already restored, so the
+            # next start repeats the restore harmlessly and then runs the old version.
+            raise RecoveryError(
+                f"install.json not writable ({exc}); data restored, please free disk space and "
+                "start AIDO again"
+            ) from exc
         if not previous:
             self.state(phase="done", result="failed", message="no previous version to return to")
             return None
@@ -412,6 +438,9 @@ class Launcher:
 
     def no_server_left(self, switching: dict[str, Any]) -> bool:
         """True once no server of this installation runs (lock free and port silent)."""
+        # A surviving server may still be importing: wait a grace period before trusting
+        # "lock free and port silent".
+        time.sleep(min(RECOVERY_GRACE, RECOVERY_WAIT))
         deadline = time.monotonic() + RECOVERY_WAIT
         while True:
             alive = not server_lock_free(self.root) or port_answers(
@@ -423,10 +452,26 @@ class Launcher:
                 return False
             time.sleep(1.0)
 
+    def _record_code(self) -> None:
+        install = self.install()
+        digest = hashlib.sha256(self.code).hexdigest() if self.code else None
+        if install and install.get("launcher_sha") != digest:
+            install["launcher_sha"] = digest
+            with suppress(OSError):
+                write_json(self.install_file, install)
+
     def renewed(self) -> bool:
         return bool(self.code) and _read(self.root / "launcher.py") not in (b"", self.code)
 
     def run(self) -> int:
+        try:
+            return self._run()
+        except RecoveryError as exc:
+            print(f"AIDO launcher: {exc}")
+            return 3
+
+    def _run(self) -> int:
+        self._record_code()
         install = self.install()
         process: subprocess.Popen[bytes] | None = None
         if install.get("switching"):

@@ -151,8 +151,11 @@ class PlanningService:
                     )
                     continue
                 # Claim and register under the lock cancel() takes: a cancellation either
-                # wins before the claim (the claim then fails) or finds the cancel event.
-                with self._lock:
+                # wins before the claim (the claim then fails) or finds the cancel event. The
+                # work lock keeps the claim and the updater's maintenance window apart.
+                with self.orch.work_lock, self._lock:
+                    if self.orch.maintenance:
+                        return started
                     self.store.update_plan(
                         plan["id"], expected_status="waiting_limit", status="running", error=None
                     )

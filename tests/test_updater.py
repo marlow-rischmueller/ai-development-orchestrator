@@ -565,9 +565,8 @@ def test_health_check_follows_the_effective_port(tmp_path: Path) -> None:
     assert seen == [8001]
 
 
-def test_rollback_still_starts_the_old_version_when_install_json_cannot_be_written(
-    tmp_path: Path, monkeypatch
-) -> None:  # noqa: ANN001
+def test_unrecorded_restore_starts_no_server(tmp_path: Path, monkeypatch) -> None:  # noqa: ANN001
+    """A restore that cannot be recorded must not be followed by a server taking new work."""
     import aido.updater.launcher as launcher_module
 
     root, data = tmp_path / "install", _data(tmp_path)
@@ -587,16 +586,34 @@ def test_rollback_still_starts_the_old_version_when_install_json_cannot_be_writt
                 "to": "v1.1.0",
                 "backup": backup,
                 "data_dir": str(data),
+                "port": 1,
             },
         }
     )
+    monkeypatch.setattr(launcher_module, "RECOVERY_WAIT", 0.0)
+    monkeypatch.setattr(launcher_module, "port_answers", lambda host, port: False)
 
     def full_disk(*_a: object) -> None:
         raise OSError(28, "No space left on device")
 
     monkeypatch.setattr(launcher_module, "write_json", full_disk)
-    assert Quiet(root)._rollback("test") is not None  # noqa: SLF001
-    assert started == ["v1.0.0"]
+    assert Quiet(root).run() == 3
+    assert started == []
+    with closing(sqlite3.connect(data / "aido.db")) as conn:
+        assert [r[0] for r in conn.execute("SELECT v FROM t")] == ["snapshot"]
+
+
+def test_restored_config_decides_the_health_address(tmp_path: Path) -> None:
+    from aido.updater.launcher import config_address
+
+    folder = tmp_path / "b"
+    folder.mkdir()
+    (folder / "config.yaml").write_text("host: 127.0.0.1\nport: 8000  # old\n", encoding="utf-8")
+    assert config_address({"path": str(folder), "config_existed": True}) == {
+        "host": "127.0.0.1",
+        "port": 8000,
+    }
+    assert config_address({"path": str(folder), "config_existed": False})["port"] == 8000
 
 
 def test_aborted_switch_keeps_the_lock_if_it_cannot_be_withdrawn(tmp_path: Path) -> None:
@@ -628,3 +645,24 @@ def test_aborted_switch_keeps_the_lock_if_it_cannot_be_withdrawn(tmp_path: Path)
 
     service._abort(Fine())  # noqa: SLF001
     assert env.orchestrator.maintenance is None
+
+
+def test_waiting_plans_do_not_resume_during_maintenance(tmp_path: Path) -> None:
+    from aido.engine.planning import PlanningService
+
+    from engine_helpers import make_env
+
+    env = make_env(tmp_path)
+    plan = env.store.create_plan(
+        env.project_id,
+        request_text="x",
+        context_text="",
+        harness="mock-planner",
+        model=None,
+        effort=None,
+        status="waiting_limit",
+        resume_at=env.clock.now,
+    )
+    env.orchestrator.maintenance = "Ein AIDO-Update wird vorbereitet."
+    assert PlanningService(env.orchestrator).resume_due() == 0
+    assert env.store.get_plan(plan["id"])["status"] == "waiting_limit"

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import contextlib
 import faulthandler
 import json
 import os
@@ -28,7 +29,12 @@ TEST_TIMEOUT_SECONDS = float(os.environ.get("AIDO_TEST_TIMEOUT", "300"))
 # Failures are appended here (JSON lines: test id, phase, time, environment, short report), so a
 # sporadic failure keeps its identity even if nobody watched the console.
 FAILURE_LOG = os.environ.get("AIDO_TEST_FAILURE_LOG", ".pytest-failures.log")
-RUNNING_LOG = os.environ.get("AIDO_TEST_RUNNING_LOG", ".pytest-running.log")
+# One file per test process (several sessions may share a folder); "{pid}" is filled in.
+RUNNING_LOG = os.environ.get("AIDO_TEST_RUNNING_LOG", ".pytest-running-{pid}.log")
+
+
+def _running_log() -> Path:
+    return Path(RUNNING_LOG.replace("{pid}", str(os.getpid())))
 
 
 def _loopback_blocked() -> bool:
@@ -138,7 +144,7 @@ def pytest_runtest_protocol(item: pytest.Item, nextitem: pytest.Item | None) -> 
     # pytest captures stderr per test, so the stacks go to a file that survives the exit. The
     # file exists only while a test runs; one left behind is a hang (see pytest_sessionstart).
     try:
-        running = open(RUNNING_LOG, "w", encoding="utf-8")  # noqa: PTH123, SIM115
+        running = open(_running_log(), "w", encoding="utf-8")  # noqa: PTH123, SIM115
     except OSError:
         running = None
     if running is not None:
@@ -151,19 +157,28 @@ def pytest_runtest_protocol(item: pytest.Item, nextitem: pytest.Item | None) -> 
         if running is not None:
             faulthandler.cancel_dump_traceback_later()
             running.close()
-            Path(RUNNING_LOG).unlink(missing_ok=True)
+            with contextlib.suppress(OSError):
+                _running_log().unlink(missing_ok=True)
 
 
 def pytest_sessionstart(session: pytest.Session) -> None:
-    """Turn a hang of the previous session (its leftover stack dump) into a failure entry."""
-    leftover = Path(RUNNING_LOG)
-    try:
-        text = leftover.read_text(encoding="utf-8")
-    except OSError:
-        return
-    test, _, rest = text.partition("\n")
-    started, _, stacks = rest.partition("\n")
-    if "Timeout" in stacks:
+    """Turn hangs of earlier sessions (their leftover stack dumps) into failure entries.
+
+    A file with a stack dump belongs to a process the watchdog ended; files of sessions that
+    still run (another pytest in the same folder) have no dump and are left alone.
+    """
+    pattern = Path(RUNNING_LOG.replace("{pid}", "*"))
+    for leftover in sorted(pattern.parent.glob(pattern.name)):
+        if leftover == _running_log():
+            continue
+        try:
+            text = leftover.read_text(encoding="utf-8")
+        except OSError:
+            continue
+        test, _, rest = text.partition("\n")
+        started, _, stacks = rest.partition("\n")
+        if "Timeout" not in stacks:
+            continue
         _log_failure(
             {
                 "test": test,
@@ -174,7 +189,8 @@ def pytest_sessionstart(session: pytest.Session) -> None:
                 "report": stacks[-3000:],
             }
         )
-    leftover.unlink(missing_ok=True)
+        with contextlib.suppress(OSError):
+            leftover.unlink()
 
 
 def _log_failure(entry: dict[str, object]) -> None:

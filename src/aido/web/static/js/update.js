@@ -100,6 +100,7 @@ function draw(s) {
       el("ul", {}, ...rejected.map((r) => el("li", { text: `${r.tag}: ${r.problems.join("; ")}` })))));
   }
   if (s.blockers.length) children.push(el("p", { class: "warn small", text: s.blockers.join(" ") }));
+  if (s.launcher_restart_needed) children.push(el("p", { class: "warn small", text: "Der AIDO-Starter wurde aktualisiert. Bitte AIDO einmal schließen und mit „AIDO starten“ neu öffnen, damit seine Verbesserungen für das nächste Update gelten." }));
   if (state.phase) {
     children.push(el("h3", { text: state.phase === "done" ? `Letzter Vorgang: ${resultText(state)}` : "Läuft …" }),
       el("ul", { class: "small plain" }, ...(state.log || []).slice(-12).map((line) => el("li", { text: line }))));
