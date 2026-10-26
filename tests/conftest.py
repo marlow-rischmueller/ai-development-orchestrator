@@ -1,10 +1,15 @@
 from __future__ import annotations
 
+import faulthandler
+import json
+import os
+import platform
 import shutil
 import socket
 import subprocess
 import threading
-from collections.abc import Callable
+import time
+from collections.abc import Callable, Iterator
 from pathlib import Path
 
 import pytest
@@ -17,6 +22,13 @@ from aido.web.app import create_app
 
 LOCAL_BASE_URL = "http://127.0.0.1:8000"
 LOOPBACK_PROBE_SECONDS = 5.0
+# A single test that runs longer than this is treated as hung: all thread stacks are written to
+# stderr and the test process ends (a finite, diagnosable failure instead of an endless run).
+TEST_TIMEOUT_SECONDS = float(os.environ.get("AIDO_TEST_TIMEOUT", "300"))
+# Failures are appended here (JSON lines: test id, phase, time, environment, short report), so a
+# sporadic failure keeps its identity even if nobody watched the console.
+FAILURE_LOG = os.environ.get("AIDO_TEST_FAILURE_LOG", ".pytest-failures.log")
+RUNNING_LOG = os.environ.get("AIDO_TEST_RUNNING_LOG", ".pytest-running.log")
 
 
 def _loopback_blocked() -> bool:
@@ -116,3 +128,75 @@ def make_client(isolated_aido_env: Path) -> ClientFactory:
         return TestClient(create_app(**kwargs), base_url=LOCAL_BASE_URL)  # type: ignore[arg-type]
 
     return factory
+
+
+@pytest.hookimpl(hookwrapper=True)
+def pytest_runtest_protocol(item: pytest.Item, nextitem: pytest.Item | None) -> Iterator[None]:
+    if TEST_TIMEOUT_SECONDS <= 0:
+        yield
+        return
+    # pytest captures stderr per test, so the stacks go to a file that survives the exit. The
+    # file exists only while a test runs; one left behind is a hang (see pytest_sessionstart).
+    try:
+        running = open(RUNNING_LOG, "w", encoding="utf-8")  # noqa: PTH123, SIM115
+    except OSError:
+        running = None
+    if running is not None:
+        running.write(f"{item.nodeid}\n{time.strftime('%Y-%m-%dT%H:%M:%S%z')}\n")
+        running.flush()
+        faulthandler.dump_traceback_later(TEST_TIMEOUT_SECONDS, exit=True, file=running)
+    try:
+        yield
+    finally:
+        if running is not None:
+            faulthandler.cancel_dump_traceback_later()
+            running.close()
+            Path(RUNNING_LOG).unlink(missing_ok=True)
+
+
+def pytest_sessionstart(session: pytest.Session) -> None:
+    """Turn a hang of the previous session (its leftover stack dump) into a failure entry."""
+    leftover = Path(RUNNING_LOG)
+    try:
+        text = leftover.read_text(encoding="utf-8")
+    except OSError:
+        return
+    test, _, rest = text.partition("\n")
+    started, _, stacks = rest.partition("\n")
+    if "Timeout" in stacks:
+        _log_failure(
+            {
+                "test": test,
+                "phase": f"hang (> {TEST_TIMEOUT_SECONDS:.0f} s, process ended)",
+                "at": started,
+                "python": platform.python_version(),
+                "platform": platform.platform(),
+                "report": stacks[-3000:],
+            }
+        )
+    leftover.unlink(missing_ok=True)
+
+
+def _log_failure(entry: dict[str, object]) -> None:
+    try:
+        with open(FAILURE_LOG, "a", encoding="utf-8") as log:  # noqa: PTH123
+            log.write(json.dumps(entry, ensure_ascii=False) + "\n")
+    except OSError:
+        pass  # a read-only checkout must not turn a failure report into a crash
+
+
+def pytest_runtest_logreport(report: pytest.TestReport) -> None:
+    if not report.failed:
+        return
+    entry = {
+        "test": report.nodeid,
+        "phase": report.when,
+        "at": time.strftime("%Y-%m-%dT%H:%M:%S%z"),
+        "duration_s": round(report.duration, 2),
+        "python": platform.python_version(),
+        "platform": platform.platform(),
+        "loopback_blocked": LOOPBACK_BLOCKED,
+        "cwd": str(Path.cwd()),
+        "report": str(report.longrepr)[-3000:],
+    }
+    _log_failure(entry)
