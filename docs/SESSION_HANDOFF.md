@@ -1,59 +1,46 @@
-# Session handoff – AIDO expansion phase 3 (2026-10-26)
+# Session handoff – real GitHub test and self-development analysis (2026-10-26 evening)
 
 Read first in a new session, then `CLAUDE.md`, `IMPLEMENTATION_CHECKPOINT.md`,
-`docs/ARCHITECTURE.md`, `docs/SECURITY.md`. Requirements: core spec
-(`docs/AIDO_Produktauftrag_und_technische_Spezifikation_2026-10-25.md`), phase 2
-(`docs/AIDO_Anforderungen_Ausbauphase_2026-10-25.md`), phase 3
-(`docs/AIDO_Anforderungspaket_Ausbauphase_3_2026-10-26.md`).
+`docs/SELF_DEVELOPMENT.md`, `docs/evidence/phase4-github-live/README.md`, `docs/ARCHITECTURE.md`,
+`docs/SECURITY.md`. Requirements: core spec
+(`docs/AIDO_Produktauftrag_und_technische_Spezifikation_2026-10-25.md`), phase 2 and phase 3 packages.
 
 ## Git state
 
-- Work branch `feat/phase3-autonomy` (pushed to `origin`), based on `feat/autonomous-orchestrator`
-  @ `599a189`. Not yet merged into `feat/autonomous-orchestrator` (local merge of own sub-branches
-  is allowed by CLAUDE.md – do it after the user has looked at the phase).
-- `main` (local and `origin/main` = `7f876b3`) untouched. No PR created.
+- Work branch `feat/phase4-github-selfdev` (from `feat/phase3-autonomy` @ `133b1cc`), pushed to
+  `origin`. Not merged anywhere. `feat/phase3-autonomy` is still not merged into
+  `feat/autonomous-orchestrator` (do it after the user looked at both phases).
+- `main` (local and `origin/main` = `7f876b3`) untouched. No PR in the AIDO repository.
 - Session exports (`*_AIDO_Claude_Session.txt`) are the user's files – never commit them.
 
-## New modules (phase 3)
+## Demo setup used for the GitHub test (outside the repository)
 
-| Topic | File |
-|---|---|
-| Quota precaution (thresholds, reliable windows) | `src/aido/engine/quota.py` |
-| Codex usage without a model call (`codex app-server`) | `src/aido/agents/codex_quota.py` |
-| Token normalization per CLI | `src/aido/agents/transcript.py` `token_totals` |
-| Extra/requested checks, output summaries | scheduler `_test_step/_review_checks/_gate`, `engine/testrun.py` |
-| GitHub push/PR/merge | `src/aido/engine/github.py` (+ `git/repo.py remote_run`) |
-| Task quality hints | `src/aido/engine/quality.py` |
-| Efficiency figures | `src/aido/engine/metrics.py` |
-| Checkpoints, restore, undo, recovery intents | `src/aido/engine/checkpoints.py` |
-| Period reports, handoff export, scrubbing | `src/aido/engine/handoff.py` |
-| Schema v4 migration | `storage/database.py` (reviews.requested_checks_json, test_executions.origin/summary, plans.resume_at) |
+- Private repository `marlow-rischmueller/aido-github-demo` (throw-away; user may delete it).
+- Local clone `C:\Users\Darts\Projects\AIDO-GitHub-Demo`, AIDO data `C:\Users\Darts\Projects\AIDO-GitHub-Demo-Home`
+  (own `config.yaml`, port 8765). Started with
+  `AIDO_HOME=<that folder> .venv\Scripts\python.exe -m aido serve`.
+- GUI driver and screenshots were in the session scratchpad (not kept).
 
 ## Deliberate decisions – do not redo without new evidence
 
-- Sandbox: WSL2 recommended, **installation postponed by the user** (`docs/SANDBOX_EVALUATION_2026-10-26.md`).
-  Do not install anything without explicit consent.
-- Codex usage via `codex app-server` `account/rateLimits/read` only – never call
-  `account/rateLimitResetCredit/consume` or any other account-changing request.
-- Pauses happen only before agent calls; a running call is never interrupted.
-- GitHub merge = atomic fast-forward push of the verified commit (not `gh pr merge`).
-- Remote target must be exactly the displayed repository; `GitHubService.allow_local_targets`
-  exists only as a test seam.
-- Quality stop only for real runs (protects quota); mock runs never stopped.
-- Restore only for the latest finished run, refused for checked-out branches; recovery only via
-  the restore intent file in `<data>/restore-intents/`.
-- Task worktrees are removed only without force; any local or ignored file keeps them.
-- Reviews of AIDO were run with `scratchpad/reviews/run_review.sh` (detached worktree per commit,
-  `codex exec -m gpt-6.1-sol -c model_reasoning_effort=high -s workspace-write`, prompt via stdin).
-- Shell pitfall: script edits through Bash heredocs mangle backslashes – write Python edit scripts
-  with the Write tool (Claude memory has this).
+- Loopback stays blocked in the sandbox (AIDO's API is unauthenticated for local processes);
+  asyncio tests therefore run in environment B outside the sandbox, by the user, with every AIDO
+  instance stopped. A different port is no protection.
+- Test split by markers, not by deleting/skipping tests; the conftest guard makes unmarked
+  loopback use fail fast instead of hanging.
+- Previous decisions of phase 3 still hold (WSL2 postponed, merge = fast-forward push of the
+  verified commit, no force, Codex usage via `codex app-server` read-only only).
+- Reviews of AIDO: detached worktree per commit, `codex exec -m gpt-6.1-sol -c
+  model_reasoning_effort=high -s workspace-write`, prompt via stdin.
+- Shell pitfall: script edits through Bash heredocs mangle backslashes – use the Edit/Write tools.
 
 ## Open points
 
-- Stronger isolation (WSL2) – user decision.
-- Self-development: AIDO suite in the sandbox not yet proven green (see checkpoint); separate
-  stable instance; `scheduler.py` size vs. Codex reviewer prompt budget; repository `CLAUDE.md`
-  vs. worker rules (`docs/SELF_DEVELOPMENT.md`).
-- GitHub flows never exercised against GitHub itself (only bare repo + fake gh).
-- Real usage limit/reset not observed naturally.
-- Claude 5-hour window was at 75 % during the live run (this session shares the account).
+- E1 reviewer file-size limit (split `scheduler.py`/`storage/engine.py` or raise limits).
+- E2 environment B stays manual (recommended).
+- E3 user-maintained "project rules for agents" (the worker does not load `CLAUDE.md`).
+- Stable instance not set up yet (`docs/SELF_DEVELOPMENT.md` section 4).
+- One unidentified failure in environment B (1 of 5 runs).
+- GitHub: successful *automatic* merge, protected branches, "changes requested" only simulated;
+  no AIDO function to continue after the base branch moved on GitHub (manual resolution).
+- WSL2 isolation still a user decision.

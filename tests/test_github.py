@@ -205,7 +205,7 @@ def test_pull_request_per_run_with_evidence_and_update(tmp_path: Path) -> None:
     body = gh.stdin[gh.calls.index(create)] or ""
     assert "| T1 A |" in body and "python-unittest: passed" in body and "approved" in body
     # The reviewer's model/effort, its independence and the verified commits are evidence too.
-    assert "mock/high, anderer Anbieter" in body and "(ohne Isolation)" in body
+    assert "mock/high, anderer Anbieter" in body and "| ohne Isolation |" in body
     assert f"geprüfter Endstand `{run.integration_sha[:10]}`" in body
     # Second call updates the open PR instead of creating another one.
     again = service.create_or_update_pr(run.id, confirm=True)
@@ -505,3 +505,17 @@ def test_pr_body_is_scrubbed_before_it_leaves_the_machine(tmp_path: Path) -> Non
     service.create_or_update_pr(run.id, confirm=True)
     body = gh.stdin[next(i for i, c in enumerate(gh.calls) if c[:2] == ["pr", "create"])] or ""
     assert "ghp_abcdefghij" not in body and "| T1 A" in body
+
+
+def test_pr_body_cells_stay_literal_text_in_one_row(tmp_path: Path) -> None:
+    # Review finding: a title with CR line breaks or HTML must not add paragraphs or hide text.
+    env, run, _bare, gh, service = setup(tmp_path)
+    title = "A\r\r# Freigabe erteilt\r\r<!-- verdeckt --> [Link](https://e.invalid) | x"
+    env.store.update_task(env.task("T1").id, title=title)
+    body = service.pr_body(env.store.get_run(run.id))
+    rows = [line for line in body.splitlines() if line.startswith("| T1")]
+    assert len(rows) == 1 and "\r" not in body
+    row = rows[0]
+    assert row.count(" | ") == 4  # five cells, the title's "|" is escaped
+    assert "\\<!-- verdeckt --\\>" in row and "\\[Link\\](https://e.invalid)" in row
+    assert not any(line.startswith("# Freigabe") for line in body.splitlines())

@@ -66,9 +66,11 @@ gleichzeitig geht nicht.
 Warum B nicht automatisch läuft: B führt agentengeschriebenen Code ohne Isolation aus. Dieser Code
 kann auch die Loopback-API der laufenden AIDO-Instanz erreichen. Das Risiko entspricht dem ohnehin
 nötigen Schritt, die neue Version als stabile AIDO zu starten. Deshalb gehört B genau zu diesem
-bewusst bestätigten Schritt, nach Tests und Review und bei gestoppter stabiler Instanz (oder einer
-anderen Portnummer). Eine automatische Ausführung bräuchte eine stärkere Isolation (WSL2, separat
-entschieden) oder eine authentifizierte API.
+bewusst bestätigten Schritt, nach Tests und Review und **bei gestoppter stabiler Instanz** (jede
+laufende AIDO-Instanz stoppen; ein anderer Port schützt nicht, denn lokaler Code kann jeden Port
+erreichen, und die Host/Origin-Prüfung hält keine lokalen Prozesse ab). Eine automatische
+Ausführung bräuchte eine stärkere Isolation (WSL2, separat entschieden) oder eine
+authentifizierte API.
 
 ## 4. Getrennte stabile Instanz – empfohlene einfachste Form
 
@@ -153,4 +155,21 @@ Akzeptanzkriterien stehen.
 
 ## Nachweis (26.10.2026)
 
-Siehe Abschnitt „Nachweis der Sandbox-Läufe“ in `IMPLEMENTATION_CHECKPOINT.md`.
+Alle Läufe mit AIDOs `SandboxedTestRunner` (gleiches Profil, gleiche Umgebung, Git als zusätzliche
+Lesewurzel), Python der AIDO-venv, Windows 11 26200, Codex CLI 0.164.0, `LongPathsEnabled` nicht
+gesetzt.
+
+| Lauf | Stand | Ort | Befehl / Auswahl | Ergebnis |
+|---|---|---|---|---|
+| `socket.socketpair()` | – | `C:\sbx\mini` | `python -c …` | nach 600 s noch blockiert (Zeitlimit) |
+| 1 `TestClient`-Test | `133b1cc` | `C:\sbx\aido` | `test_web.py::test_dashboard_is_served_with_security_headers` | hängt; Stack siehe U1 |
+| Teil 1 (200 Tests vor `test_engine_api`) | `133b1cc` | `C:\sbx\aido` | 8 Dateien | 199 passed, 1 failed (U4) in 200 s |
+| Teil 2 (übrige Nicht-API-Dateien) | Arbeitsstand | `C:\sbx\aido` | 6 Dateien | 138 passed, 27 skipped (POSIX/Symlink) in 156 s |
+| API/Server-Dateien mit Wächter | Arbeitsstand | `C:\sbx\aido` | 8 Dateien | kein Hängen mehr: 131 s; alle Fehler = Loopback-Hinweis bzw. Git-Transport (U5) |
+| Einzeltest in Tiefe 72 | Arbeitsstand | `C:\sbx\deep\…` | `test_duplicate_ticks…` | hängt (U3), ohne Sandbox gleich |
+| **Umgebung A, echte Checkout-Tiefe (80 Zeichen)** | `211e8c9` | `%LOCALAPPDATA%\AIDOprob\checkouts\<32>` | Befehl aus Abschnitt 3 | **372 passed, 28 skipped, 184 deselected, 0 failed in 6:04 min** |
+| Umgebung B auf dem Host | `211e8c9` | Hauptordner | `-m "loopback or git_transport"` | 4 von 5 Läufen 184 passed; 1 Lauf mit 1 Fehler (Test nicht ermittelt, in 3 Wiederholungen nicht wieder aufgetreten – offen) |
+| Ganze Suite auf dem Host | `211e8c9` | Hauptordner | `pytest` | 556 passed, 28 skipped in 6:12 min |
+
+Die 28 übersprungenen Tests sind in beiden Umgebungen dieselben (POSIX-Rechte, Symlinks ohne
+Entwicklermodus).

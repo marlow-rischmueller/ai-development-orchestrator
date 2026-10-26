@@ -1,3 +1,47 @@
+# Implementation checkpoint – 2026-10-26 evening (real GitHub test, self-development analysis)
+
+- Branch: `feat/phase4-github-selfdev` (from `feat/phase3-autonomy` @ `133b1cc`); `main` untouched
+  (local and `origin/main` = `7f876b3`); `feat/phase3-autonomy` and `feat/autonomous-orchestrator`
+  unchanged.
+- Tests: host `pytest` 556 passed, 28 skipped; sandbox environment A at real checkout depth 372
+  passed, 28 skipped, 184 deselected (6:04 min); environment B on the host 184 passed (one
+  unidentified failure in 1 of 5 runs, open); `ruff check .`, `ruff format --check src tests` clean.
+
+## Real GitHub integration test
+
+Private throw-away repository `marlow-rischmueller/aido-github-demo`, separate AIDO instance
+(`AIDO_HOME`, port 8765), driven through the GUI (Edge/Playwright), real Claude worker (sonnet/medium)
+and Codex reviewer (gpt-6.1-sol/high) with the subscription logins. Verified live: register, task,
+worker, sandboxed tests + mandatory check, review, push, PR with evidence, merge refusals for
+failing/pending GitHub commit statuses, real merge (GitHub `main` = exactly the verified commit,
+PR `MERGED`), local completion, missing Git login, missing gh login, network failure, base moved
+on GitHub, foreign commit on the remote integration branch (GitHub itself reported `CLEAN`),
+automatic push/PR and the refused automatic merge. 8 defects found and fixed (G1-G8, GUI card never
+showed the GitHub state, PR evidence gaps incl. commits inherited from an unmerged earlier run).
+Details, not tested parts and the demo repository's final state:
+`docs/evidence/phase4-github-live/README.md`.
+
+## Self-development: root causes of the sandbox test problems
+
+Reproduced in small targeted runs (`docs/SELF_DEVELOPMENT.md`): U1 loopback blocked → Windows
+`socket.socketpair()` (asyncio self-pipe) hangs forever → every TestClient/uvicorn test hangs; U2 the
+first such test (`test_engine_api.py`, after ~34 % of the tests) blocked the old 90-minute run; U3
+`fatal: '$GIT_DIR' too big` in deep checkouts + two unbounded test loops (also without sandbox);
+U4 child `python -m aido` imported the main folder's editable install (wrong code on the host,
+"No module named aido" in the sandbox); U5 Git's local transport needs MSYS2 `sh.exe`, which cannot
+start in the sandbox (0xC0000142); U6 the sandbox replaces TMP/TEMP (only TMPDIR arrives).
+Remedy (tests only): fail-fast loopback guard, markers `loopback`/`git_transport` with two
+documented environments, `own_sources_env()`, `Env.tick_until()`, `--basetemp=.pytest-tmp`.
+Also verified: AIDO's Claude worker does not load the repository's `CLAUDE.md`; the Codex
+reviewer gets at most 60 KB per changed file (`scheduler.py` 92 KB, `storage/engine.py` 68 KB are
+always cut).
+
+## Independent review (Codex gpt-6.1-sol, high)
+
+| Review | Range | Result | Fixed in |
+|---|---|---|---|
+| P4-R1 | `133b1cc..211e8c9` | CHANGES_REQUESTED: 1 major (doc suggested another port as protection for environment B), 5 minor (per-task isolation in PR body, Markdown/HTML injection via titles, GUI merge button compared with the moved local tip, stuck "loading" state, missing evidence section); no merge bypass found; 115k tokens | see next commit |
+
 # Implementation checkpoint – 2026-10-26 (expansion phase 3)
 
 - Branch: `feat/phase3-autonomy` (from `feat/autonomous-orchestrator` @ `599a189`), not pushed yet

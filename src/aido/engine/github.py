@@ -68,6 +68,9 @@ _PR_FIELDS = (
     "mergeStateStatus,reviewDecision,statusCheckRollup,title"
 )
 MAX_BODY = 60_000
+# Inline Markdown, link, HTML and table characters, escaped in cells built from task titles and
+# tool output (a cell is one line inside a table row, so no block markup can start there).
+_MD_SPECIAL = re.compile(r"([\\`*_\[\]<>|~])")
 
 
 class RemoteError(Exception):
@@ -159,6 +162,12 @@ def _git_remote_error(text: str) -> str:
     if "could not resolve host" in lowered or "unable to access" in lowered:
         return "GitHub ist nicht erreichbar (Netzwerk). Später erneut versuchen."
     return f"Git meldet: {text.strip()[-400:]}"
+
+
+def _cell(text: str, scrub: Scrubber) -> str:
+    """One literal Markdown table cell: scrubbed, on one line, no markup or HTML."""
+    flat = " ".join(scrub(text).split())
+    return _MD_SPECIAL.sub(r"\\\1", flat)
 
 
 def repo_slug(url: str) -> str | None:
@@ -430,18 +439,18 @@ class GitHubService:
         return result
 
     def pr_body(self, run: Run, remote_base: str | None = None) -> str:
-        isolation = "in der Sandbox" if run.settings.isolation == "sandbox" else "ohne Isolation"
+        scrub = Scrubber(self.store.project_path(run.project_id))
         lines = [
             f"Automatisch von AIDO erstellt (Run `{run.id}`, ohne KI-Aufruf).",
             "",
             f"Branch `{run.integration_branch}` → `{run.base_branch}`. Jede Aufgabe wurde für "
-            f"genau ihren Commit von AIDO getestet ({isolation}) und unabhängig geprüft.",
+            "genau ihren Commit von AIDO getestet und unabhängig geprüft.",
             "",
             f"Basis `{run.base_sha[:10]}` · geprüfter Endstand "
             f"`{(run.integration_sha or '')[:10]}`",
             "",
-            "| Aufgabe | Commit | Tests | Review |",
-            "|---|---|---|---|",
+            "| Aufgabe | Commit | Tests | Isolation | Review |",
+            "|---|---|---|---|---|",
         ]
         for task, origin in self.covered_tasks(self._repo(run.project_id), run, remote_base):
             sha = task.integrated_sha or ""
@@ -473,9 +482,16 @@ class GitHubService:
             title = task.title[:80]
             if origin.id != run.id:
                 title += f" (aus Run {origin.id}, noch nicht in {run.base_branch})"
-            cells = [f"{task.key} {title}", f"`{sha[:10]}`", tests, review_text]
-            row = " | ".join(c.replace("|", "/").replace("\n", " ") for c in cells)
-            lines.append(f"| {row} |")
+            # The isolation of the run that tested this task (an inherited task may differ).
+            isolation = "Sandbox" if origin.settings.isolation == "sandbox" else "ohne Isolation"
+            cells = [
+                _cell(f"{task.key} {title}", scrub),
+                f"`{sha[:10]}`",
+                _cell(tests, scrub),
+                isolation,
+                _cell(review_text, scrub),
+            ]
+            lines.append(f"| {' | '.join(cells)} |")
         blocked = [
             t.key
             for t in self.store.list_tasks(run.project_id)
@@ -483,7 +499,6 @@ class GitHubService:
         ]
         if blocked:
             lines += ["", f"Nicht enthalten (blockiert): {', '.join(blocked)}"]
-        scrub = Scrubber(self.store.project_path(run.project_id))
         return scrub("\n".join(lines))[:MAX_BODY]
 
     def create_or_update_pr(

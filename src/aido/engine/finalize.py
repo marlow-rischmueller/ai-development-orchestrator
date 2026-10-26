@@ -58,6 +58,8 @@ def run_git_state(orch: Orchestrator, run: Run, repo: GitRepo) -> dict[str, Any]
         "run_state": run.state.value,
         "integration_branch": run.integration_branch,
         "integration_head": head,
+        # The last commit AIDO itself verified (the branch tip may differ if moved outside AIDO).
+        "verified_head": run.integration_sha,
         "base_branch": run.base_branch,
         "base_head": base_head,
         "run_base_sha": run.base_sha,

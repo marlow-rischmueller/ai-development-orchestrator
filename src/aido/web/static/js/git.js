@@ -149,10 +149,10 @@ function githubCard() {
       const prButton = button(pr && pr.number && pr.state === "OPEN" ? "PR aktualisieren" : "PR anlegen", () => createPr(latest, gh), "ghost small");
       // Only the commit AIDO tested and reviewed may be merged; a PR showing anything else
       // (e.g. a foreign commit pushed on GitHub) gets an explanation instead of the button.
-      const verified = pr && pr.state === "OPEN" && pr.head === latest.integration_head;
+      const verified = pr && pr.state === "OPEN" && pr.head === latest.verified_head && latest.integration_head === latest.verified_head;
       const mergeButton = verified ? button(`In ${pr.base} mergen`, () => merge(latest, pr, gh), "primary small") : null;
       if (pr && pr.state === "OPEN" && !verified) {
-        parts.push(el("p", { class: "warning", text: `Der Pull Request zeigt auf ${short(pr.head)}, geprüft ist ${short(latest.integration_head)}. AIDO mergt nur den geprüften Stand – bitte die fremden Commits auf GitHub prüfen.` }));
+        parts.push(el("p", { class: "warning", text: `Der Pull Request zeigt auf ${short(pr.head)}, geprüft ist ${short(latest.verified_head)}${latest.integration_head !== latest.verified_head ? ` (lokaler Branch steht auf ${short(latest.integration_head)})` : ""}. AIDO mergt nur den geprüften Stand – bitte die fremden Commits prüfen.` }));
       }
       parts.push(el("div", { class: "row" }, prButton, mergeButton));
     }
@@ -164,17 +164,18 @@ function githubCard() {
 async function loadGitHub() {
   const projectId = state.projectId;
   github = { projectId, loading: true };
-  await refresh();
   try {
+    await refresh();
     const data = await api(`/api/projects/${projectId}/git`);
     const latest = data.runs.find((r) => !["open", "missing", "empty"].includes(r.status)) || null;
     const gh = await api(`/api/projects/${projectId}/github${latest ? `?run_id=${latest.run_id}` : ""}`);
     github = { projectId, gh, latest, at: new Date() };
   } catch (error) {
+    // Never leave the card in "wird abgefragt …": without an answer the button returns.
     github = null;
     toast(error.message, "error");
   }
-  await refresh();
+  await refresh().catch(() => {});
 }
 
 async function push(branch, gh) {
