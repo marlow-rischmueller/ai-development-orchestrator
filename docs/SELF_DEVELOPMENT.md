@@ -52,4 +52,13 @@ Isolation „Sandbox“, Worker Claude Code, Reviewer Codex.
 
 ## Nachweis
 
-Siehe Abschnitt „Self-development“ in `IMPLEMENTATION_CHECKPOINT.md`.
+Vollständiger Lauf der AIDO-Suite (ohne Browser-Test) in der verifizierten Sandbox, Commit
+`0f48c1e`, Git als zusätzliche Lesewurzel: **nach 90 Minuten Zeitlimit abgebrochen, bei rund 32 %
+der Tests, 2 Fehler**, danach keine Fortschritte mehr. Ohne Sandbox braucht die Suite etwa 6 Minuten.
+Vermutete Ursache für das Hängen: Tests mit FastAPI-`TestClient` brauchen intern eine
+Loopback-Verbindung, und die sperrt die Sandbox absichtlich (der unabhängige Reviewer hat dasselbe
+beobachtet). Teilläufe (`tests/test_quality.py`, `tests/test_checks.py`) liefen nach den
+Korrekturen an Temp/HOME/Git durch.
+
+Nächste Schritte: API-Tests für den Sandbox-Befehl ausklammern oder hinter eine Markierung legen,
+die zwei Fehler untersuchen, Laufzeit messen. Erst danach gilt Punkt 1 als erfüllt.

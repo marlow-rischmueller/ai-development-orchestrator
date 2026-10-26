@@ -73,7 +73,7 @@ review run, so these two fixes are verified by tests only).
 
 ## Self-development (feature 8)
 
-See `docs/SELF_DEVELOPMENT.md`. Sandbox run of AIDO's own suite: see the update below.
+See `docs/SELF_DEVELOPMENT.md`. Sandboxed run of AIDO's own suite: timed out after 90 min at about 32 % with 2 failures (likely TestClient needing loopback, which the sandbox blocks) – **not proven**; AIDO-develops-AIDO is therefore not yet safe as a routine.
 
 ## Known limitations / open points
 
