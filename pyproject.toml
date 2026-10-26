@@ -32,6 +32,12 @@ testpaths = ["tests"]
 # Always test the code of this checkout (also in AIDO's frozen test checkouts), not an
 # editable install elsewhere.
 pythonpath = ["src"]
+markers = [
+  # Inside AIDO's sandbox the test command runs `-m "not loopback and not git_transport"`;
+  # the marked tests run in a second check outside it - see docs/SELF_DEVELOPMENT.md.
+  "loopback: needs a loopback TCP connection (asyncio event loop, TestClient, local server, browser)",
+  "git_transport: pushes to a local bare repository (Git starts sh.exe, which the sandbox cannot run)",
+]
 
 [tool.ruff]
 target-version = "py313"

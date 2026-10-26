@@ -7,6 +7,8 @@ import re
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
+import pytest
+
 from aido.engine import backlog, handoff
 from aido.engine.handoff import Scrubber, period_bounds
 
@@ -106,6 +108,7 @@ def test_handoff_is_portable_and_its_tasks_import_safely(tmp_path: Path) -> None
     assert [t["title"] for t in fresh["tasks"]] == ["D offen"] and fresh["can_import"]
 
 
+@pytest.mark.loopback
 def test_api_downloads(tmp_path: Path) -> None:
     from fastapi import FastAPI
     from fastapi.testclient import TestClient

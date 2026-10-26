@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
+import pytest
 from fastapi.testclient import TestClient
 
 from aido.config import AidoConfig, default_paths
@@ -15,6 +16,10 @@ from aido.storage.engine import EngineStore
 from aido.web.app import create_app
 
 from engine_helpers import FakeTestRunner, ScriptedReviewer, ScriptedWorker, make_repo
+
+# Needs a loopback connection (asyncio/TestClient/server), which AIDO's sandbox blocks:
+# runs in the loopback check, see docs/SELF_DEVELOPMENT.md.
+pytestmark = pytest.mark.loopback
 
 BASE = "http://127.0.0.1:8000"
 EVIL = {"Origin": "http://evil.example"}

@@ -297,8 +297,7 @@ def test_duplicate_ticks_and_events_are_idempotent(tmp_path: Path) -> None:
         env.project_id, title="A", description="[mock-review:changes=1]", acceptance="-"
     )
     run = env.orchestrator.start_run(env.project_id)
-    while env.task("T1").status is not TaskStatus.CHANGES_REQUESTED:
-        env.orchestrator.tick(run.id)
+    env.tick_until(run.id, "T1", TaskStatus.CHANGES_REQUESTED)
     task = env.task("T1")
     # A late duplicate "review finished" transition is rejected by the status CAS.
     with pytest.raises(ConflictError):
@@ -314,8 +313,7 @@ def test_moved_branch_invalidates_review_of_old_sha(tmp_path: Path) -> None:
     env = make_env(tmp_path)
     env.store.create_task(env.project_id, title="A", description="a", acceptance="-")
     run = env.orchestrator.start_run(env.project_id)
-    while env.task("T1").status is not TaskStatus.APPROVED:
-        env.orchestrator.tick(run.id)
+    env.tick_until(run.id, "T1", TaskStatus.APPROVED)
     task = env.task("T1")
     # Someone commits H2 on the task branch after H was approved.
     worktree = Path(task.worktree_path)

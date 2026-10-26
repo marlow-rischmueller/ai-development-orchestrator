@@ -1,7 +1,9 @@
 from __future__ import annotations
 
 import shutil
+import socket
 import subprocess
+import threading
 from collections.abc import Callable
 from pathlib import Path
 
@@ -14,6 +16,52 @@ from aido.storage import initialize_database
 from aido.web.app import create_app
 
 LOCAL_BASE_URL = "http://127.0.0.1:8000"
+LOOPBACK_PROBE_SECONDS = 5.0
+
+
+def _loopback_blocked() -> bool:
+    """True if a loopback socket pair cannot be created (e.g. inside AIDO's sandbox).
+
+    On Windows ``socket.socketpair()`` is emulated with a loopback TCP connection; every
+    asyncio event loop (FastAPI TestClient, uvicorn) needs one. AIDO's sandbox blocks
+    loopback on purpose, and the connection then hangs forever instead of failing.
+    """
+    done = threading.Event()
+
+    def probe() -> None:
+        try:
+            first, second = socket.socketpair()
+            first.close()
+            second.close()
+        except OSError:
+            return
+        done.set()
+
+    threading.Thread(target=probe, daemon=True).start()
+    return not done.wait(LOOPBACK_PROBE_SECONDS)
+
+
+LOOPBACK_BLOCKED = _loopback_blocked()
+
+if LOOPBACK_BLOCKED:
+
+    def _refuse_socketpair(*_args: object, **_kwargs: object) -> tuple[socket.socket, ...]:
+        # Fail at once with the reason instead of hanging until the test command's timeout.
+        raise RuntimeError(
+            "loopback is blocked here (AIDO sandbox): this test needs an asyncio event loop "
+            "or a local server. Mark it with @pytest.mark.loopback; marked tests run in the "
+            "separate loopback check (pytest -m loopback), see docs/SELF_DEVELOPMENT.md."
+        )
+
+    socket.socketpair = _refuse_socketpair  # type: ignore[assignment]
+
+
+def pytest_collection_modifyitems(items: list[pytest.Item]) -> None:
+    # Every test built on the TestClient fixture needs loopback; marking it here keeps
+    # the split complete without relying on each test author.
+    for item in items:
+        if "make_client" in getattr(item, "fixturenames", ()):
+            item.add_marker(pytest.mark.loopback)
 
 
 @pytest.fixture(autouse=True)

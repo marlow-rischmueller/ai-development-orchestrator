@@ -6,6 +6,7 @@ import json
 from datetime import UTC, datetime
 from pathlib import Path
 
+import pytest
 from fastapi.testclient import TestClient
 
 from aido.agents.mock import MockPlanner
@@ -20,6 +21,10 @@ from aido.storage.engine import EngineStore
 from aido.web.app import create_app
 
 from engine_helpers import FakeTestRunner, ScriptedReviewer, ScriptedWorker, git, make_repo
+
+# Needs a loopback connection (asyncio/TestClient/server), which AIDO's sandbox blocks:
+# runs in the loopback check, see docs/SELF_DEVELOPMENT.md.
+pytestmark = pytest.mark.loopback
 
 BASE = "http://127.0.0.1:8000"
 

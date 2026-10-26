@@ -20,6 +20,10 @@ from aido.storage import initialize_database
 from aido.storage.database import SCHEMA_VERSION
 from aido.web.app import allowed_origins, create_app, parse_host_header, parse_origin
 
+# Needs a loopback connection (asyncio/TestClient/server), which AIDO's sandbox blocks:
+# runs in the loopback check, see docs/SELF_DEVELOPMENT.md.
+pytestmark = pytest.mark.loopback
+
 LOCAL_BASE_URL = "http://127.0.0.1:8000"  # must match the make_client fixture
 ClientFactory = Callable[..., TestClient]
 

@@ -26,6 +26,10 @@ from aido.web.app import create_app  # noqa: E402
 
 from engine_helpers import git, make_repo  # noqa: E402
 
+# Needs a loopback connection (asyncio/TestClient/server), which AIDO's sandbox blocks:
+# runs in the loopback check, see docs/SELF_DEVELOPMENT.md.
+pytestmark = pytest.mark.loopback
+
 
 def free_port() -> int:
     with socket.socket() as sock:

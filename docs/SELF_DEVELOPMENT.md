@@ -1,65 +1,156 @@
-# Kann AIDO AIDO selbst weiterentwickeln? (Stand 26.10.2026)
+# Kann AIDO AIDO selbst weiterentwickeln? (Stand 26.10.2026, Abend)
 
-**Kurzantwort:** Noch nicht als sichere Daueroption. Die Bausteine sind vorhanden und einzelne
-Voraussetzungen sind jetzt nachgewiesen. Es fehlen aber belegbare Bedingungen, vor allem eine
-vollständige, grüne AIDO-Testsuite *in der Sandbox* und eine getrennte stabile AIDO-Instanz. AIDO
-erzwingt keine Selbstaktualisierung.
+**Kurzantwort:** Fast. Die frühere Hürde „AIDO-Suite in der Sandbox nicht grün“ ist aufgeklärt.
+Mit dem unten stehenden Testbefehl laufen alle Tests, die keine Loopback-Verbindung brauchen, in
+der Sandbox grün und schnell (Nachweis unten). Für eine sichere Routine fehlen noch drei
+organisatorische Schritte, die nur Sie entscheiden bzw. ausführen können: die getrennte stabile
+Instanz, die Prüfung des Loopback-Teils außerhalb der Sandbox als Freigabeschritt und
+Projektregeln für die Agenten. Das sind keine neuen Funktionen. Eine echte Lücke bleibt bei der
+Größe der Dateien für den Codex-Reviewer.
 
-## Was schon passt
+## 1. Ursachen der bisherigen Sandbox-Testprobleme (reproduziert)
 
-| Voraussetzung | Stand |
-|---|---|
-| Laufende Instanz wird nicht verändert | Runs arbeiten nur in Worktrees unter `%LOCALAPPDATA%\AIDO` auf `aido/task/*` und `aido/integration/*`; der ausgecheckte Branch ändert sich nur bei einer bestätigten Übernahme (`merge_mode: integration` ist Standard). |
-| Tests prüfen den richtigen Code | `pyproject.toml` setzt `pythonpath = ["src"]`: pytest prüft in jedem Checkout dessen eigenen Code statt der editierbaren Installation im Hauptordner. Vorher hätte AIDO in einem Testcheckout den Code des laufenden Ordners getestet. |
-| Unabhängige Prüfung | Tests auf dem exakten Commit, Pflichtprüfungen (z. B. `ruff check .`), Review durch den anderen Anbieter, Gate per SHA. |
-| Rückweg | Geprüfte Checkpoints mit verlustfreiem Zurücksetzen, Rückgängigmachen einer Übernahme, Backup-Refs. |
-| Übergabe | Projektübergabe für neue Sitzungen ohne Rohprotokolle. |
+Bisher: vollständiger Lauf in der Sandbox nach 90 min bei ~32 % abgebrochen, 2 Fehler; ohne
+Sandbox ~6 min. Gezielte Läufe mit genau AIDOs Sandbox-Profil und -Umgebung
+(`SandboxedTestRunner`, Git als Lesewurzel) ergaben vier voneinander unabhängige Ursachen:
 
-## Was fehlt (nachprüfbar)
+| # | Ursache | Nachweis | Art |
+|---|---|---|---|
+| U1 | **Loopback gesperrt → jede asyncio-Ereignisschleife hängt für immer.** Unter Windows emuliert CPython `socket.socketpair()` über eine Loopback-TCP-Verbindung (`_fallback_socketpair`). AIDOs Profil sperrt das Netz einschließlich Loopback; die Verbindung wird verworfen statt abgelehnt, `accept()` wartet ewig. `asyncio.new_event_loop()` (ProactorEventLoop) braucht diese Verbindung, also auch FastAPI-`TestClient` (anyio-Portal), uvicorn und der Browser-Test. | `python -c "socket.socketpair()"` in der Sandbox: nach 600 s noch blockiert. Stack eines `TestClient`-Tests: `TestClient → anyio start_blocking_portal → asyncio.new_event_loop → _make_self_pipe → _fallback_socketpair → accept`. `AF_UNIX` gibt es in CPython unter Windows nicht. | Einschränkung der Testumgebung (gewollte Sicherheitsgrenze), kein Programmfehler |
+| U2 | **Der erste `TestClient`-Test blockierte den ganzen Lauf.** `test_engine_api.py` kommt alphabetisch nach 200 von ~580 Tests (≈ 32–34 %), daher der Stillstand „bei etwa 32 %“ bis zum Zeitlimit. | Teillauf der 200 Tests davor: 199 bestanden in 200 s | Folge von U1 |
+| U3 | **`$GIT_DIR` zu lang in tiefen Checkouts.** AIDOs Prüf-Checkouts liegen unter `%LOCALAPPDATA%\AIDO\checkouts\<32 Zeichen>` (77 Zeichen). Darunter legen pytest und AIDOs Temp-Ordner `.aido-tmp-…\pytest-of-unknown\pytest-0\<Testname>` an, darin die Test-Repos samt Worktrees. Git for Windows bricht ab mit `fatal: '$GIT_DIR' too big`. AIDO behandelt das richtig als begrenzte technische Wiederholung mit Wartezeit, aber zwei Tests warteten mit unbegrenzter `while`-Schleife auf einen Status, und die Testuhr läuft nicht weiter: **Endlosschleife statt Fehler**. | Auch **ohne Sandbox** mit gleich tiefem `--basetemp` reproduziert; mit `--basetemp=.pytest-tmp` in gleicher Tiefe bestanden (2,6 s). `LongPathsEnabled` ist auf diesem Rechner nicht gesetzt. | Testfehler (unbegrenzte Schleife) + Pfadlängen-Grenze der Umgebung |
+| U4 | **Fehler 1 von 2: `test_cli.py::test_python_module_entry_point`** – „No module named aido“. Der Kindprozess `python -m aido` erbt nicht pytests `pythonpath = ["src"]` und importiert AIDO über die editierbare Installation der venv, also aus `C:\…\Projects\AIDO\src`. In der Sandbox ist dieser Ordner nicht lesbar. **Ohne Sandbox testete der Test dadurch stillschweigend den Code des Hauptordners statt des geprüften Checkouts** (nachgewiesen: aus einem anderen Checkout importiert der Kindprozess `…\Projects\AIDO\src\aido\__init__.py`). Gleiches gilt für den echten Server-Test in `test_serve.py`. | Teillauf; Importpfad-Nachweis | **echter Fehler** in den Tests (für die Eigenentwicklung relevant) |
+| U5 | **Git-Transport zu lokalen Bare-Repos unmöglich.** `git push/fetch/clone/ls-remote` zu einem lokalen Pfad startet `git-upload-pack`/`git-receive-pack` über `sh.exe` (MSYS2). `sh.exe` startet in der Sandbox nicht (Exit `0xC0000142`, STATUS_DLL_INIT_FAILED). Betrifft die GitHub-Tests, die einen lokalen Bare-Server benutzen. | Sonde in der Sandbox mit `GIT_TRACE=1` | Einschränkung der Testumgebung |
+| U6 | (Nebenbefund) Die Codex-Sandbox **überschreibt `TMP`/`TEMP`** mit ihrem eigenen, nicht beschreibbaren AppContainer-Ordner. AIDOs Werte kommen nur über `TMPDIR` an. Python nutzt `TMPDIR` zuerst und funktioniert. Werkzeuge, die nur `TEMP/TMP` lesen (z. B. Node `os.tmpdir()`), schreiben dort ins Leere. | Umgebungsausgabe in der Sandbox | Einschränkung; dokumentiert in `SECURITY.md` |
 
-1. **AIDO-Suite in der Sandbox grün.** In dieser Sitzung behoben: das Temp-Verzeichnis und HOME
-   liegen jetzt im Checkout, Gits Systemkonfiguration ist abgeschaltet. Das Ergebnis des
-   vollständigen Sandbox-Laufs steht im Abschnitt „Nachweis“ unten.
-2. **Getrennte stabile Instanz.** AIDO, das AIDO entwickelt, darf nicht aus demselben Ordner
-   laufen, in den Übernahmen gehen. Vorgesehen: eine stabile Kopie (eigener Worktree auf einem
-   freigegebenen Commit mit eigener venv) als „Werkzeug“, der Entwicklungs-Clone als Projekt. Ein
-   Update der stabilen Kopie macht der Nutzer bewusst (`git checkout <freigegebener Commit>`,
-   Neustart). Der Rückweg ist der vorherige Commit.
-3. **Größe der geänderten Dateien.** Ein isolierter Codex-Reviewer bekommt die geänderten Dateien
-   im Prompt (bis ca. 120 KB). `scheduler.py` hat rund 100 KB, Änderungen daran würden also knapp
-   oder gekürzt geprüft. Abhilfe: `scheduler.py` in kleinere Module teilen, oder Claude als
-   Reviewer verwenden (liest selbst, nur lesend).
-4. **Projektanweisungen.** Das AIDO-Repository enthält `CLAUDE.md` mit Regeln für den
-   menschlich gesteuerten Claude, etwa „commits allowed“. Ein AIDO-Worker darf nicht selbst
-   committen. Vor einem Selbstbetrieb muss geprüft werden, ob der eingeschränkte Worker diese
-   Datei lädt; die Regeln wären dann abzugleichen.
-5. **Browser-Test.** `tests/test_gui_e2e.py` braucht Edge und eine Loopback-Verbindung, die die
-   Sandbox sperrt. Er gehört nicht in den Sandbox-Testbefehl, sondern wird bei der Freigabe von
-   Hand ausgeführt.
+Wahrscheinlich war der zweite der „2 Fehler“ von damals U3 oder U5, denn der damalige Lauf lag in
+einem sehr tiefen Ordner. Das genaue Protokoll von damals liegt nicht mehr vor. Beide Ursachen sind
+jetzt einzeln reproduziert.
 
-## Empfohlener Testbefehl (config.yaml), sobald 1. belegt ist
+## 2. Was geändert wurde (nur Tests und Test-Konfiguration)
 
-```yaml
-sandbox_read_roots:
-  - C:\Users\<Sie>\AppData\Local\Programs\Git   # Git für die Tests
-test_commands:
-  aido-pytest: [C:\Pfad\zur\stabilen\venv\Scripts\python.exe, -m, pytest, -q, -p, no:cacheprovider, --ignore=tests/test_gui_e2e.py]
-  aido-ruff: [C:\Pfad\zur\stabilen\venv\Scripts\python.exe, -m, ruff, check, .]
-```
+- `tests/conftest.py`: einmalige 5-s-Probe, ob eine Loopback-Socketpair möglich ist. Wenn nicht,
+  schlägt `socket.socketpair()` **sofort** mit Erklärung fehl, statt ewig zu hängen. Tests, die die
+  `TestClient`-Fixture benutzen, werden automatisch als `loopback` markiert.
+- Marker `loopback` (asyncio/TestClient/Server/Browser) und `git_transport` (lokales Bare-Repo) in
+  `pyproject.toml`. Markiert sind ganze Module (`test_web`, `test_engine_api`,
+  `test_engine_api_expansion`, `test_gui_e2e`, `test_github`) und einzelne Tests in
+  `test_handoff`/`test_serve`.
+- `own_sources_env()` in `tests/engine_helpers.py`: Kind-Pythons laden den Code des geprüften
+  Checkouts (U4).
+- `Env.tick_until()`: begrenzte Warteschleife, die mit dem letzten Ereignis fehlschlägt (U3).
+- Kein Test wurde gelöscht oder übersprungen. Getrennt wird nur, **wo** ein Test läuft.
 
-Projekteinstellungen: Testbefehl `aido-pytest`, Pflichtprüfung `aido-ruff`, Test-Zeitlimit 60–90 min,
-Isolation „Sandbox“, Worker Claude Code, Reviewer Codex.
+## 3. Zwei Testumgebungen – begründet und überprüfbar
 
-## Nachweis
+| Umgebung | Befehl | Tests | Läuft |
+|---|---|---|---|
+| A: Sandbox (jeder Commit, durch AIDO) | `python -m pytest -q -p no:cacheprovider --basetemp=.pytest-tmp -m "not loopback and not git_transport"` | ~400 | automatisch, isoliert |
+| B: Loopback-/Git-Transport-Prüfung (vor einer Übernahme in die stabile Instanz) | `python -m pytest -q -p no:cacheprovider -m "loopback or git_transport"` | ~184 | außerhalb der Sandbox, durch Sie |
 
-Vollständiger Lauf der AIDO-Suite (ohne Browser-Test) in der verifizierten Sandbox, Commit
-`0f48c1e`, Git als zusätzliche Lesewurzel: **nach 90 Minuten Zeitlimit abgebrochen, bei rund 32 %
-der Tests, 2 Fehler**, danach keine Fortschritte mehr. Ohne Sandbox braucht die Suite etwa 6 Minuten.
-Vermutete Ursache für das Hängen: Tests mit FastAPI-`TestClient` brauchen intern eine
-Loopback-Verbindung, und die sperrt die Sandbox absichtlich (der unabhängige Reviewer hat dasselbe
-beobachtet). In Teilläufen (`tests/test_quality.py`, `tests/test_checks.py`) funktionierten
-Temp-Verzeichnis, HOME und Git nach den Korrekturen. Dort verbliebene Fehler kamen von zu langen
-Pfaden im sehr tiefen Probe-Ordner; einen vollständig grünen Teillauf gibt es noch nicht.
+Begründung: Die Sandbox muss Loopback sperren, sonst könnte agentengeschriebener Code die
+unauthentifizierte API der laufenden AIDO-Instanz auf 127.0.0.1 erreichen (Aufgaben anlegen,
+Einstellungen ändern). Unter Windows braucht aber jede asyncio-Schleife Loopback. Beides
+gleichzeitig geht nicht.
 
-Nächste Schritte: API-Tests für den Sandbox-Befehl ausklammern oder hinter eine Markierung legen,
-die zwei Fehler untersuchen, Laufzeit messen. Erst danach gilt Punkt 1 als erfüllt.
+Überprüfbarkeit:
+- A + B = vollständige Suite. `pytest --co -m "…"` zeigt die Zahlen; die Summen müssen
+  `pytest --co` ergeben.
+- Ein neuer Loopback-Test ohne Marker hängt nicht, sondern schlägt in A sofort mit dem Hinweis auf
+  den Marker fehl.
+- Missbrauchsrisiko: Ein Worker könnte einen fehlschlagenden Test mit `loopback` markieren, um A
+  grün zu machen. Gegenmittel: B läuft vor jeder Übernahme in die stabile Instanz. Der Reviewer
+  sieht Marker-Änderungen im Diff. Neue Marker-Vergaben gehören in die Review-Checkliste
+  (Abschnitt 6).
+
+Warum B nicht automatisch läuft: B führt agentengeschriebenen Code ohne Isolation aus. Dieser Code
+kann auch die Loopback-API der laufenden AIDO-Instanz erreichen. Das Risiko entspricht dem ohnehin
+nötigen Schritt, die neue Version als stabile AIDO zu starten. Deshalb gehört B genau zu diesem
+bewusst bestätigten Schritt, nach Tests und Review und bei gestoppter stabiler Instanz (oder einer
+anderen Portnummer). Eine automatische Ausführung bräuchte eine stärkere Isolation (WSL2, separat
+entschieden) oder eine authentifizierte API.
+
+## 4. Getrennte stabile Instanz – empfohlene einfachste Form
+
+Heute läuft AIDO aus `C:\Users\Darts\Projects\AIDO` (editierbare Installation, `src` direkt). Wird
+derselbe Ordner als Projekt registriert, ändert „In main übernehmen“ (Fast-Forward der
+Arbeitskopie) sofort die Dateien der laufenden Instanz. Statische GUI-Dateien wirken sofort,
+Python-Code nach dem nächsten Neustart. Daher:
+
+1. **Stabile Kopie als eigener Clone** (kein Worktree, damit Refs, Locks und Hooks getrennt sind):
+   `git clone C:\Users\Darts\Projects\AIDO C:\Users\Darts\AIDO-stable`, dort
+   `git checkout <freigegebener Commit>` (losgelöst).
+2. **Eigene venv mit normaler (nicht editierbarer) Installation**:
+   `py -3.13 -m venv .venv` und `.venv\Scripts\pip install .[dev]`. AIDO läuft dann aus
+   `site-packages`, nicht aus einem Quellordner, der sich ändern könnte.
+3. Die stabile Instanz nutzt die normalen AIDO-Daten (`%APPDATA%\AIDO`, `%LOCALAPPDATA%\AIDO`) und
+   Port 8000.
+4. **Entwicklungsprojekt** = `C:\Users\Darts\Projects\AIDO` (oder ein weiterer Clone), in der
+   stabilen AIDO registriert. AIDO arbeitet dort wie bei jedem Projekt nur auf `aido/*`-Branches
+   und in Worktrees unter `%LOCALAPPDATA%\AIDO`.
+5. Testbefehle in `%APPDATA%\AIDO\config.yaml` mit dem Python der **stabilen** venv (es hat pytest
+   und ruff). pytest lädt dank `pythonpath = ["src"]` und `own_sources_env()` trotzdem den Code des
+   geprüften Checkouts:
+
+   ```yaml
+   sandbox_read_roots:
+     - C:\Users\Darts\AppData\Local\Programs\Git
+   test_commands:
+     aido-pytest: [C:\Users\Darts\AIDO-stable\.venv\Scripts\python.exe, -m, pytest, -q, -p, no:cacheprovider, --basetemp=.pytest-tmp, -m, not loopback and not git_transport]
+     aido-ruff: [C:\Users\Darts\AIDO-stable\.venv\Scripts\python.exe, -m, ruff, check, .]
+     aido-format: [C:\Users\Darts\AIDO-stable\.venv\Scripts\python.exe, -m, ruff, format, --check, src, tests]
+   ```
+
+   Projekteinstellungen: Testbefehl `aido-pytest`, Pflichtprüfungen `aido-ruff` und
+   `aido-format`, Test-Zeitlimit 30 min (gemessen: siehe Nachweis), Isolation „Sandbox“, Worker
+   Claude Code, Reviewer Codex, Übernahme „Nur Integrationsbranch“, keine GitHub-Automatik.
+6. **Update der stabilen Instanz** (bewusst, durch Sie): Integrationsstand prüfen, B ausführen
+   (stabile AIDO dafür stoppen), dann in `AIDO-stable` `git fetch` + `git checkout <Commit>` +
+   `pip install .` + Neustart. **Rückweg:** vorheriger Commit, gleiche drei Befehle.
+
+## 5. Projektanweisungen (`CLAUDE.md`) – geprüft
+
+Mit einem Kanarienwort in einer `CLAUDE.md` belegt (positiver Gegentest mit Standard-Einstellungen
+erkennt es): **AIDOs Claude-Worker lädt die `CLAUDE.md` des Repositorys nicht** – weder mit
+`--restricted` (Sandbox-Projekte) noch mit `--setting-sources user`. Die Regeln für den
+menschlich gesteuerten Claude (z. B. „Commits erlaubt“) kollidieren also nicht. Der Worker hat
+ohnehin kein Git und keine Shell außer dem freigegebenen Test.
+
+Folge: Der Worker kennt AIDOs Coding- und Sicherheitsregeln aber auch nicht (kein `shell=True`,
+keine API-Schlüssel, pathlib, Tests im Mock-Modus …). Bis es dafür eine Funktion gibt (siehe
+Abschnitt 7, Entscheidung E3), sollten diese Regeln in Aufgabenbeschreibung und
+Akzeptanzkriterien stehen.
+
+## 6. Review-Mechanismus für die Eigenentwicklung
+
+- Codex als Reviewer arbeitet in Sandbox-Projekten ohne Dateizugriff und bekommt die geänderten
+  Dateien in den Prompt: **höchstens 60 000 Zeichen je Datei, 120 000 insgesamt**
+  (`scheduler._changed_file_contents`). `engine/scheduler.py` (92 KB) und `storage/engine.py`
+  (68 KB) sind damit **immer gekürzt**; das Ende sieht der Reviewer nur im Diff. Das ist die
+  wichtigste verbleibende Lücke.
+  Optionen: (a) die beiden Dateien in Module unter 60 KB teilen (beste Lösung, erste sinnvolle
+  Aufgabe für AIDO selbst, aber nur mit B vor der Übernahme); (b) Grenzen anheben (mehr
+  Kontingent je Review); (c) Claude als Reviewer (liest selbst, aber gleicher Anbieter wie der
+  Worker).
+- Review-Checkliste für AIDO-Aufgaben (in die Akzeptanzkriterien aufnehmen): keine neuen
+  `loopback`/`git_transport`-Marker ohne Begründung; keine Lockerung von Sandbox-Profil,
+  Loopback-Wächter, API-Schlüssel-Sperre oder Host/Origin-Prüfung; Tests im Mock-Modus.
+
+## 7. Was konkret noch geschehen muss (Reihenfolge)
+
+1. **Diesen Branch prüfen und übernehmen** (Ihre Entscheidung; enthält die Test-Trennung).
+2. **Stabile Instanz einrichten** (Abschnitt 4, Schritte 1–3; ca. 10 min, ohne Administratorrechte).
+3. **`config.yaml` ergänzen** (Abschnitt 4, Schritt 5) und das Entwicklungsprojekt in der stabilen
+   AIDO registrieren; Einstellungen wie angegeben.
+4. **Erste kleine, risikoarme Aufgabe** (z. B. Text- oder Doku-Änderung) als Probelauf, danach B
+   ausführen.
+5. Entscheidungen:
+   - **E1:** Dateigröße für den Codex-Reviewer – Teilung von `scheduler.py`/`storage/engine.py`
+     (empfohlen) oder Grenzen anheben.
+   - **E2:** B weiterhin manuell (empfohlen, bis WSL2 oder eine authentifizierte API vorhanden ist).
+   - **E3:** Ob AIDO ein Feld „Projektregeln für Agenten“ bekommen soll (von Ihnen gepflegt, in
+     AIDOs Einstellungen statt im Repository; landet in Worker- und Reviewer-Prompt).
+
+## Nachweis (26.10.2026)
+
+Siehe Abschnitt „Nachweis der Sandbox-Läufe“ in `IMPLEMENTATION_CHECKPOINT.md`.

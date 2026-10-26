@@ -55,7 +55,15 @@
       blocked. The result is shown in the GUI.
     - Sandboxed commands get TMP/TEMP/TMPDIR/HOME inside the (discarded) checkout and
       `GIT_CONFIG_NOSYSTEM=1`: the sandbox's own temp folder and Git's system config are not
-      readable/writable there, and the real profile must stay out of reach anyway.
+      readable/writable there, and the real profile must stay out of reach anyway. Measured
+      2026-10-26: the Codex sandbox replaces TMP/TEMP with its own (not writable) AppContainer
+      folder, so only TMPDIR and HOME arrive - Python honours TMPDIR, tools that read only
+      TEMP/TMP (e.g. Node's `os.tmpdir()`) cannot write temp files there.
+    - Known limits inside the sandbox (2026-10-26, see `docs/SELF_DEVELOPMENT.md`): no loopback,
+      hence no asyncio event loop on Windows (socketpair emulation hangs); MSYS2 programs such
+      as Git's `sh.exe` do not start (0xC0000142), hence no Git transport to local bare
+      repositories. Loopback stays blocked on purpose: AIDO's API on 127.0.0.1 has no
+      authentication against local processes.
     - Limits: the agent CLIs themselves (Claude Code, Codex) run with the user's rights and are
       constrained by their own permission systems, not by the OS sandbox. Codex 0.164 cannot
       restrict reads in `codex exec`; therefore Codex never executes anything for isolated

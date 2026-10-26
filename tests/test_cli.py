@@ -12,6 +12,8 @@ from aido import __version__
 from aido.cli import app
 from aido.doctor import CheckResult, Status
 
+from engine_helpers import SOURCES, own_sources_env
+
 runner = CliRunner()
 
 
@@ -102,13 +104,23 @@ def test_doctor_with_mocked_discovery_end_to_end(monkeypatch: pytest.MonkeyPatch
 
 
 def test_python_module_entry_point() -> None:
-    completed = subprocess.run(  # noqa: S603 - fixed argument list, no shell
-        [sys.executable, "-m", "aido", "--help"],
-        capture_output=True,
-        text=True,
-        timeout=60,
-        check=False,
+    env = own_sources_env()
+
+    def child(*args: str) -> subprocess.CompletedProcess[str]:
+        return subprocess.run(  # noqa: S603 - fixed argument list, no shell
+            [sys.executable, *args],
+            capture_output=True,
+            text=True,
+            timeout=60,
+            check=False,
+            env=env,
+        )
+
+    located = child("-c", "import aido; print(aido.__file__)")
+    assert Path(located.stdout.strip()).resolve() == SOURCES / "aido" / "__init__.py", (
+        located.stderr
     )
+    completed = child("-m", "aido", "--help")
     assert completed.returncode == 0, completed.stderr
     assert "doctor" in completed.stdout
 

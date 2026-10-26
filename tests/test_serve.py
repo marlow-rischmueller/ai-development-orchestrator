@@ -19,6 +19,8 @@ from typer.testing import CliRunner
 import aido.cli
 from aido.cli import app
 
+from engine_helpers import own_sources_env
+
 runner = CliRunner()
 
 
@@ -160,10 +162,13 @@ def _get_json(url: str) -> Any:
         return json.loads(response.read())
 
 
+@pytest.mark.loopback
 def test_real_server_serves_dashboard_and_stops(isolated_aido_env: Path) -> None:
     """Start ``aido serve`` as a real process on a loopback port, query it, stop it."""
     port = free_port()
-    env = {**os.environ, "AIDO_PORT": str(port), "AIDO_HOME": str(isolated_aido_env)}
+    env = own_sources_env(
+        {**os.environ, "AIDO_PORT": str(port), "AIDO_HOME": str(isolated_aido_env)}
+    )
     creationflags = subprocess.CREATE_NEW_PROCESS_GROUP if sys.platform == "win32" else 0
     proc = subprocess.Popen(  # noqa: S603 - fixed argument list, no shell
         [sys.executable, "-m", "aido", "serve"],

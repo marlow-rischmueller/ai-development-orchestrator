@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import shutil
 import subprocess
 import threading
@@ -21,6 +22,20 @@ from aido.storage import ProjectStore, initialize_database
 from aido.storage.engine import EngineStore
 
 TEST_COMMANDS = {"python-unittest": ("python", "-m", "unittest", "discover", "-v")}
+# This checkout's sources (pytest adds them via pythonpath = ["src"]).
+SOURCES = Path(__file__).resolve().parents[1] / "src"
+
+
+def own_sources_env(base: dict[str, str] | None = None) -> dict[str, str]:
+    """Environment for a child Python that must run this checkout's code.
+
+    pytest's ``pythonpath`` does not reach child processes; without this they would import
+    an editable install of another checkout (e.g. the stable AIDO) - or, in the sandbox,
+    nothing at all.
+    """
+    env = dict(os.environ if base is None else base)
+    env["PYTHONPATH"] = os.pathsep.join(p for p in (str(SOURCES), env.get("PYTHONPATH")) if p)
+    return env
 
 
 def git(repo: Path, *args: str) -> str:
@@ -139,6 +154,19 @@ class Env:
 
     def task(self, key: str):  # noqa: ANN201 - test helper
         return next(t for t in self.store.list_tasks(self.project_id) if t.key == key)
+
+    def tick_until(self, run_id: str, key: str, status: object, max_ticks: int = 200) -> None:
+        """Tick until task ``key`` reaches ``status``; fails (instead of spinning) otherwise.
+
+        With the fake clock a scheduled retry never becomes due, so an unexpected detour
+        (e.g. a Git error on a too long path) would otherwise loop forever.
+        """
+        for _ in range(max_ticks):
+            if self.task(key).status is status:
+                return
+            self.orchestrator.tick(run_id)
+        events = [f"{e.type}: {e.message[:200]}" for e in self.store.events(run_id=run_id)[-5:]]
+        raise AssertionError(f"{key} is {self.task(key).status}, not {status}; last: {events}")
 
 
 def make_env(
