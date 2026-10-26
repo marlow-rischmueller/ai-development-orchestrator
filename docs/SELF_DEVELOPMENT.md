@@ -57,8 +57,9 @@ Vollständiger Lauf der AIDO-Suite (ohne Browser-Test) in der verifizierten Sand
 der Tests, 2 Fehler**, danach keine Fortschritte mehr. Ohne Sandbox braucht die Suite etwa 6 Minuten.
 Vermutete Ursache für das Hängen: Tests mit FastAPI-`TestClient` brauchen intern eine
 Loopback-Verbindung, und die sperrt die Sandbox absichtlich (der unabhängige Reviewer hat dasselbe
-beobachtet). Teilläufe (`tests/test_quality.py`, `tests/test_checks.py`) liefen nach den
-Korrekturen an Temp/HOME/Git durch.
+beobachtet). In Teilläufen (`tests/test_quality.py`, `tests/test_checks.py`) funktionierten
+Temp-Verzeichnis, HOME und Git nach den Korrekturen. Dort verbliebene Fehler kamen von zu langen
+Pfaden im sehr tiefen Probe-Ordner; einen vollständig grünen Teillauf gibt es noch nicht.
 
 Nächste Schritte: API-Tests für den Sandbox-Befehl ausklammern oder hinter eine Markierung legen,
 die zwei Fehler untersuchen, Laufzeit messen. Erst danach gilt Punkt 1 als erfüllt.
