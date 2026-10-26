@@ -224,7 +224,8 @@ function coverageLine(review) {
   }
   if (review.context_complete === false) parts.push(`Reviewer: Kontext unvollständig (${review.missing_context.join(", ") || "ohne Angabe"})`);
   else if (review.context_complete === true) parts.push("Reviewer: Kontext ausreichend");
-  return el("p", { class: review.fully_covered ? "muted small" : "warn small", text: "Prüfumfang: " + parts.join(" · ") + (review.fully_covered ? "" : " – zählt nicht als Freigabe") });
+  const doubtful = review.verdict === "approved" && !review.fully_covered;
+  return el("p", { class: doubtful ? "warn small" : "muted small", text: "Prüfumfang: " + parts.join(" · ") + (doubtful ? " – zählt nicht als Freigabe" : "") });
 }
 
 function routingBox(task, data, editable) {

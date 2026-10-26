@@ -82,6 +82,7 @@ class MockReviewer:
                 f"mock review of {request.sha[:12]}: changes requested",
                 (finding,),
                 observed_model="mock",
+                context_complete=True,
             )
         checks = tuple(self.requested_checks) + tuple(_CHECK.findall(request.description))
         incomplete = _INCOMPLETE.search(request.description)
