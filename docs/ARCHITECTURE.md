@@ -165,3 +165,32 @@ restricted tools; Codex agents never execute code for isolated projects.
 The gate trusts AIDO's database and Git, not agent prose. A process running as the same OS user
 could modify both; this is documented, not prevented. The agent CLIs themselves run with the
 user's rights.
+
+## Expansion phase 5: rules, review coverage, routing, updater
+
+| Module | Responsibility |
+|---|---|
+| `aido/agents/rules.py` | user-approved project rules per role, conflict hints, repository files for analysis only |
+| `aido/engine/review_context.py` | review material: every diff mandatory, enclosing functions + referenced helpers of large files (Python `ast`), outline, coverage record, reload of requested context |
+| `aido/engine/routing.py` | model/effort choice inside the user's provider: task profile, strength ladder, floors, bounds, quota |
+| `aido/engine/learning.py` | outcomes per task episode, Wilson-bound rules (raise/lower/take back), `RoutingService` for scheduler and planner |
+| `aido/storage/routing.py` | `routing_outcomes`, `routing_rules`, per-task exceptions (migration 6) |
+| `aido/updater/` | stable installation: launcher (stdlib), release trust rules, version preparation, update/rollback service, release gates |
+| `aido/web/agents_api.py`, `update_api.py` | rules, routing and update endpoints |
+
+**Review gate (extended):** an approval of commit H counts only if the review carries AIDO's
+coverage record with `complete = true` and the reviewer stated `context_complete = true` without
+naming missing parts. Older reviews without a record are repeated.
+
+**Strength ladder:** one scale for both CLIs - (light/standard/frontier model) x effort, levels
+0-6. Tiers come from the CLI's own model description (Codex) or the model family (Claude,
+adjustable via `model_tiers`). Workers start at "standard, high" for normal tasks, one level
+lower/higher for small/large ones; reviews of risky work never go below level 3. Learned offsets
+(+-2) apply per role/provider/task class to automatic choices only.
+
+**Why rules and not an AI router:** the choice is made before every call; an extra model call
+would cost more than most misroutings, and deterministic rules are explainable and testable.
+
+**Updater:** versions side by side (`<root>/versions/<tag>` with own venv); the running server
+prepares the next version, then exits with code 75; the stdlib launcher snapshots the data,
+switches, health-checks and rolls back. See `docs/UPDATER.md`.

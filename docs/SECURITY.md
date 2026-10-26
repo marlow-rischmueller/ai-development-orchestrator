@@ -102,3 +102,29 @@
     credential assignments (`*_PASSWORD=...`), passwords in URLs, the project folder, the home
     directory and other user-profile paths are replaced. This is pattern-based; the documents
     say so and ask the user to check before sharing.
+17. Project rules (`aido/agents/rules.py`, phase 5): the only project-specific instructions an
+    agent receives are the rules the user wrote and saved in AIDO (frozen per run and per plan).
+    Repository files (`CLAUDE.md`, `AGENTS.md`, ...) are shown for analysis only. Codex is started
+    with `-c project_doc_max_bytes=0` so it does not load `AGENTS.md` itself; AIDO's restricted
+    Claude command line does not load `CLAUDE.md` (both verified live with canary files and a
+    positive control). Rules cannot widen permissions: tools, sandbox, Git and network limits are
+    enforced by the command lines; lines that ask for forbidden things are flagged before saving.
+18. Review coverage (`aido/engine/review_context.py`): every changed file's diff is mandatory; a
+    change whose diffs exceed the limit, or that contains non-media binary or unreadable files,
+    is blocked without a review call. Reviews record what was shown; an approval counts only
+    with AIDO's complete coverage record and the reviewer's explicit `context_complete` (one
+    reload of requested context per commit). Reload paths are repository-relative and literal.
+19. Model routing (`aido/engine/routing.py`, `learning.py`): the provider of every role is the
+    user's setting and is never changed automatically; without a usable model of that provider
+    the run pauses (`needs_user`). Reviews of risky work never go below a floor level. Learning
+    uses only AIDO's own measured results of real runs with automatic choices; every rule change
+    is recorded and resettable. No extra model calls.
+20. Updater (`aido/updater/`, `docs/UPDATER.md`): only annotated `v*` tags in the release branch
+    with a release-gate record for exactly that commit and a matching code version (optional
+    signature check) are offered; sources are https URLs or local paths from `config.yaml` only.
+    The fetched repository runs with hooks disabled; nothing from it is executed except the
+    installed version itself after its preparation. The database is snapshotted by the launcher
+    after the old server exited; a new version that does not answer its health check with its
+    own version is stopped and the snapshot restored. Updates are refused while work is in
+    flight. The update endpoints are loopback-only like all others (Host/Origin guard); a local
+    process could start an update, but only to a released version.
