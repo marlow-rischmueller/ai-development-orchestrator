@@ -19,7 +19,10 @@ export function leave() {
 
 export async function refresh() {
   if (!root || !state.projectId) return;
-  const data = await api(`/api/projects/${state.projectId}/git`);
+  const [data, points] = await Promise.all([
+    api(`/api/projects/${state.projectId}/git`),
+    api(`/api/projects/${state.projectId}/checkpoints`),
+  ]);
   if (!root) return;
   const runs = data.runs.map((run) => el("tr", {},
     el("td", { text: run.run_id }),
@@ -43,6 +46,7 @@ export async function refresh() {
       help("AIDO entwickelt jede Aufgabe auf einem eigenen Branch (aido/task/…). Nach bestandenen Tests und unabhängigem Review wird der geprüfte Commit in den Integrationsbranch des Runs übernommen (aido/integration/…), auf dem die nächsten Aufgaben aufbauen. Der Basis-Branch (z. B. main) bleibt unverändert, bis Sie die Übernahme bestätigen oder sie in den Einstellungen ausdrücklich automatisch erlauben. Übernommen wird nur als Fast-Forward: der neue Stand ist exakt der getestete und geprüfte Commit.")),
     el("section", { class: "card" }, el("h2", { text: "Runs und Integrationsstände" }),
       data.runs.length ? el("table", { class: "table" }, el("thead", {}, el("tr", {}, ...["Run", "Integrationsbranch", "Aufgaben", "Status", "Abschluss"].map((h) => el("th", { text: h })))), el("tbody", {}, ...runs)) : emptyState("Noch keine Runs.")),
+    checkpointCard(points),
     el("section", { class: "card", id: "github-card" }, el("h2", { text: "GitHub" }),
       el("p", { class: "muted small", text: "Optional. Alle Aktionen laufen ohne KI-Aufruf mit Ihrer eigenen gh-/Git-Anmeldung; AIDO pusht nie mit Force und löscht nichts auf GitHub." }),
       button("GitHub-Stand abfragen", () => loadGitHub(data), "ghost small")),
@@ -50,6 +54,58 @@ export async function refresh() {
       el("p", { class: "muted small", text: "Gelöscht werden nur AIDO-eigene Branches, deren Commits vollständig im Basis- oder einem Integrationsbranch enthalten sind. Nicht integrierte Versuche, laufende Aufgaben und alles außerhalb von aido/* bleiben unberührt. Prüfnachweise bleiben in AIDO gespeichert." }),
       data.branches.length ? el("table", { class: "table" }, el("thead", {}, el("tr", {}, ...["", "Branch", "Art", "Empfehlung", "Grund"].map((h) => el("th", { text: h })))), el("tbody", {}, ...branchRows)) : emptyState("Keine AIDO-Branches vorhanden."),
       cleanable.length ? button(`Ausgewählte löschen`, () => cleanup(checks), "danger") : null));
+}
+
+function checkpointCard(points) {
+  const last = points.last_verified;
+  const runs = points.runs.filter((r) => r.checkpoints.length > 1);
+  return el("section", { class: "card" }, el("h2", { text: "Geprüfte Checkpoints" }),
+    el("p", {}, last ? `Letzter geprüfter Stand: ${last.label} (${short(last.sha)}, Run ${last.run_id}) – Tests ${Object.entries(last.tests).map(([k, v]) => `${k}: ${v}`).join(", ")}, Review ${last.review}.` : "Noch kein geprüfter Stand."),
+    help("Ein Checkpoint ist ein Commit, den AIDO selbst getestet und unabhängig geprüft hat. Zurücksetzen geht nur für den zuletzt beendeten Run; der bisherige Stand bleibt als Sicherung erhalten, und die betroffenen Aufgaben kommen zurück in die Warteschlange. Basis-Branch und Arbeitskopie bleiben unverändert."),
+    ...runs.map((run) => el("details", {}, el("summary", { text: `Run ${run.run_id} (${run.checkpoints.length - 1} geprüfte Aufgabe(n))` }),
+      el("ol", { class: "small" }, ...run.checkpoints.map((p) => el("li", {},
+        `${p.label} `, el("code", { text: short(p.sha) }),
+        p.current ? chip("aktuell", "progress") : null,
+        p.in_base ? chip("im Basis-Branch", "success") : null,
+        p.kind === "task" && !p.verified ? chip("Nachweis unvollständig", "error") : null,
+        run.restorable && !p.current && !p.in_base ? button("Hierher zurücksetzen", () => restore(run, p), "ghost small") : null))),
+      run.finalizations.some((f) => f.status === "done") ? button("Letzte Übernahme rückgängig machen", () => undoFinalize(run), "ghost small") : null)));
+}
+
+async function restore(run, point) {
+  let preview;
+  try {
+    preview = await post(`/api/runs/${run.run_id}/restore/preview`, { sha: point.sha });
+  } catch (error) {
+    toast(error.message, "error");
+    return;
+  }
+  const ok = await confirmDialog({ title: "Auf diesen Checkpoint zurücksetzen?", body: preview.explain, confirm: "Zurücksetzen", danger: true });
+  if (!ok) return;
+  try {
+    const result = await post(`/api/runs/${run.run_id}/restore`, { sha: point.sha, expected_head: preview.from_sha, confirm: true });
+    toast(`Zurückgesetzt; neu eingeplant: ${result.requeued.join(", ")}. Sicherung: ${result.backup}`, "success");
+    await refresh();
+  } catch (error) {
+    toast(error.message, "error");
+  }
+}
+
+async function undoFinalize(run) {
+  const ok = await confirmDialog({
+    title: "Übernahme rückgängig machen?",
+    body: ["Der Zielbranch (z. B. main) wird auf den Stand vor der Übernahme zurückgesetzt – nur wenn er noch genau auf dem übernommenen Stand steht. Ist er ausgecheckt, bleiben Ihre lokalen Änderungen erhalten oder AIDO bricht ab. Bereits gepushte Stände auf GitHub bleiben unverändert."],
+    confirm: "Rückgängig machen",
+    danger: true,
+  });
+  if (!ok) return;
+  try {
+    const result = await post(`/api/runs/${run.run_id}/finalize/undo`, { confirm: true });
+    toast(`${result.target_branch} steht wieder auf ${short(result.to_sha)}.`, "success");
+    await refresh();
+  } catch (error) {
+    toast(error.message, "error");
+  }
 }
 
 const RELATION_TONE = { aktuell: "success", "lokal neuer – Push möglich": "warning", "nicht auf GitHub": "neutral" };

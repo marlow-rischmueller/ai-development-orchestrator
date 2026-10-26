@@ -37,6 +37,20 @@ export async function refresh(force = false) {
   if (force) await showReport(selected);
 }
 
+function efficiencyList(e) {
+  const pct = (v) => (v === null || v === undefined ? "noch keine Aussage" : `${Math.round(v * 100)} %`);
+  const val = (v, unit = "") => (v === null || v === undefined ? "–" : `${number(v)}${unit}`);
+  return el("div", {},
+    el("ul", {},
+      el("li", { text: `Abgeschlossen: ${e.completed} von ${e.tasks} (${pct(e.completion_rate)}), blockiert: ${e.blocked}` }),
+      el("li", { text: `Ohne Korrektur freigegeben: ${pct(e.first_pass_rate)} · Korrekturrunden: ${e.correction_rounds} · technische Wiederholungen: ${e.technical_retries}` }),
+      el("li", { text: `Zeit je Aufgabe (Median): ${val(e.median_minutes_per_task, " min")} · Agentenaufrufe je Aufgabe: ${val(e.calls_per_completed_task)} · doppelte Reviews: ${e.repeated_reviews}` }),
+      el("li", { text: e.reported_calls ? `Tokens je abgeschlossener Aufgabe: ${val(e.tokens_per_completed_task)} (Cache-Anteil der Eingabe ${pct(e.cache_share)})` : "Tokens: von den CLIs nicht gemeldet" }),
+      el("li", { text: `Limit-Pausen: ${e.limit_pauses} (vorsorglich: ${e.precaution_pauses})` }),
+      ...e.blocked_reasons.map((b) => el("li", { class: "warn", text: `${b.key} blockiert: ${b.reason}` }))),
+    el("p", { class: "muted small", text: e.note }));
+}
+
 async function showReport(runId) {
   const report = await api(`/api/runs/${runId}/report`);
   if (!root) return;
@@ -68,5 +82,6 @@ async function showReport(runId) {
     section("Verbrauch", el("p", { text: report.usage.reported
       ? `${number(report.usage.input_tokens + report.usage.cached_input_tokens)} Eingabe-Tokens (davon ${number(report.usage.cached_input_tokens)} aus dem Cache), ${number(report.usage.output_tokens)} Ausgabe-Tokens; ${report.counts.worker_calls} Worker- und ${report.counts.review_calls} Review-Aufrufe, ${report.counts.test_runs} Testläufe.`
       : "Nicht verfügbar – die CLIs haben keine Tokenzahlen gemeldet." }), el("p", { class: "muted small", text: report.cost_note })),
+    report.efficiency && report.efficiency.tasks ? section("Effizienz", efficiencyList(report.efficiency)) : null,
     technical() ? section("Technischer Anhang", el("ol", { class: "mono small" }, ...report.events.map((e) => el("li", { text: `${e.at} ${e.type} ${e.message}` })))) : null);
 }

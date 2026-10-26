@@ -316,6 +316,13 @@ def describe(event: Event, task_key: str | None = None, task_title: str = "") ->
         tone = "success"
     elif t == "user_message":
         text = f"Ihre Nachricht an {key} wurde gespeichert"
+    elif t == "checkpoint_restored":
+        tasks = ", ".join(p.get("tasks") or [])
+        text = (
+            f"Auf geprüften Checkpoint {str(p.get('to_sha', ''))[:10]} zurückgesetzt – "
+            f"neu eingeplant: {tasks or '–'} (Sicherung: {p.get('backup', '–')})"
+        )
+        tone = "warning"
     elif t == "github_pr":
         action = "angelegt" if p.get("action") == "created" else "aktualisiert"
         auto = " (automatisch)" if p.get("automatic") else ""

@@ -46,6 +46,7 @@ from aido.agents.base import (
 from aido.agents.limits import backoff_delay
 from aido.agents.process import LaunchError, api_key_violations, resolve_command
 from aido.engine.gate import GateDecision, dedupe, evaluate_gate
+from aido.engine.quality import check_task, duplicate_issue, near_duplicates
 from aido.engine.quota import QuotaPause, precaution
 from aido.engine.testrun import SandboxedTestRunner, TestRunner, summarize_output
 from aido.engine.window import next_window_start, within_window
@@ -77,6 +78,14 @@ MAX_PLAUSIBLE_RESET = timedelta(days=8)
 REQUIRED_ROLES = {"single-review": ("reviewer",)}
 SELF_TEST_COMMAND = ("aido", "sandbox-test")
 SELF_TEST_ENV = "AIDO_SANDBOX_SPEC"
+
+
+class QualityStop(Exception):
+    """Queued tasks look too large or have no acceptance criteria; the user may confirm once."""
+
+    def __init__(self, message: str, tasks: list[dict[str, Any]]) -> None:
+        super().__init__(message)
+        self.tasks = tasks
 
 
 class RunStartError(Exception):
@@ -165,11 +174,64 @@ class Orchestrator:
 
     # --- run lifecycle (called from API/CLI) -------------------------------
 
-    def start_run(self, project_id: str, limits: RunLimits | None = None) -> Run:
+    def quality_report(self, project_id: str) -> list[dict[str, Any]]:
+        """Quality hints for the tasks a run would work on (queued), without a model call."""
+        queued = [t for t in self.store.list_tasks(project_id) if t.status is TaskStatus.QUEUED]
+        similar = near_duplicates(
+            [(t.key, t.title) for t in queued],
+            [
+                (t.key, t.title)
+                for t in self.store.list_tasks(project_id)
+                if t.status not in (TaskStatus.QUEUED, TaskStatus.CANCELLED)
+            ],
+        )
+        report = []
+        for task in queued:
+            _, marker, listed = task.description.partition("Relevante Dateien:")
+            files = len([f for f in listed.split(",") if f.strip()]) if marker else 0
+            found = check_task(task.title, task.description, task.acceptance, relevant_files=files)
+            if task.key in similar:
+                found.append(duplicate_issue(similar[task.key]))
+            if found:
+                report.append(
+                    {
+                        "key": task.key,
+                        "title": task.title,
+                        "issues": [
+                            {"code": q.code, "level": q.level, "message": q.message} for q in found
+                        ],
+                    }
+                )
+        return report
+
+    def start_run(
+        self,
+        project_id: str,
+        limits: RunLimits | None = None,
+        *,
+        accept_quality_warnings: bool = False,
+    ) -> Run:
         limits = limits or RunLimits()
         settings, version = self.store.get_settings(project_id)
         project_path = Path(self.store.project_path(project_id))
         self._preflight(settings, project_path)
+        # Protects the subscription quota, so only for real agents (mock runs cost nothing).
+        if settings.agent_mode == "real" and not accept_quality_warnings:
+            stops = [
+                t
+                for t in self.quality_report(project_id)
+                if any(i["level"] == "stop" for i in t["issues"])
+            ]
+            if stops:
+                raise QualityStop(
+                    "Vor dem Start bitte prüfen: "
+                    + "; ".join(
+                        f"{t['key']}: "
+                        + " ".join(i["message"] for i in t["issues"] if i["level"] == "stop")
+                        for t in stops
+                    ),
+                    stops,
+                )
         if self.store.open_run_for_project(project_id) is not None:
             raise RunStartError(
                 "Für dieses Projekt läuft bereits ein Run. Beenden oder schließen Sie ihn zuerst."
@@ -306,6 +368,7 @@ class Orchestrator:
 
     def recover(self) -> None:
         """After a scheduler restart: calls left running were interrupted by the crash."""
+        self._heal_worktrees()
         for call in self.store.interrupt_running_calls(self._clock()):
             try:
                 task = self.store.get_task(call.task_id)
@@ -324,6 +387,35 @@ class Orchestrator:
                 run_id=call.run_id,
                 task_id=call.task_id,
             )
+
+    def _heal_worktrees(self, max_age_seconds: float = 600) -> list[str]:
+        """Remove stale Git ``index.lock`` files left by a killed process - AIDO's own only.
+
+        Only worktrees below AIDO's data directory qualify (task worktrees and frozen
+        checkouts); the user's repository is never touched. A lock younger than
+        ``max_age_seconds`` may belong to a running Git and stays.
+        """
+        healed: list[str] = []
+        root = self.data_dir.resolve()
+        now = time.time()
+        # Task worktrees: worktrees/<project>/<name>; frozen checkouts: checkouts/<task>/<name>.
+        markers = [*root.glob("worktrees/*/*/.git"), *root.glob("checkouts/*/*/.git")]
+        for marker in markers:
+            if not marker.is_file():
+                continue
+            text = marker.read_text(encoding="utf-8", errors="replace").strip()
+            if not text.startswith("gitdir:"):
+                continue
+            lock = Path(text.removeprefix("gitdir:").strip()) / "index.lock"
+            try:
+                if now - lock.stat().st_mtime < max_age_seconds:
+                    continue
+                lock.unlink()
+            except OSError:
+                continue
+            healed.append(str(marker.parent))
+            logger.warning("removed stale git lock of AIDO worktree %s", marker.parent)
+        return healed
 
     # --- scheduling ----------------------------------------------------------
 

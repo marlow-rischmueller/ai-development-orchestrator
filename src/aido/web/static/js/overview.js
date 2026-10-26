@@ -283,7 +283,20 @@ function startForm(overview) {
     if (maxTasks.value) limits.max_tasks = Number(maxTasks.value);
     if (maxMinutes.value) limits.max_duration_minutes = Number(maxMinutes.value);
     try {
-      const run = await post(`/api/projects/${state.projectId}/runs`, { limits });
+      let run;
+      try {
+        run = await post(`/api/projects/${state.projectId}/runs`, { limits });
+      } catch (error) {
+        if (!error.body?.quality) throw error;
+        const ok = await confirmDialog({
+          title: "Aufgaben vor dem Start prüfen?",
+          body: [...error.body.quality.map((t) => `${t.key} „${t.title}“: ${t.issues.map((i) => i.message).join(" ")}`),
+            "Sie können die Aufgaben im Board bearbeiten (kleiner schneiden, Kriterien ergänzen) oder trotzdem starten."],
+          confirm: "Trotzdem starten",
+        });
+        if (!ok) return;
+        run = await post(`/api/projects/${state.projectId}/runs`, { limits, accept_quality_warnings: true });
+      }
       toast(`Run ${run.id} gestartet.`, "success");
       await refresh();
     } catch (error) {

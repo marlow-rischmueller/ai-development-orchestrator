@@ -23,14 +23,15 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from aido.agents.process import redact
 from aido.agents.transcript import entries_for
-from aido.engine import backlog
+from aido.engine import backlog, checkpoints
+from aido.engine.checkpoints import RestoreError
 from aido.engine.finalize import FinalizeError, cleanup, finalize_run, git_overview
 from aido.engine.github import GitHubService, RemoteError
 from aido.engine.narrative import STATE_LABELS, describe, harness, reason_de
 from aido.engine.overview import agent_lanes, attention, board, quota, usage_totals
 from aido.engine.planning import PlanningService
 from aido.engine.report import build_report, render_markdown
-from aido.engine.scheduler import Orchestrator, RunStartError
+from aido.engine.scheduler import Orchestrator, QualityStop, RunStartError
 from aido.engine.service import LEASE_SCOPE, SchedulerService
 from aido.git.repo import GitError
 from aido.models import (
@@ -155,6 +156,8 @@ class RunIn(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     limits: RunLimits = Field(default_factory=RunLimits)
+    # The user saw the quality hints (too large, no acceptance criteria) and starts anyway.
+    accept_quality_warnings: bool = False
 
 
 class MessageIn(BaseModel):
@@ -201,6 +204,20 @@ class GitHubActionIn(BaseModel):
 
     confirm: bool = False
     expected_sha: str | None = Field(default=None, pattern=r"^[0-9a-f]{40}$")
+
+
+class RestoreIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    sha: str = Field(pattern=r"^[0-9a-f]{40}$")
+    expected_head: str | None = Field(default=None, pattern=r"^[0-9a-f]{40}$")
+    confirm: bool = False
+
+
+class ConfirmIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    confirm: bool = False
 
 
 class CleanupIn(BaseModel):
@@ -409,7 +426,7 @@ def engine_router(
                 return _error(409, reason_de(str(exc)) or str(exc))
             except ValidationFailed as exc:
                 return _error(422, str(exc))
-            except RemoteError as exc:
+            except (RemoteError, RestoreError) as exc:
                 return _error(409, str(exc))
             except GitError as exc:
                 return _error(502, f"Git-Fehler: {exc}")
@@ -887,9 +904,24 @@ def engine_router(
     def start_run(project_id: str, payload: RunIn | None = None) -> Any:
         if not store.project_exists(project_id):
             return _error(404, "Projekt nicht gefunden.")
-        run = orchestrator.start_run(project_id, (payload or RunIn()).limits)
+        payload = payload or RunIn()
+        try:
+            run = orchestrator.start_run(
+                project_id,
+                payload.limits,
+                accept_quality_warnings=payload.accept_quality_warnings,
+            )
+        except QualityStop as exc:
+            return _error(409, str(exc), quality=exc.tasks)
         wake()
         return run_out(run)
+
+    @router.get("/projects/{project_id}/quality", response_model=None)
+    @guard
+    def task_quality(project_id: str) -> Any:
+        if not store.project_exists(project_id):
+            return _error(404, "Projekt nicht gefunden.")
+        return {"tasks": orchestrator.quality_report(project_id)}
 
     @router.get("/runs/{run_id}", response_model=None)
     @guard
@@ -1072,6 +1104,40 @@ def engine_router(
         if not payload.confirm:
             return _error(422, "Bitte das Aufräumen ausdrücklich bestätigen.")
         return {"results": cleanup(orchestrator, project_id, payload.branches)}
+
+    # --- checkpoints and restoring (no model calls) ------------------------------------
+
+    @router.get("/projects/{project_id}/checkpoints", response_model=None)
+    @guard
+    def project_checkpoints(project_id: str) -> Any:
+        if not store.project_exists(project_id):
+            return _error(404, "Projekt nicht gefunden.")
+        return checkpoints.overview(orchestrator, project_id)
+
+    @router.post("/runs/{run_id}/restore/preview", response_model=None)
+    @guard
+    def restore_preview(run_id: str, payload: RestoreIn) -> Any:
+        return checkpoints.restore_preview(orchestrator, run_id, payload.sha)
+
+    @router.post("/runs/{run_id}/restore", response_model=None)
+    @guard
+    def restore(run_id: str, payload: RestoreIn) -> Any:
+        if not payload.confirm or payload.expected_head is None:
+            return _error(422, "Bitte das Zurücksetzen nach der Vorschau ausdrücklich bestätigen.")
+        return checkpoints.restore(
+            orchestrator,
+            run_id,
+            payload.sha,
+            confirm=True,
+            expected_head=payload.expected_head,
+        )
+
+    @router.post("/runs/{run_id}/finalize/undo", response_model=None)
+    @guard
+    def undo_finalize(run_id: str, payload: ConfirmIn) -> Any:
+        if not payload.confirm:
+            return _error(422, "Bitte das Rückgängigmachen ausdrücklich bestätigen.")
+        return checkpoints.undo_finalize(orchestrator, run_id, confirm=True)
 
     # --- GitHub (optional; no model calls, the user's own gh/Git login) --------------
 

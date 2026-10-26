@@ -376,6 +376,54 @@ class EngineStore:
             )
         return self.get_task(task_id)
 
+    def restore_run_checkpoint(
+        self,
+        run_id: str,
+        sha: str,
+        task_ids: Sequence[str],
+        *,
+        message: str,
+        payload: Mapping[str, Any],
+        now: datetime | None = None,
+    ) -> None:
+        """Record a restored integration checkpoint: run and undone tasks in one transaction."""
+        now = now or utcnow()
+        with self._tx() as conn:
+            row = conn.execute("SELECT project_id FROM runs WHERE id = ?", (run_id,)).fetchone()
+            if row is None:
+                raise NotFoundError("run not found")
+            conn.execute(
+                "UPDATE runs SET integration_sha = ?, updated_at = ? WHERE id = ?",
+                (sha, _ts(now), run_id),
+            )
+            for task_id in task_ids:
+                self._set_task(
+                    conn,
+                    task_id,
+                    {
+                        "status": TaskStatus.QUEUED.value,
+                        "correction_rounds": 0,
+                        "technical_retries": 0,
+                        "run_id": None,
+                        "branch": None,
+                        "worktree_path": None,
+                        "base_sha": None,
+                        "head_sha": None,
+                        "integrated_sha": None,
+                        "feedback_json": None,
+                        "status_reason": f"undone by restoring checkpoint {sha[:12]}",
+                    },
+                    now,
+                    allow_status=True,
+                )
+            self._insert_event(
+                conn,
+                row["project_id"],
+                run_id,
+                None,
+                EventIn("checkpoint_restored", message, payload=payload),
+            )
+
     def cancel_task(self, task_id: str, now: datetime | None = None) -> Task:
         now = now or utcnow()
         with self._tx() as conn:

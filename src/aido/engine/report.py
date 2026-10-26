@@ -16,6 +16,7 @@ from typing import Any
 from zoneinfo import ZoneInfo
 
 from aido.agents.process import redact
+from aido.engine.metrics import efficiency, efficiency_lines
 from aido.engine.narrative import (
     STATE_LABELS,
     TASK_LABELS,
@@ -254,6 +255,7 @@ def build_report(
         "git": git_state,
         "finalizations": store.finalizations(run_id),
         "summary": summary,
+        "efficiency": efficiency(store, [run]),
         "next_steps": next_steps,
         "problems": problems,
         "timeline": timeline,
@@ -398,6 +400,8 @@ def render_markdown(report: dict[str, Any]) -> str:
     else:
         lines.append("- nicht verfügbar (keine Angaben der CLIs)")
     lines.append(f"- Hinweis: {report['cost_note']}")
+    if report.get("efficiency"):
+        lines += ["", "## Effizienz", "", *efficiency_lines(report["efficiency"])]
     checkpoint = report.get("checkpoint") or {}
     lines += [
         "",

@@ -30,6 +30,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass, field
 from typing import Any
 
+from aido.engine.quality import check_task, duplicate_issue, near_duplicates
 from aido.models import DONE_TASK_STATUSES, Task, TaskStatus
 
 MAX_TITLE = 200
@@ -70,6 +71,8 @@ class Item:
     priority: int = 100
     depends_on: list[str] = field(default_factory=list)
     line: int | None = None
+    size: str | None = None  # planner estimate S/M/L
+    relevant_files: int = 0
 
 
 @dataclass(frozen=True)
@@ -326,15 +329,6 @@ def preview(items: list[Item], issues: list[Issue], existing: Sequence[Task]) ->
                 )
             )
         refs[key] = item
-        if not item.acceptance.strip():
-            issues.append(
-                Issue(
-                    "warning",
-                    f"{_where(item)}: keine Akzeptanzkriterien. Ohne prüfbare Kriterien sind "
-                    "Korrekturrunden wahrscheinlicher.",
-                    item.index,
-                )
-            )
     seen_titles: dict[str, int] = {}
     duplicates: dict[int, str] = {}
     for item in items:
@@ -359,6 +353,30 @@ def preview(items: list[Item], issues: list[Issue], existing: Sequence[Task]) ->
             )
         else:
             seen_titles[norm] = item.index
+    # Quality hints without a model call (too large, vague, near-duplicates).
+    quality: dict[int, list[dict[str, str]]] = {}
+    similar = near_duplicates(
+        [(str(i.index), i.title) for i in items if i.index not in duplicates],
+        [(t.key, t.title) for t in existing if t.status is not TaskStatus.CANCELLED],
+    )
+    labels = {str(i.index): f"Aufgabe {i.index + 1}" for i in items}
+    for item in items:
+        if item.index in duplicates:
+            continue
+        found = check_task(
+            item.title,
+            item.description,
+            item.acceptance,
+            size=item.size,
+            relevant_files=item.relevant_files,
+        )
+        if str(item.index) in similar:
+            found.append(duplicate_issue([labels.get(s, s) for s in similar[str(item.index)]]))
+        quality[item.index] = [
+            {"code": q.code, "level": q.level, "message": q.message} for q in found
+        ]
+        for q in found:
+            issues.append(Issue("warning", f"{_where(item)}: {q.message}", item.index))
     created = [i for i in items if i.index not in duplicates]
     new_keys = dict(
         zip([i.index for i in created], _next_keys(existing, len(created)), strict=True)
@@ -424,6 +442,7 @@ def preview(items: list[Item], issues: list[Issue], existing: Sequence[Task]) ->
                 "acceptance": item.acceptance,
                 "key": new_keys.get(item.index),
                 "duplicate_of": duplicates.get(item.index),
+                "quality": quality.get(item.index, []),
                 "depends_on": deps,
                 "state": (
                     "übersprungen (Dublette)"
@@ -529,6 +548,8 @@ def items_from_plan(plan: dict[str, Any]) -> tuple[list[Item], list[Issue]]:
                 acceptance=str(task.get("acceptance") or ""),
                 priority=priority,
                 depends_on=[str(d) for d in task.get("depends_on") or []],
+                size=str(task.get("size")) if task.get("size") in ("S", "M", "L") else None,
+                relevant_files=len(files),
             )
         )
     return items, issues
