@@ -54,6 +54,20 @@ def release(version: str, mutate=None, note: str = "") -> None:
     say(f"released v{version} at {sha[:10]}")
 
 
+def add_migration(name: str) -> None:
+    """Append a migration to the test version (schema +1)."""
+    import re
+    db = SOURCE / "src" / "aido" / "storage" / "database.py"
+    text = db.read_text(encoding="utf-8")
+    new, count = re.subn(
+        r"\)(\r?\n)SCHEMA_VERSION = len\(MIGRATIONS\)",
+        lambda m: f'    ("CREATE TABLE {name} (x INTEGER)",),{m.group(1)}){m.group(1)}SCHEMA_VERSION = len(MIGRATIONS)',
+        text,
+    )
+    assert count == 1
+    db.write_text(new, encoding="utf-8")
+
+
 def health() -> str | None:
     try:
         with urllib.request.urlopen(f"{URL}/api/health", timeout=2) as r:
@@ -83,14 +97,14 @@ def api(path: str, payload=None, method=None):
 def main() -> None:
     SHOTS.mkdir(parents=True, exist_ok=True)
     if BASE.exists():
-        shutil.rmtree(BASE)
+        shutil.rmtree(BASE, onexc=lambda f, p, e: (os.chmod(p, 0o700), f(p)))
     BASE.mkdir()
     subprocess.run(["git", "clone", "-q", "--no-hardlinks", str(DEV), str(SOURCE)], check=True)
     git(SOURCE, "checkout", "-q", "-B", "main", "HEAD")
     git(SOURCE, "config", "user.name", "AIDO Test")
     git(SOURCE, "config", "user.email", "test@example.invalid")
     release("0.5.0", note="Erste stabile Testversion.")
-    release("0.5.1", note="Zweite Testversion: kleine Verbesserung.")
+    release("0.5.1", lambda: add_migration("e2e_marker_v051"), note="Zweite Testversion mit Datenbank-Migration.")
     HOME.mkdir()
     (HOME / "config.yaml").write_text(f"port: {PORT}\n", encoding="utf-8")
     env = {**os.environ, "AIDO_HOME": str(HOME)}
@@ -149,11 +163,20 @@ def main() -> None:
 
             # 2. a broken release appears later: automatic rollback to 0.5.1
             def break_serve():
+                import re
+                add_migration("e2e_marker_v052")
                 cli = SOURCE / "src" / "aido" / "cli.py"
                 text = cli.read_text(encoding="utf-8")
-                text = text.replace('    try:\n        config = load_config()\n', '    raise SystemExit("defekte Testversion")\n    try:\n        config = load_config()\n', 1)
+                # Fails only AFTER the database was migrated by this version.
+                text, count = re.subn(
+                    r"(\n(\s+)orchestrator = build_orchestrator\(config, paths, database\)\r?\n)",
+                    lambda m: m.group(1) + m.group(2) + 'raise SystemExit("defekte Testversion nach Migration")\n',
+                    text,
+                    count=1,
+                )
+                assert count == 1
                 cli.write_text(text, encoding="utf-8")
-            release("0.5.2", break_serve, note="Defekte Testversion: Server startet nicht.")
+            release("0.5.2", break_serve, note="Defekte Testversion: migriert die Datenbank, startet dann nicht.")
             api(f"/api/projects/{project['id']}/tasks", {"title": "Aufgabe aus 0.5.1", "acceptance": "- y"})
             click_update("0.5.2")
             deadline = time.time() + 900
@@ -173,6 +196,13 @@ def main() -> None:
             install = json.loads((ROOT / "install.json").read_text(encoding="utf-8"))
             say(f"install.json current={install['current']} previous={install.get('previous')} failed={install.get('failed')}")
             assert install["current"] == "v0.5.1" and install["previous"] == "v0.5.0"
+            import sqlite3
+            from contextlib import closing
+            with closing(sqlite3.connect(HOME / "aido.db")) as conn:
+                schema = conn.execute("PRAGMA user_version").fetchone()[0]
+                tables = {r[0] for r in conn.execute("SELECT name FROM sqlite_master")}
+            say(f"database after rollback: schema {schema}, v0.5.2 table present: {'e2e_marker_v052' in tables}")
+            assert "e2e_marker_v052" not in tables and "e2e_marker_v051" in tables
 
             # 3. manual rollback to 0.5.0 via the button
             open_system()
@@ -184,8 +214,10 @@ def main() -> None:
             open_system()
             page.locator("#update-card").screenshot(path=str(SHOTS / "after-rollback-0.5.0.png"))
             titles = [t["title"] for t in api(f"/api/projects/{project['id']}/tasks")["tasks"]]
-            assert len(titles) == 2, titles
-            say("data preserved after manual rollback")
+            # 0.5.0 cannot read schema 0.5.1 wrote: the user confirmed the reset to the snapshot
+            # taken before the update to 0.5.1, so the task created later is gone (as announced).
+            assert titles == ["Daten bleiben erhalten"], titles
+            say("manual rollback across a schema change: data reset to the pre-update snapshot (confirmed)")
             browser.close()
     finally:
         subprocess.run(["taskkill", "/PID", str(launcher.pid), "/T", "/F"], capture_output=True)

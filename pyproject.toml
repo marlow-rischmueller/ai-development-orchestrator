@@ -47,6 +47,8 @@ markers = [
 target-version = "py313"
 line-length = 100
 src = ["src", "tests"]
+# Recorded test drivers kept as evidence, not product code.
+extend-exclude = ["docs/evidence"]
 
 [tool.ruff.lint]
 # E/W pycodestyle, F pyflakes, I isort, B bugbear, UP pyupgrade, S bandit (security), SIM simplify

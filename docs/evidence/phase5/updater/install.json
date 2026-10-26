@@ -4,30 +4,61 @@
   "versions": {
     "v0.5.0": {
       "tag": "v0.5.0",
-      "commit": "1f33b480ac0a90435bda4aec59a527fb6f4adff6",
+      "commit": "449e0f89600445f5d1aa8bb9f8d6d5ab34855a0e",
       "version": "0.5.0",
       "schema": 5,
       "unreleased": false,
-      "installed_at": "2026-10-26T19:06:39+0100"
+      "installed_at": "2026-10-26T19:23:13+0100"
     },
     "v0.5.1": {
       "tag": "v0.5.1",
-      "commit": "0a6f034fdf7a7dcc315a82803a123247692fd59d",
+      "commit": "d318f463d9d7831bf8b25038cd16cc7b883c80de",
       "version": "0.5.1",
-      "schema": 5,
+      "schema": 6,
       "unreleased": false,
-      "installed_at": "2026-10-26T19:06:58+0100"
+      "installed_at": "2026-10-26T19:23:36+0100"
     },
     "v0.5.2": {
       "tag": "v0.5.2",
-      "commit": "38297e14c154c3da2a33f79287b1cd88c6f52c07",
+      "commit": "b49a412299f85f4db98f3289d4d44eacb5a54be2",
       "version": "0.5.2",
-      "schema": 5,
+      "schema": 7,
       "unreleased": false,
-      "installed_at": "2026-10-26T19:07:21+0100"
+      "installed_at": "2026-10-26T19:24:06+0100"
     }
   },
   "current": "v0.5.0",
-  "previous": "v0.5.1",
-  "failed": "v0.5.2"
+  "backups": [
+    {
+      "path": "C:\\aidoupd\\home\\update-backups\\20261026-192337",
+      "schema": 5,
+      "database": true,
+      "config_file": "C:\\aidoupd\\home\\config.yaml",
+      "config_existed": true,
+      "from_version": "v0.5.0",
+      "to_version": "v0.5.1",
+      "kind": "update"
+    },
+    {
+      "path": "C:\\aidoupd\\home\\update-backups\\20261026-192406",
+      "schema": 6,
+      "database": true,
+      "config_file": "C:\\aidoupd\\home\\config.yaml",
+      "config_existed": true,
+      "from_version": "v0.5.1",
+      "to_version": "v0.5.2",
+      "kind": "update"
+    },
+    {
+      "path": "C:\\aidoupd\\home\\update-backups\\20261026-192420",
+      "schema": 6,
+      "database": true,
+      "config_file": "C:\\aidoupd\\home\\config.yaml",
+      "config_existed": true,
+      "from_version": "v0.5.1",
+      "to_version": "v0.5.0",
+      "kind": "rollback"
+    }
+  ],
+  "previous": "v0.5.1"
 }

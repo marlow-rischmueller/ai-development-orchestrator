@@ -37,9 +37,22 @@ class FakeRunServer:
         self.raises = raises
         self.calls: list[dict[str, Any]] = []
 
-    def __call__(self, web_app: FastAPI, sock: socket.socket, host: str, port: int) -> None:
+    def __call__(
+        self,
+        web_app: FastAPI,
+        sock: socket.socket,
+        host: str,
+        port: int,
+        lifecycle: object = None,
+    ) -> None:
         self.calls.append(
-            {"app": web_app, "sockname": sock.getsockname(), "host": host, "port": port}
+            {
+                "app": web_app,
+                "sockname": sock.getsockname(),
+                "host": host,
+                "port": port,
+                "lifecycle": lifecycle,
+            }
         )
         if self.raises is not None:
             raise self.raises

@@ -174,7 +174,7 @@ user's rights.
 | `aido/engine/review_context.py` | review material: every diff mandatory, enclosing functions + referenced helpers of large files (Python `ast`), outline, coverage record, reload of requested context |
 | `aido/engine/routing.py` | model/effort choice inside the user's provider: task profile, strength ladder, floors, bounds, quota |
 | `aido/engine/learning.py` | outcomes per task episode, Wilson-bound rules (raise/lower/take back), `RoutingService` for scheduler and planner |
-| `aido/storage/routing.py` | `routing_outcomes`, `routing_rules`, per-task exceptions (migration 6) |
+| `aido/storage/routing.py` | `routing_outcomes`, `routing_rules`, per-task exceptions (schema version 5) |
 | `aido/updater/` | stable installation: launcher (stdlib), release trust rules, version preparation, update/rollback service, release gates |
 | `aido/web/agents_api.py`, `update_api.py` | rules, routing and update endpoints |
 

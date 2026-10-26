@@ -325,7 +325,7 @@ MIGRATIONS: tuple[tuple[str, ...], ...] = (
         # A planning request that waits for a usage window to reset.
         "ALTER TABLE plans ADD COLUMN resume_at TEXT",
     ),
-    # 5 -> 6 (expansion phase 5): review coverage, model routing and learned routing rules.
+    # 4 -> 5 (expansion phase 5): review coverage, model routing and learned routing rules.
     (
         # What the reviewer said about its context (NULL: recorded before coverage existed).
         "ALTER TABLE reviews ADD COLUMN context_complete INTEGER",
