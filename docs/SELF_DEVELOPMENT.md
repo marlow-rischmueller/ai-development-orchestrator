@@ -1,3 +1,42 @@
+# AIDO entwickelt AIDO – Stand Ausbauphase 5 (26.10.2026, nachts)
+
+**Kurzantwort: Ja, ein erster echter Durchlauf ist gelungen.** Eine getrennte stabile AIDO hat über
+ihre Oberfläche das AIDO-Entwicklungsrepository geplant, umgesetzt, getestet, unabhängig reviewen
+lassen und in einen Integrationsbranch übernommen (Nachweis: `docs/evidence/phase5/`).
+
+## Einrichtung (einmalig, ohne Adminrechte)
+
+1. `aido install-stable --source <Quelle> [--tag vX | --ref <Branch>] --root <Ordner>` – eigene
+   Quellkopie und venv je Version (inkl. pytest/ruff), getrennt vom Entwicklungsordner.
+2. Datenordner: Standard sind die normalen AIDO-Datenordner; für den Probelauf wurde
+   `C:\Users\Darts\AIDO-stable-home` per `AIDO_HOME` verwendet. `config.yaml` mit
+   `allow_real_agent_calls: true`, `sandbox_read_roots` (Git) und Testbefehlen:
+
+   ```yaml
+   test_commands:
+     aido-pytest: ["{aido_python}", -m, pytest, -q, -p, no:cacheprovider, --basetemp=.pytest-tmp, -m, not loopback and not git_transport]
+     aido-ruff: ["{aido_python}", -m, ruff, check, .]
+     aido-format: ["{aido_python}", -m, ruff, format, --check, src, tests]
+   ```
+
+   `{aido_python}` ist der Interpreter der laufenden stabilen Version – bleibt nach Updates gültig.
+3. In der GUI: Projekt registrieren, Testbefehl `aido-pytest`, Pflichtprüfungen `aido-ruff` und
+   `aido-format`, Sandbox, Worker Claude Code, Reviewer/Planer Codex (Modell/Effort automatisch),
+   Basis-Branch = Entwicklungsbranch, Projektregeln eintragen.
+4. Planen → Plan übernehmen → Run starten. Das Ergebnis liegt auf `aido/integration/…`.
+5. **Vor einer Übernahme:** Testumgebung B außerhalb der Sandbox bei gestoppter AIDO ausführen;
+   für eine neue stabile Version `aido release-gates --tag` (A, B, Lint, Format).
+
+## Was der erste Lauf zeigte
+
+- Lauf 1 deckte zwei echte Regressionen im Entwicklungsbranch auf (die Gates griffen); der Worker
+  korrigierte richtigerweise nur seinen eigenen Anteil. Nach Reparatur der Basis lief Lauf 2 ohne
+  Korrekturrunde durch (Review: 0 Befunde).
+- Grenzen: Die Risiko-Erkennung der Modellwahl stufte die Aufgabe per Stichwort zu Unrecht als
+  „sensibel“ ein; Umgebung B bleibt ein bewusster manueller Schritt.
+
+---
+
 # Kann AIDO AIDO selbst weiterentwickeln? (Stand 26.10.2026, Abend)
 
 **Kurzantwort:** Fast. Die frühere Hürde „AIDO-Suite in der Sandbox nicht grün“ ist aufgeklärt.

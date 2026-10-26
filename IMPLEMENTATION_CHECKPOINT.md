@@ -1,3 +1,20 @@
+# Implementation checkpoint – 2026-10-26 night (expansion phase 5)
+
+- Branch: `feat/phase5-routing-updater` (from `feat/phase4-github-selfdev` @ `4cc49d1`), pushed.
+  `main` untouched. Details and evidence: `docs/evidence/phase5/README.md`.
+- Built: project rules for agents (`agents/rules.py`), honest review coverage
+  (`engine/review_context.py`, gate), provider-bound model/effort routing with learned rules
+  (`engine/routing.py`, `engine/learning.py`, `storage/routing.py`, schema version 5), planner
+  panel, per-test watchdog/failure log, stable installation + one-click updater (`updater/`,
+  `docs/UPDATER.md`), `{aido_python}` test command placeholder.
+- Real tests: Codex/Claude instruction-file canaries; updater E2E through the GUI (two releases,
+  broken release with migration rolled back, schema rollback with confirmation); first real
+  self-development run (stable AIDO on port 8780 developed AIDO: planner -> worker -> sandbox
+  tests + checks -> Codex review approved -> `aido/integration/20261026-183155-33b2` = `807fa8b`).
+- Reviews (Codex gpt-6.1-sol, high): R1-R3 rules+coverage APPROVED, R4-R6 routing APPROVED,
+  R7-R9 updater not approved after two rounds, final overall review:
+  `docs/evidence/phase5/reviews/final-overall.md`.
+
 # Implementation checkpoint – 2026-10-26 evening (real GitHub test, self-development analysis)
 
 - Branch: `feat/phase4-github-selfdev` (from `feat/phase3-autonomy` @ `133b1cc`); `main` untouched
