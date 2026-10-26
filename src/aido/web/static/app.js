@@ -4,7 +4,7 @@
 import * as agents from "./js/agents.js";
 import { api } from "./js/api.js";
 import * as board from "./js/board.js";
-import { chip, clear, el, toast } from "./js/dom.js";
+import { chip, clear, dateTime, el, toast } from "./js/dom.js";
 import * as git from "./js/git.js";
 import * as overview from "./js/overview.js";
 import * as plan from "./js/plan.js";
@@ -59,7 +59,7 @@ async function show(tab) {
 async function statusChips() {
   const area = document.getElementById("status-chips");
   try {
-    const [scheduler, sandbox, quota] = await Promise.all([api("/api/scheduler"), api("/api/sandbox"), api("/api/quota")]);
+    const [scheduler, sandbox, quota] = await Promise.all([api("/api/scheduler"), api("/api/sandbox"), api(state.projectId ? `/api/quota?project_id=${encodeURIComponent(state.projectId)}` : "/api/quota")]);
     const chips = [];
     chips.push(scheduler.holds_lease || scheduler.lease_owner
       ? chip("Scheduler aktiv", "success", "Offene Runs laufen automatisch weiter")
@@ -68,10 +68,13 @@ async function statusChips() {
     chips.push(!sandbox.available ? chip("keine Sandbox", "error")
       : latest?.ok ? chip("Sandbox nachgewiesen", "success", latest.summary)
         : latest ? chip("Sandbox nicht nachgewiesen", "error", latest.summary) : chip("Sandbox ungeprüft", "neutral"));
-    const five = quota["claude-code"].snapshot?.windows?.five_hour;
-    if (five && five.utilization !== null && five.utilization !== undefined) {
-      const pct = Math.round(five.utilization * 100);
-      chips.push(chip(`Claude 5 h: ${pct} %`, pct >= 90 ? "error" : pct >= 70 ? "warning" : "neutral", quota["claude-code"].note));
+    for (const [key, label] of [["claude-code", "Claude"], ["codex-cli", "Codex"]]) {
+      const q = quota[key];
+      const windows = Object.values(q.snapshot?.windows || {}).filter((w) => typeof w.utilization === "number");
+      if (!windows.length) continue;
+      const pct = Math.round(Math.max(...windows.map((w) => w.utilization)) * 100);
+      const tone = q.pause ? "error" : pct >= q.threshold - 15 ? "warning" : "neutral";
+      chips.push(chip(q.pause ? `${label}: Pause bis ${dateTime(q.pause.resume_at)}` : `${label}: ${pct} %`, tone, q.note));
     }
     clear(area, ...chips);
     failures = 0;
