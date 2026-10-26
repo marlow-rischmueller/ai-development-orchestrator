@@ -1,93 +1,80 @@
-# Implementation checkpoint – 2026-10-25 (expansion phase)
+# Implementation checkpoint – 2026-10-26 (expansion phase 3)
 
-- Branch: `feat/autonomous-orchestrator` (pushed to `origin`), `main` of the AIDO repository
-  untouched.
-- Environment: Windows 11 Pro 10.0.26200, Python 3.13.16, Git for Windows, Claude Code 2.1.310
-  (claude.ai login, Pro), codex-cli 0.164.0 (ChatGPT login, elevated/MXC sandbox installed), no
-  API keys set; Windows Sandbox, Docker and WSL are not installed.
-- Tests: `pytest` → 444 passed, 28 skipped (POSIX-only permission/symlink tests), including the
-  browser test `tests/test_gui_e2e.py` (installed Edge via Playwright); `ruff check .` and
-  `ruff format --check src tests` clean.
+- Branch: `feat/phase3-autonomy` (from `feat/autonomous-orchestrator` @ `599a189`), not pushed yet
+  at the time of writing; `main` untouched (local and `origin/main` = `7f876b3`).
+- Environment: Windows 11 Pro 26200, Python 3.13, Claude Code (Pro login), codex-cli 0.164.0
+  (ChatGPT Plus login), gh 2.102.1 (keyring login). No API keys. WSL/Windows Sandbox/Docker not
+  installed (user decision: evaluated, installation postponed).
+- Tests on the host: `pytest` → 542 passed, 28 skipped (POSIX-only), including the Edge/Playwright
+  GUI test; `ruff check .` and `ruff format --check src tests` clean.
 
-## What was built in this phase
+## Phase 0 – Windows isolation
 
-1. **Isolation** (`aido/sandbox/`): tests and the worker's self-tests run through `codex sandbox`
-   with an AIDO permission profile; 12 probes (canary file, user profile, credential files,
-   writes outside, internet, DNS, loopback listener, child process, env secrets) plus a baseline
-   prove it before runs; GUI shows each probe. Claude agents run with restricted tool sets;
-   Codex never executes anything for isolated projects (live finding below).
-2. **Roles/models**: worker, reviewer, planner each Claude Code or Codex; catalog from
-   `claude --help` aliases and the Codex account model list; effort per provider/model; explicit
-   "Verfügbarkeit testen"; same-provider reviews labelled.
-3. **Live sessions**: stream output for every call, terminal view, messages into a running Claude
-   worker (stream-json input), notes for the next call, worker questions with answer flow.
-4. **Planning and import**: free-text planner with editable draft; templates (Markdown, JSON,
-   requirements), preview with German errors, duplicates skipped, atomic bulk creation.
-5. **Dashboard** (German): overview with attention panel, run hero, agent lanes, readable timeline
-   (simple/technical), Kanban board with safe drag and drop, task drawer, agents, plans/import,
-   reports, Git, settings with profiles, system & help with first-steps checklist and glossary.
-6. **Git completion**: fast-forward into main/target only after confirmation or explicit project
-   permission; refuses dirty worktrees and diverged targets; clean-up of integrated AIDO branches.
-7. **Efficiency**: session resume for corrections, compact correction prompts, incremental
-   re-review, reviewers do not re-run tests, minimal tool sets, token usage per call/task/run,
-   Claude 5 h / 7 day windows shown and used as reset times, keep-awake during runs.
+Comparison and recommendation (WSL2 distribution without drive mounts/interop, non-sudo user) in
+`docs/SANDBOX_EVALUATION_2026-10-26.md`. User postponed it; nothing installed, no Windows security
+setting changed. Existing isolation unchanged; Codex worker stays refused for isolated projects.
 
-## Live evidence (real agents, subscription logins; demo repository, not a user project)
+## What was built (all without extra model calls unless stated)
 
-Reports: `docs/evidence/expansion-live/`, screenshots of the live dashboard in
-`docs/evidence/expansion-live/screenshots/`.
+| # | Feature | Where | Tests |
+|---|---|---|---|
+| 1 | Precautionary pause per provider/window (default 90 %), resume after reset + 2 min, restart-safe, run bounds re-checked after the wait, planning requests saved and resumed; Codex usage via `codex app-server account/rateLimits/read` | `engine/quota.py`, `agents/codex_quota.py`, scheduler `_quota_precaution`, `planning.resume_due` | `tests/test_quota.py` |
+| 2 | Mandatory extra checks + reviewer-requested checks (`requested_checks` in the review schema) run by AIDO on the exact SHA; gate requires them; consolidated corrections; output summaries | scheduler `_test_step/_review_checks/_gate`, `engine/testrun.py` | `tests/test_checks.py` |
+| 3 | Optional GitHub: status, push (own branches, displayed repo only, never force), one PR per run with evidence, merge as atomic fast-forward push of the verified commit after checks; opt-in automation | `engine/github.py`, `git/repo.py remote_run` | `tests/test_github.py` (local bare repo + fake gh) |
+| 4 | Efficiency figures (rates with sample size, tokens normalized per CLI, history from events) in run reports | `engine/metrics.py`, `agents/transcript.token_totals` | `tests/test_quality.py` |
+| 5 | Task quality hints (too large, vague, short, duplicates) in previews; one confirmation before real runs; planner/worker guidance for small tasks and targeted reading | `engine/quality.py`, `backlog.preview`, `scheduler.quality_report` | `tests/test_quality.py` |
+| 6 | Verified checkpoints, loss-free restore of the latest finished run (backup ref, CAS, one transaction, intent-based recovery), undo of a local completion, stale-lock healing of AIDO worktrees | `engine/checkpoints.py`, scheduler `recover` | `tests/test_checkpoints.py` |
+| 7 | Night/day/24 h/7 d reports and project handoff (Markdown, JSON, importable open tasks), scrubbed | `engine/handoff.py` | `tests/test_handoff.py` |
+| 8 | Self-development readiness: pytest tests the checkout's sources; sandboxed tests get temp/home in the checkout | `pyproject.toml`, `engine/testrun.py`, `docs/SELF_DEVELOPMENT.md` | see below |
 
-| Run | Setup | Result |
-|---|---|---|
-| A `20261025-192214-c90a` | `aido serve`, HTTP API, imported Markdown backlog (T1 → T2 → T3), isolation sandbox, Claude worker (sonnet/high), Codex reviewer (gpt-6.1-sol/high, no shell) | all three integrated in 1.9 min, tests in the sandbox, Claude ran `aido sandbox-test` itself, a **live message** sent during T1 was delivered into the running session and implemented (docstring example in commit `93a0ffd`); afterwards **main fast-forwarded via the GUI** to `2e63d8b` and all AIDO branches cleaned up via the GUI |
-| B `20261025-192517-a856` | `scripts/live_correction_demo.py`: seeded defect in T1 attempt 1, everything else real | Codex (without shell, files in the prompt) found the defect (2 findings), one consolidated correction by Claude, re-review approved the new commit, T2 started and completed automatically – `RESULT: PASS` |
-| C `20261025-192930-ab75` | Claude **planner** made a plan from free text (17 s) → applied as T4; **Codex worker + Claude reviewer**, isolation none | first attempt: Codex asked a question (prompt mismatch, fixed) → answered through the attention API → re-run: Codex implemented, Claude reviewed read-only and approved, integrated |
-| D (script) | real Claude worker, scripted reviewer requesting one change | correction **resumed the same Claude session** (`--resume`, same session id; 482 vs 797 output tokens) |
-| Model check | `POST /api/catalog/check` haiku | verified, CLI reported `claude-haiku-5-5` |
+GUI (German): settings for thresholds/checks/GitHub, quota card with "Codex-Stand jetzt abfragen",
+topbar usage chips, waiting plan view, quality confirmation at run start, checkpoint card, GitHub
+card with push/PR/merge, report downloads.
 
-Token numbers (as reported by the CLIs): run A 214,893 input tokens (167,586 from cache) and
-10,147 output tokens for 3 tasks ≈ 75k tokens per completed task; Codex reviews without shell
-used ~15.7k input tokens each (earlier live runs with shell: ~33k).
+## Live evidence (real agents, subscription logins, throw-away demo repo)
 
-Defects found and fixed through live tests: `codex exec` cannot use restricted-read permission
-profiles on Windows (0.164: helper without `SYSTEMROOT`, elevated backend needs `:root` read) →
-Codex agents without shell when isolated, Codex worker refused there; Codex worker prompt assumed
-Claude's file tools; worker summary kept only the last turn; `aido sandbox-test` depended on the
-default data directory; async view updates after tab switches.
+`docs/evidence/phase3-live/`: run `20261026-022409-278b` – sandbox isolation, Claude worker
+(sonnet/medium) implemented `subtrahiere`, AIDO ran `python-unittest` (2 tests OK) and the
+mandatory check `py-compile` on the exact commit `9c08b2b`, Codex reviewer (gpt-6.1-sol/high,
+without shell) approved, fast-forward into the integration branch, report + handoff generated.
+Real usage numbers read before the run: Codex 5 h 46 %, week 21 % (`codex app-server`); Claude
+5 h 75 %, week 54 % (rate_limit_event). Tokens: 47,509 input (74 % cache), 1,463 output.
+Also live: `codex app-server` usage read (no model call) and `gh pr list`/`ls-remote` field check on
+the AIDO repository (read-only).
 
-## Acceptance scenarios (expansion requirements, section 15)
+**Only simulated (tests):** reaching 89/90/95 % and a real reset, Codex limits, interruption during
+review/correction/planning, restarts, reviewer-requested checks (the live reviewer requested none),
+GitHub push/PR/merge (local bare repository + fake `gh`; no real PR was created), restore and undo.
+A real limit has not occurred naturally in this phase.
 
-| | Status |
-|---|---|
-| A Roles and models | done live (both providers in both roles, catalog, model check, effort validation, persisted settings) |
-| B GUI and live agents | done live (live output, live message delivered, report without logs, overview + board) |
-| C Planning | done live (Claude planner → editable plan → tasks → run) |
-| D Import | done (template → preview → 3 dependent tasks with correct states; errors explained; browser test) |
-| E Core chain | done live (run A three dependent tasks; run B correction round; max rounds enforced in tests) |
-| F Git completion | done live on demo repo (task/integration/target status, GUI fast-forward into main, clean-up) |
-| G Security | done: verified sandbox with probes; unverifiable combinations blocked (Codex worker + sandbox) |
-| H Interruption | covered by tests and the earlier live restart; real 5-hour-limit reset **not observed** (simulated in tests, reset time from Claude's rate-limit stream implemented) |
-| I Billing | done: subscription logins only, API keys block real runs |
-| J Kanban and attention | done (blocked tasks, questions, finalize decision; "Nichts zu tun" when empty) |
-| K Parallelism | deliberately sequential, reason shown on the board (see `docs/ARCHITECTURE.md`) |
-| L Agent management | done (lanes for orchestrator/worker/reviewer/planner, sessions view with output and messages) |
+## Independent reviews (Codex gpt-6.1-sol, high, ChatGPT Plus login)
+
+| Review | Commit | Scope | Result | Fixed in |
+|---|---|---|---|---|
+| R1 | `6cc3f9d` | quota pause | 3 major (run bounds after wait, planning not resumed, cached Codex usage) | `aee9428`, confirmed by R2 |
+| R2 | `aee9428` | checks + R1 re-check | R1 fixed; 3 major (removed allowlist entry dropped a check, plan cancel race, failed check lost after crash) | `1b5aad8`, confirmed by R3 |
+| R3 | `1b5aad8` | GitHub + R2 re-check | R2 fixed; 2 major (base movement during merge, undisclosed push URL), 1 minor | `84d984a`; one gap (all push URLs) fixed `0f48c1e`, confirmed by R6 |
+| R4 | `84d984a` | quality + metrics | 5 major, 2 minor (size lost after import, cache accounting, fake zero tokens, retries/blocked history, numbered lists, exact duplicates) | `0f48c1e`, all confirmed by R6 |
+| R5 | `84d984a` | checkpoints + reports + R3 re-check | 6 major, 3 minor (push URLs, scrubbing, undo race, restore crash consistency, checked-out branch, mutable history, heal ownership, JSON import, GUI button) | `0f48c1e`; R6: 7 of 9 fixed |
+| R6 | `0f48c1e` | targeted re-check of R4/R5 | 14/16 fixed; 2 major (quoted JSON secrets, stale backup as restore proof), 2 minor (historical rounds, `.aido-tmp` collision) | `0872027` (2nd correction round, verified by tests; covered by the final review) |
+
+Token use reported by Codex per review: 94k, 113k, 127k, 79k, 117k, 97k.
+
+## Self-development (feature 8)
+
+See `docs/SELF_DEVELOPMENT.md`. Sandbox run of AIDO's own suite: see the update below.
 
 ## Known limitations / open points
 
-- GitHub PRs are not created or updated (no push); local completion only.
-- Parallel execution of independent tasks is not implemented (sequential by design).
-- Sandbox depends on the installed Codex CLI's Windows sandbox (verified at run start); macOS
-  isolation is not verified. The agent CLIs themselves run with the user's rights.
-- Codex reports no quota in `exec` ("nicht verfügbar"); Claude's windows are shown as reported.
-- A real 5-hour/weekly limit and its reset have not been observed live.
-- Codex reviews without shell rely on the changed files in the prompt (bounded to ~120 KB).
-
-## Resume control
-
-AIDO resumes open runs itself after restarts and limit resets. For the development of AIDO:
-continue from this file and `docs/DEVELOPMENT_PLAN.md`.
+- Stronger Windows isolation not installed (decision pending); agent CLIs run with the user's
+  rights; Codex worker refused for isolated projects.
+- Claude usage is known only from the last call (no zero-cost query); Codex usage is exact.
+- GitHub flows are tested with a local bare repository and a fake `gh`, not against GitHub.
+- Restore is limited to the latest finished run; merged commits are undone only by new changes.
+- Quality heuristics warn; contradictions between tasks are not detected automatically.
+- Improvement of overall efficiency by the new measures is not yet measured over many runs.
 
 ## Next step
 
-Use AIDO on one of your own trusted projects: Einstellungen (profile "Ausgewogen", sandbox,
-test command) → Planen & Importieren → Übersicht → Run starten; decide on GitHub PR support next.
+Decide on WSL2 isolation (`docs/SANDBOX_EVALUATION_2026-10-26.md`), then a first real run on one
+of your projects with GitHub PR creation enabled manually.
