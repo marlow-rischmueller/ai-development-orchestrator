@@ -189,8 +189,11 @@ function history(data) {
       el("span", { text: ` ${t.command_id} auf ` }), el("code", { text: short(t.sha) }), el("span", { class: "muted", text: ` ${time(t.finished_at)}` })))));
   }
   if (data.calls.length) {
+    const reported = data.calls.map((c) => tokens(c.usage));
+    const total = reported.every((t) => t !== null) ? reported.reduce((a, b) => a + b, 0) : null;
+    box.append(el("p", { class: "small", text: `Korrekturrunden: ${data.task.correction_rounds} · Tokens aller Agentenläufe: ${total === null ? "nicht vollständig gemeldet" : total.toLocaleString("de-DE")}` }));
     box.append(el("h3", { text: "Agentenläufe" }), el("ul", { class: "small plain" }, ...data.calls.map((c) => el("li", {},
-      el("span", { text: `${c.role === "worker" ? "Worker" : "Reviewer"} ${c.harness_label} · ${c.model || "?"}/${c.effort || "?"} · ${c.status} · ${duration(c.duration_seconds)} ` }),
+      el("span", { text: `${c.role === "worker" ? "Worker" : "Reviewer"} ${c.harness_label} · ${c.model || "?"}/${c.effort || "?"} · ${c.status} · ${duration(c.duration_seconds)} · ${tokenText(c.usage)} ` }),
       button("Ausgabe", () => { state.openCall = c.id; location.hash = "#agenten"; }, "small"),
       c.routing ? el("details", { class: "small" }, el("summary", {}, "Warum dieses Modell?"),
         el("p", { text: decisionText(c.routing) }),
@@ -262,4 +265,16 @@ function routingBox(task, data, editable) {
     el("p", { class: "muted", text: "Ausnahmen gelten nur für diese Aufgabe und haben Vorrang vor der Projekteinstellung. Der Anbieter bleibt der in den Einstellungen gewählte." }),
     ...rows.map((r) => el("div", { class: "row wrap" }, el("strong", { text: `${label[r.role]} (${provider[r.harness]})` }), el("label", {}, "Modell", r.model), el("label", {}, "Effort", r.effort))),
     editable ? save : el("p", { class: "muted", text: "Änderbar, solange die Aufgabe wartet oder blockiert ist." }));
+}
+
+function tokens(usage) {
+  // Same normalisation as aido.agents.transcript.token_totals: Codex input includes the cache.
+  if (!usage || (usage.input_tokens === undefined && usage.output_tokens === undefined)) return null;
+  const cached = usage.source === "codex-cli" ? 0 : (usage.cached_input_tokens || 0) + (usage.cache_write_tokens || 0);
+  return (usage.input_tokens || 0) + cached + (usage.output_tokens || 0);
+}
+
+function tokenText(usage) {
+  const n = tokens(usage);
+  return n === null ? "Tokens nicht gemeldet" : `${n.toLocaleString("de-DE")} Tokens`;
 }

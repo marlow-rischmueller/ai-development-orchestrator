@@ -405,27 +405,33 @@ def decide(
         reasons.append(f"Kontingent bei {round(quota_percent)} % - eine Stufe sparsamer")
     if escalate:
         reasons.append("letzte erlaubte Korrekturrunde - eine Effort-Stufe mehr")
-    # Corrections continue the same session: keep the model, only the effort may rise.
+    # Corrections continue the same session and re-reviews keep the first review's choice:
+    # same model, as long as it is still usable, supports the effort and meets the floor.
     if previous is not None:
         option = next(
             (o for o in (pool if model_auto else runnable) if o.id == previous.model), None
         )
         if not model_auto and previous.model != model_setting:
             option = None
-        if option is not None:
-            tier = tier_of(option, tier_overrides).tier or 1
-            effort = previous.effort
-            if escalate and effort_auto:
-                allowed = _allowed_efforts(option, ceiling)
-                higher = [e for e in allowed if EFFORT_ORDER.index(e) > EFFORT_ORDER.index(effort)]
-                effort = higher[0] if higher else effort
+        effort = previous.effort if effort_auto else effort_setting
+        if option is not None and effort not in option.efforts:
+            option = None  # the CLI no longer offers it: choose afresh
+        tier = tier_of(option, tier_overrides).tier if option is not None else None
+        if option is not None and escalate and effort_auto:
+            allowed = _allowed_efforts(option, ceiling)
+            higher = [e for e in allowed if EFFORT_ORDER.index(e) > EFFORT_ORDER.index(effort)]
+            effort = higher[0] if higher else effort
+        reused_level = level_of(tier, effort) if option is not None else None
+        if option is not None and (
+            not (model_auto or effort_auto) or (reused_level is not None and reused_level >= floor)
+        ):
             return Decision(
                 role,
                 harness,
                 option.id,
                 effort,
                 previous.selection,
-                level_of(tier, effort),
+                reused_level,
                 profile.task_class,
                 (*previous.reasons, "Korrektur: gleiches Modell wie die Umsetzung", *reasons[2:]),
                 previous.base_level,
@@ -457,6 +463,25 @@ def decide(
                 f"'{effort_setting}'."
             )
     tier = tier_of(chosen, tier_overrides)
+    chosen_level = level_of(tier.tier, chosen_effort)
+    if chosen_level is None or chosen_level < floor:
+        # Never below the floor of risky work: raise the effort of this model if it can,
+        # otherwise stop and let the user decide (no silent weaker review).
+        better = [
+            e
+            for e in _allowed_efforts(chosen, ceiling)
+            if tier.tier is not None and (level_of(tier.tier, e) or 0) >= floor
+        ]
+        if better and effort_auto:
+            chosen_effort = better[0]
+            chosen_level = level_of(tier.tier, chosen_effort)
+        else:
+            raise RoutingError(
+                f"Für diese {'sensible ' if profile.risk == 'sensitive' else ''}Aufgabe ist bei "
+                f"{provider} kein ausreichend starkes Modell verfügbar (nötig: Stufe {floor}, "
+                f"{LEVEL_LABELS[floor]}). Der Anbieter wird nicht automatisch gewechselt - bitte "
+                "Modellauswahl oder Anbieter in den Einstellungen anpassen."
+            )
     reasons.append(
         f"gewählt: {chosen.id} ({_tier_label(tier.tier)}, {tier.basis}) mit Effort {chosen_effort}"
     )
@@ -466,7 +491,7 @@ def decide(
         chosen.id,
         chosen_effort,
         selection or ("auto" if model_auto and effort_auto else "mixed"),
-        level_of(tier.tier, chosen_effort) if tier.tier is not None else level,
+        chosen_level,
         profile.task_class,
         tuple(reasons),
         start,

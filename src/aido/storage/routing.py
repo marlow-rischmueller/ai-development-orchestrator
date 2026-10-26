@@ -75,15 +75,16 @@ class RoutingStore:
         outcome: str,
         correction_rounds: int,
         tokens: int | None,
+        offset: int = 0,
         now: datetime | None = None,
     ) -> bool:
         """Record how a task attempt ended for the model that did it; False if already known."""
         with self._tx() as conn:
             cursor = conn.execute(
                 "INSERT OR IGNORE INTO routing_outcomes (project_id, task_id, run_id, attempt, "
-                "role, harness, model, effort, level, task_class, selection, outcome, "
-                "correction_rounds, tokens, created_at) "
-                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                "role, harness, model, effort, level, rule_offset, task_class, selection, "
+                "outcome, correction_rounds, tokens, created_at) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 (
                     project_id,
                     task_id,
@@ -94,6 +95,7 @@ class RoutingStore:
                     model,
                     effort,
                     level,
+                    offset,
                     task_class,
                     selection,
                     outcome,

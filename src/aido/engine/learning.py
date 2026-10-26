@@ -95,12 +95,16 @@ def evaluate(
     offset: int,
     outcomes: Sequence[dict[str, Any]],
     lowered_last: bool,
+    history: Sequence[dict[str, Any]] | None = None,
 ) -> RuleChange | None:
     """The rule change the results since the last change justify, or None."""
     start, floor = base_level(role, profile)
     level = max(floor, min(MAX_LEVEL, start + offset))
-    here = [o for o in outcomes if o["level"] == level]
-    below = [o for o in outcomes if o["level"] == level - 1]
+    # Grouped by the rule regime (offset), not by the level that ran: bounds such as a
+    # highest effort may run tasks lower than the plan, they must not hide the results.
+    here = [o for o in outcomes if o.get("rule_offset", 0) == offset]
+    earlier = history if history is not None else outcomes
+    below = [o for o in earlier if o.get("rule_offset", 0) == offset - 1]
     n = len(here)
     fixes = sum(1 for o in here if _needs_fix(o))
     first = n - fixes
@@ -285,8 +289,8 @@ class RoutingService:
         previous: Decision | None,
     ) -> Decision:
         override = self.store.task_routing(task.id).get("reviewer")
-        if previous is not None and not override:
-            return previous  # re-reviews of the same task keep the first review's choice
+        # Re-reviews keep the first review's choice while it is still valid (checked in decide,
+        # with the profile of the current change, so a now risky change gets its floor).
         profile = profile_task(
             task.title,
             task.description,
@@ -294,7 +298,7 @@ class RoutingService:
             changed_paths=changed_paths,
             diff_lines=diff_lines,
         )
-        return self._decide("reviewer", run.settings, profile, override)
+        return self._decide("reviewer", run.settings, profile, override, previous=previous)
 
     def planner(self, settings: ProjectSettings, text: str, existing: int) -> Decision:
         return self._decide("planner", settings, profile_request(text, existing))
@@ -319,8 +323,13 @@ class RoutingService:
         first = next((d for d in decisions if d is not None), None)
         if first is None:
             return
+        # Only real work of the routed provider is evidence (mock runs and other agents are not).
+        executed = next((c.harness for c in worker_calls if c.status == "done"), None)
+        if run.settings.agent_mode != "real" or executed != first.harness:
+            return
         # Tokens of the whole episode (implementation, corrections and reviews), as reported.
-        totals = [token_totals(c.usage) for c in calls if c.status == "done"]
+        # Every call counts, failed ones too; one call without a report makes the sum unknown.
+        totals = [token_totals(c.usage) for c in calls]
         tokens = sum(t["input"] + t["output"] for t in totals if t) if all(totals) else None
         added = self.store.add_outcome(
             project_id=run.project_id,
@@ -337,6 +346,7 @@ class RoutingService:
             outcome=outcome,
             correction_rounds=task.correction_rounds,
             tokens=tokens,
+            offset=first.offset,
         )
         if added and run.settings.routing_learning:
             self.learn(run, "worker", first.harness, first.task_class)
@@ -349,6 +359,8 @@ class RoutingService:
         outcomes = self.store.outcomes(
             role=role, harness=harness, task_class=task_class, since_id=since
         )
+        # Weaker levels that already failed stay known across rule changes (no pendulum).
+        history = self.store.outcomes(role=role, harness=harness, task_class=task_class, limit=40)
         lowered = bool(
             latest
             and latest["status"] == "active"
@@ -361,6 +373,7 @@ class RoutingService:
             offset=offset,
             outcomes=outcomes,
             lowered_last=lowered,
+            history=history,
         )
         if change is None:
             return None

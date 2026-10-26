@@ -22,7 +22,7 @@ from aido.engine.routing import (
 from aido.engine.scheduler import RunStartError
 from aido.models import CLAUDE_EFFORTS, CODEX_EFFORTS, RunState, TaskStatus
 
-from engine_helpers import make_env
+from engine_helpers import ScriptedReviewer, ScriptedWorker, make_env
 
 STANDARD = TaskProfile("standard", "normal")
 
@@ -168,12 +168,13 @@ def test_wilson_bound_and_rule_evaluation() -> None:
     assert wilson_lower(4, 4) == pytest.approx(0.51, abs=0.01)
     assert wilson_lower(3, 4) < 0.4 < wilson_lower(5, 6)
 
-    def outcomes(kinds: str, level: int = 3) -> list[dict[str, object]]:
+    def outcomes(kinds: str, level: int = 3, offset: int = 0) -> list[dict[str, object]]:
         names = {"f": "first_pass", "c": "corrected", "b": "blocked"}
         return [
             {
                 "outcome": names[k],
                 "level": level,
+                "rule_offset": offset,
                 "correction_rounds": 0 if k == "f" else 1,
                 "model": "sonnet",
                 "effort": "high",
@@ -211,7 +212,11 @@ def test_wilson_bound_and_rule_evaluation() -> None:
         is None
     )
     back = evaluate(
-        role="worker", profile=STANDARD, offset=-1, outcomes=outcomes("ccf", 2), lowered_last=True
+        role="worker",
+        profile=STANDARD,
+        offset=-1,
+        outcomes=outcomes("ccf", 2, -1),
+        lowered_last=True,
     )
     assert back is not None and back.offset == 0 and "zurückgenommen" in back.reason
 
@@ -219,7 +224,19 @@ def test_wilson_bound_and_rule_evaluation() -> None:
 # --- engine -----------------------------------------------------------------------------
 
 
-def _auto_env(tmp: Path, **settings: object):  # noqa: ANN202 - test helper
+class _ClaudeWorker(ScriptedWorker):
+    harness = "claude-code"  # a fake that stands for real work of the routed provider
+
+
+class _CodexReviewer(ScriptedReviewer):
+    harness = "codex-cli"
+
+
+def _auto_env(tmp: Path, real: bool = False, **settings: object):  # noqa: ANN202 - test helper
+    if real:
+        settings.update(
+            agent_mode="real", allow_real=True, worker=_ClaudeWorker(), reviewer=_CodexReviewer()
+        )
     return make_env(
         tmp,
         worker_model="auto",
@@ -231,7 +248,7 @@ def _auto_env(tmp: Path, **settings: object):  # noqa: ANN202 - test helper
 
 
 def test_engine_records_choice_reasons_and_learns_a_stronger_level(tmp_path: Path) -> None:
-    env = _auto_env(tmp_path)
+    env = _auto_env(tmp_path, real=True)
     for n in range(5):
         env.store.create_task(
             env.project_id,
@@ -264,7 +281,7 @@ def test_engine_records_choice_reasons_and_learns_a_stronger_level(tmp_path: Pat
 
 
 def test_learning_can_be_switched_off(tmp_path: Path) -> None:
-    env = _auto_env(tmp_path, routing_learning=False)
+    env = _auto_env(tmp_path, real=True, routing_learning=False)
     for n in range(4):
         env.store.create_task(
             env.project_id, title=f"A{n}", description="[mock-review:changes=1]", acceptance="- a"
@@ -326,3 +343,110 @@ def test_model_disappearing_mid_run_pauses_for_the_user(tmp_path: Path) -> None:
     assert "nicht automatisch gewechselt" in (run.state_reason or "")
     assert env.task("T1").status is TaskStatus.IMPLEMENTING
     assert not [c for c in env.store.list_agent_calls() if c.harness == "codex-cli"]
+
+
+def test_mock_runs_are_no_evidence_for_real_models(tmp_path: Path) -> None:
+    env = _auto_env(tmp_path)  # mock agents
+    for n in range(5):
+        env.store.create_task(
+            env.project_id, title=f"A{n}", description="[mock-review:changes=1]", acceptance="- a"
+        )
+    env.orchestrator.start_run(env.project_id)
+    env.run_all()
+    assert env.orchestrator.routing.store.outcomes() == []
+    assert env.orchestrator.routing.store.rules() == []
+
+
+def test_floor_is_kept_or_the_choice_stops() -> None:
+    only_haiku = [o for o in STATIC_OPTIONS if o.id == "haiku"]
+    with pytest.raises(RoutingError, match="kein ausreichend starkes Modell"):
+        _auto("reviewer", "claude-code", TaskProfile("simple", "sensitive"), options=only_haiku)
+    # A fixed model with automatic effort is raised to the floor where the model can.
+    fixed = _auto(
+        "reviewer",
+        "claude-code",
+        TaskProfile("simple", "sensitive"),
+        model_setting="sonnet",
+        max_effort="",
+    )
+    assert fixed.level is not None and fixed.level >= 3
+
+
+def test_earlier_choices_are_reused_only_while_still_valid() -> None:
+    first = _auto("reviewer", "codex-cli")
+    assert _auto("reviewer", "codex-cli", previous=first).model == first.model
+    # The model disappeared: chosen afresh.
+    without = [o for o in STATIC_OPTIONS if o.id != first.model]
+    assert _auto("reviewer", "codex-cli", options=without, previous=first).model != first.model
+    # The change became risky: a previous choice below the floor is not kept.
+    light = Decision("reviewer", "codex-cli", "gpt-6-luna", "medium", "auto", 1, "simple/normal")
+    again = _auto("reviewer", "codex-cli", TaskProfile("simple", "sensitive"), previous=light)
+    assert again.level is not None and again.level >= 3
+    # The effort is no longer offered: not reused blindly.
+    old = Decision("worker", "claude-code", "sonnet", "ultra", "auto", 4, "standard/normal")
+    fresh = _auto("worker", "claude-code", previous=old)
+    assert fresh.effort != "ultra"
+    # A manual effort exception set later wins over the previous automatic effort.
+    first_worker = _auto("worker", "claude-code")
+    manual = _auto("worker", "claude-code", effort_setting="low", previous=first_worker)
+    assert (manual.model, manual.effort) == (first_worker.model, "low")
+
+
+def _o(kinds: str, offset: int, level: int) -> list[dict[str, object]]:
+    names = {"f": "first_pass", "c": "corrected"}
+    return [
+        {
+            "outcome": names[k],
+            "level": level,
+            "rule_offset": offset,
+            "correction_rounds": int(k == "c"),
+            "model": "sonnet",
+            "effort": "high",
+            "tokens": None,
+        }
+        for k in kinds
+    ]
+
+
+def test_no_pendulum_back_to_a_level_that_already_failed() -> None:
+    failed_before = _o("cccc", 0, 3)
+    raised = evaluate(
+        role="worker", profile=STANDARD, offset=0, outcomes=failed_before, lowered_last=False
+    )
+    assert raised is not None and raised.offset == 1
+    later = _o("ffffff", 1, 4)
+    back = evaluate(
+        role="worker",
+        profile=STANDARD,
+        offset=1,
+        outcomes=later,
+        lowered_last=False,
+        history=failed_before + later,
+    )
+    assert back is None  # level 3 failed for this class; six successes on 4 do not undo that
+
+
+def test_results_count_by_rule_regime_even_when_bounds_lowered_the_level() -> None:
+    # Highest effort "medium": tasks planned for level 3 ran on level 2. They still count.
+    capped = _o("cccc", 0, 2)
+    change = evaluate(
+        role="worker", profile=STANDARD, offset=0, outcomes=capped, lowered_last=False
+    )
+    assert change is not None and change.offset == 1
+
+
+def test_waiting_plan_runs_with_the_provider_it_was_requested_with() -> None:
+    from aido.engine.planning import _plan_rules, _plan_settings
+    from aido.models import ProjectSettings
+
+    now = ProjectSettings(planner_harness="claude-code", planner_model="sonnet", project_rules="R")
+    plan = {
+        "harness": "codex-cli",
+        "requested_model": "gpt-6.1-sol",
+        "effort": "high",
+        "routing": {},
+    }
+    planned = _plan_settings(plan, now)
+    assert (planned.planner_harness, planned.planner_model) == ("codex-cli", "gpt-6.1-sol")
+    assert _plan_rules(plan, now) == "R"  # saved before rules were frozen: today's rules
+    assert _plan_rules({**plan, "routing": {"project_rules": ""}}, now) == ""

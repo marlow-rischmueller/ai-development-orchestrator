@@ -103,8 +103,14 @@ function autoBounds(role, settings, set, models, harness, catalog) {
   const runnable = models.filter((m) => m.runnable);
   const boxes = runnable.map((m) => el("label", { class: "checkbox" },
     el("input", { type: "checkbox", checked: (!allowed.length || allowed.includes(m.id)) || undefined, on: { change: (e) => {
-      const base = allowed.length ? allowed : runnable.map((x) => x.id);
+      // Read the current value: several changes in a row must not overwrite each other.
+      const now = settings[`${role}_auto_models`] || [];
+      const base = now.length ? now : runnable.map((x) => x.id);
       const next = e.target.checked ? [...new Set([...base, m.id])] : base.filter((id) => id !== m.id);
+      if (!next.length) {
+        e.target.checked = true; // an empty list would mean "all models" again
+        return;
+      }
       set(`${role}_auto_models`, next.length === runnable.length ? [] : next);
     } } }), m.label));
   const maxSelect = el("select", { "aria-label": "Höchster automatischer Effort", on: { change: (e) => set(`${role}_auto_max_effort`, e.target.value) } },

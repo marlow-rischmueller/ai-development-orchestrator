@@ -349,6 +349,7 @@ MIGRATIONS: tuple[tuple[str, ...], ...] = (
             model TEXT NOT NULL,
             effort TEXT NOT NULL,
             level INTEGER,
+            rule_offset INTEGER NOT NULL DEFAULT 0,
             task_class TEXT NOT NULL,
             selection TEXT NOT NULL,
             outcome TEXT NOT NULL,

@@ -115,7 +115,8 @@ class PlanningService:
             settings, _ = self.store.get_settings(plan["project_id"])
             pause = None
             if settings.agent_mode == "real":
-                pause = self.orch.quota_pause_for(settings.planner_harness, settings, fresh=True)
+                planned = _plan_settings(plan, settings)
+                pause = self.orch.quota_pause_for(planned.planner_harness, planned, fresh=True)
             cancel = threading.Event()
             try:
                 if pause is not None:
@@ -190,10 +191,12 @@ class PlanningService:
                 stream_path=stream,
                 work_dir=self.orch.data_dir / "checkouts" / f"plan-{plan_id}-io",
                 isolation=settings.isolation,
-                project_rules=str((plan.get("routing") or {}).get("project_rules") or ""),
+                project_rules=_plan_rules(plan, settings),
                 cancel=cancel,
             )
-            planner = self.orch.agents_for(settings).planner
+            # The provider/model stored with the request is what runs, even if the
+            # settings changed while the plan waited for a usage reset.
+            planner = self.orch.agents_for(_plan_settings(plan, settings)).planner
             assert planner is not None  # noqa: S101 - checked in start()
             if cancel.is_set():
                 raise AgentError(
@@ -290,6 +293,27 @@ class PlanningService:
 
     def _event(self, project_id: str, plan_id: str, kind: str, message: str) -> None:
         self.store.add_event(project_id, EventIn(kind, message, payload={"plan_id": plan_id}))
+
+
+def _plan_settings(plan: dict[str, Any], settings: Any) -> Any:
+    """Settings with the planner provider/model/effort recorded when the plan was requested."""
+    if plan.get("harness") not in ("claude-code", "codex-cli"):
+        return settings
+    return settings.model_copy(
+        update={
+            "planner_harness": plan["harness"],
+            "planner_model": plan.get("requested_model") or settings.planner_model,
+            "planner_effort": plan.get("effort") or settings.planner_effort,
+        }
+    )
+
+
+def _plan_rules(plan: dict[str, Any], settings: Any) -> str:
+    """Rules frozen with the request; plans saved before that existed use today's rules."""
+    routing = plan.get("routing") or {}
+    if "project_rules" in routing:
+        return str(routing["project_rules"] or "")
+    return rules_for(settings.project_rules, settings.project_rules_roles, "planner")
 
 
 def _overview(repo: Any, sha: str) -> str:
