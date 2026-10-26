@@ -146,3 +146,21 @@ manuelles Schlafen stoppt die Arbeit trotzdem; „System & Hilfe“ zeigt Ihre S
 Alle Daten liegen in `%LOCALAPPDATA%\AIDO` (Datenbank `aido.db`, Protokolle, Berichte,
 Arbeitsverzeichnisse). Für ein Backup AIDO beenden und den Ordner kopieren. Nach einem Neustart
 setzt AIDO offene Runs am gespeicherten Stand fort.
+
+## Neu in Ausbauphase 5 – Kurzanleitung
+
+1. **Stabile AIDO einrichten (einmalig):**
+   `C:\Users\Darts\Projects\AIDO\.venv\Scripts\aido.exe install-stable --source <Git-Quelle>`
+   – danach immer mit `AIDO starten.cmd` im Installationsordner starten (Details: `docs/UPDATER.md`).
+2. **Aktualisieren:** „System & Hilfe → Aktualisierung → Nach Updates suchen → Auf x.y.z
+   aktualisieren“. Angeboten werden nur freigegebene Versionen; bei einem Fehler kehrt AIDO selbst
+   zur vorherigen Version und zur Datensicherung zurück. „Zurück zu vX“ geht auch von Hand.
+3. **Modellwahl:** Einstellungen → Rollen: Anbieter wählen (bleibt immer Ihre Entscheidung),
+   Modell/Effort fest oder „Automatisch“. Profil „Automatisch (lernend)“ setzt alles auf
+   automatisch. „Lernende Modellwahl“ zeigt Regeln, Gründe und Ergebnisse; Regeln lassen sich
+   zurücksetzen. Pro Aufgabe sind Ausnahmen im Aufgabenfenster möglich.
+4. **Planer:** „Planen & Importieren → Wer plant?“ – Anbieter, Modell, Effort; dann Vorhaben
+   beschreiben, Plan prüfen/bearbeiten, übernehmen. Der manuelle Import bleibt darunter.
+5. **Projektregeln:** Einstellungen → „Projektregeln für Agenten“ – Text eintragen, „Regeln
+   prüfen“, speichern. Dateien wie `CLAUDE.md` werden nur angezeigt, nicht automatisch übernommen.
+6. **AIDO entwickelt AIDO:** siehe `docs/SELF_DEVELOPMENT.md` (oben).
