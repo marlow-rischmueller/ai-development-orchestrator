@@ -9,7 +9,18 @@ let selected = "";
 
 export function render(view) {
   root = { list: el("div", { class: "run-list" }), report: el("div", { class: "report" }) };
-  clear(view, el("div", { class: "toolbar" }, el("h1", { text: "Berichte" })), el("div", { class: "reports-layout" }, root.list, root.report));
+  const download = (label, href) => el("a", { class: "button ghost small", href, download: "" }, label);
+  const base = `/api/projects/${state.projectId}`;
+  const periodBar = el("section", { class: "card" }, el("h2", { text: "Zusammenfassungen und Übergabe" }),
+    el("p", { class: "muted small", text: "Lesbare Berichte ohne Protokolle und Zugangsdaten – zum Lesen, Weitergeben oder für einen neuen Chat. Persönliche Pfade werden gekürzt." }),
+    el("div", { class: "row wrap" },
+      download("Nachtbericht (18–8 Uhr)", `${base}/reports/period?preset=night&format=md`),
+      download("Tagesbericht (heute)", `${base}/reports/period?preset=today&format=md`),
+      download("Letzte 24 Stunden", `${base}/reports/period?preset=24h&format=md`),
+      download("Letzte 7 Tage", `${base}/reports/period?preset=7d&format=md`),
+      download("Projektübergabe (Markdown)", `${base}/handoff?format=md`),
+      download("Projektübergabe (JSON)", `${base}/handoff?format=json`)));
+  clear(view, el("div", { class: "toolbar" }, el("h1", { text: "Berichte" })), periodBar, el("div", { class: "reports-layout" }, root.list, root.report));
   selected = state.reportRun || "";
   state.reportRun = "";
   return refresh(true);

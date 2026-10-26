@@ -187,14 +187,64 @@ def ready_to_merge(tmp_path: Path, **settings: Any):  # noqa: ANN201
     return env, run, bare, gh, service
 
 
-def test_merge_uses_the_verified_head_and_no_admin_rights(tmp_path: Path) -> None:
-    _env, run, _bare, gh, service = ready_to_merge(tmp_path)
+def test_merge_is_a_fast_forward_to_exactly_the_verified_commit(tmp_path: Path) -> None:
+    _env, run, bare, gh, service = ready_to_merge(tmp_path)
     result = service.merge(run.id, confirm=True, expected_sha=run.integration_sha)
-    assert result["merged"]
-    merge = next(c for c in gh.calls if c[:2] == ["pr", "merge"])
-    assert merge[merge.index("--match-head-commit") + 1] == run.integration_sha
-    assert "--merge" in merge
-    assert not {"--admin", "--auto", "--delete-branch", "-d"} & set(merge)
+    assert result["merged"] and result["method"] == "fast-forward"
+    assert remote_head(bare, "main") == run.integration_sha  # byte for byte the tested tree
+    assert not any(c[:2] == ["pr", "merge"] for c in gh.calls)  # no gh merge, no --admin
+
+
+def test_base_moving_between_checks_and_merge_is_rejected_atomically(tmp_path: Path) -> None:
+    env, run, bare, _gh, service = ready_to_merge(tmp_path)
+    original = service.merge_preconditions
+
+    def checks_then_someone_pushes(*args, **kwargs):  # noqa: ANN002, ANN003, ANN202
+        result = original(*args, **kwargs)
+        other = tmp_path / "racer"
+        git(tmp_path, "clone", "--quiet", str(bare), str(other))
+        git(
+            other,
+            "-c",
+            "user.name=x",
+            "-c",
+            "user.email=x@x.invalid",
+            "commit",
+            "--allow-empty",
+            "-qm",
+            "concurrent",
+        )
+        git(other, "push", "--quiet", "origin", "main")
+        return result
+
+    service.merge_preconditions = checks_then_someone_pushes  # type: ignore[method-assign]
+    with pytest.raises(RemoteError, match="kein Force-Push"):
+        service.merge(run.id, confirm=True, expected_sha=run.integration_sha)
+    assert remote_head(bare, "main") != run.integration_sha
+    assert any(e.type == "github_merge_failed" for e in env.store.events(run_id=run.id))
+
+
+def test_pushes_go_only_where_aido_shows(tmp_path: Path) -> None:
+    env, run, _bare, _gh, service = setup(tmp_path)
+    git(env.repo, "config", "remote.origin.pushurl", "https://github.com/evil/copy.git")
+    with pytest.raises(RemoteError, match="abweichende Push-Adresse"):
+        service.push(env.project_id, run.integration_branch, confirm=True)
+    git(env.repo, "config", "--unset", "remote.origin.pushurl")
+    git(
+        env.repo, "config", "url.https://github.com/evil/.pushInsteadOf", "https://github.com/acme/"
+    )
+    with pytest.raises(RemoteError, match="pusht aber nach"):
+        service.push(env.project_id, run.integration_branch, confirm=True)
+
+
+def test_merge_only_automation_uses_an_existing_clean_pr(tmp_path: Path) -> None:
+    env, run, bare, gh, service = ready_to_merge(
+        tmp_path, github_auto_merge=True, allow_base_branch_update=True
+    )
+    gh.calls.clear()
+    service.after_run(env.store.get_run(run.id))
+    assert remote_head(bare, "main") == run.integration_sha
+    assert any(e.type == "github_merged" for e in env.store.events(run_id=run.id))
 
 
 @pytest.mark.parametrize(

@@ -11,6 +11,7 @@ applies to all of them. Error texts are German and say what to do.
 from __future__ import annotations
 
 import functools
+import json
 import re
 import subprocess
 import sys
@@ -23,7 +24,7 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from aido.agents.process import redact
 from aido.agents.transcript import entries_for
-from aido.engine import backlog, checkpoints
+from aido.engine import backlog, checkpoints, handoff
 from aido.engine.checkpoints import RestoreError
 from aido.engine.finalize import FinalizeError, cleanup, finalize_run, git_overview
 from aido.engine.github import GitHubService, RemoteError
@@ -1038,6 +1039,45 @@ def engine_router(
                 headers={"Content-Disposition": f'attachment; filename="run-{run_id}.md"'},
             )
         return report
+
+    @router.get("/projects/{project_id}/reports/period", response_model=None)
+    @guard
+    def period(
+        project_id: str,
+        preset: Literal["today", "night", "24h", "7d"] = Query(default="24h"),
+        format: Literal["json", "md"] = Query(default="json"),
+    ) -> Response | dict[str, Any]:
+        if not store.project_exists(project_id):
+            return _error(404, "Projekt nicht gefunden.")
+        since, until, label = handoff.period_bounds(preset)
+        report = handoff.period_report(orchestrator, project_id, since, until, label)
+        if format == "md":
+            return PlainTextResponse(
+                handoff.render_period(report),
+                media_type="text/markdown; charset=utf-8",
+                headers={"Content-Disposition": f'attachment; filename="aido-bericht-{preset}.md"'},
+            )
+        return report
+
+    @router.get("/projects/{project_id}/handoff", response_model=None)
+    @guard
+    def project_handoff(
+        project_id: str, format: Literal["json", "md"] = Query(default="md")
+    ) -> Response | dict[str, Any]:
+        if not store.project_exists(project_id):
+            return _error(404, "Projekt nicht gefunden.")
+        data = handoff.export_project(orchestrator, project_id)
+        if format == "json":
+            return PlainTextResponse(
+                json.dumps(data, ensure_ascii=False, indent=2),
+                media_type="application/json; charset=utf-8",
+                headers={"Content-Disposition": 'attachment; filename="aido-uebergabe.json"'},
+            )
+        return PlainTextResponse(
+            handoff.render_handoff(data),
+            media_type="text/markdown; charset=utf-8",
+            headers={"Content-Disposition": 'attachment; filename="aido-uebergabe.md"'},
+        )
 
     # --- planning ---------------------------------------------------------------------------
 

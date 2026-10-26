@@ -17,16 +17,24 @@ strictly. AIDO merges only if
 * the run is finished and every integrated task has passed tests and an
   approval for exactly its commit (same evidence as the local completion),
 * the integration branch tip is the last approved commit (no unreviewed
-  commit on top), the remote branch and the PR head are exactly that commit
-  (``gh pr merge --match-head-commit``), and the remote base branch is an
-  ancestor (so the merge result has byte for byte the tested tree),
+  commit on top), the remote branch and the PR head are exactly that commit,
+  and the remote base branch is an ancestor of it,
 * GitHub reports the PR as open, mergeable and clean, no check failed or is
   pending and no reviewer requested changes,
 * the user confirmed it in the GUI, or the project explicitly opted in to
   automatic merges (``github_auto_merge``) *and* to updating the base branch
   (``allow_base_branch_update``).
 
-Never used: force push, ``--admin``, ``--auto``, branch deletion.
+The merge is a plain fast-forward push of the verified commit to the base
+branch - atomic on the server: if the base moved after the checks, GitHub
+rejects it, so the result is byte for byte the tested tree. GitHub marks the
+PR as merged. A protected base branch that forbids direct pushes is reported;
+the user then merges on GitHub.
+
+Pushes go only to the repository that is displayed: a separate push URL or
+``pushInsteadOf`` rewriting is refused.
+
+Never used: force push, ``gh pr merge --admin``/``--auto``, branch deletion.
 """
 
 from __future__ import annotations
@@ -198,7 +206,27 @@ class GitHubService:
         slug = repo_slug(url)
         if slug is None:
             raise RemoteError(f"Remote „{name}“ ({url}) ist kein github.com-Repository.")
+        self._check_push_target(repo, name, slug)
         return repo, name, url, slug
+
+    @staticmethod
+    def _check_push_target(repo: GitRepo, name: str, slug: str) -> None:
+        """Pushes must go exactly where the user is shown: no separate push URL."""
+        pushurls = repo.run(
+            "config", "--get-all", f"remote.{name}.pushurl", check=False
+        ).stdout.split()
+        if any(repo_slug(u) != slug for u in pushurls):
+            raise RemoteError(
+                f"Remote „{name}“ hat eine abweichende Push-Adresse ({', '.join(pushurls)}). "
+                "AIDO pusht nur dorthin, wo es auch liest – bitte remote.<name>.pushurl prüfen."
+            )
+        fetch = repo.run("remote", "get-url", name, check=False).stdout.strip()
+        push = repo.run("remote", "get-url", "--push", name, check=False).stdout.strip()
+        if fetch != push:
+            raise RemoteError(
+                f"Remote „{name}“ liest von {fetch}, pusht aber nach {push} (pushInsteadOf?). "
+                "AIDO pusht nur dorthin, wo es auch liest."
+            )
 
     def _remote_heads(self, repo: GitRepo, remote: str) -> dict[str, str]:
         done = repo.remote_run("ls-remote", "--heads", remote)
@@ -535,22 +563,21 @@ class GitHubService:
             raise RemoteError("Bitte den Merge ausdrücklich bestätigen.")
         repo, slug, pr = self.merge_preconditions(run, expected_sha)
         head = pr["headRefOid"]
-        done = self.gh.run(
-            [
-                "pr",
-                "merge",
-                str(pr["number"]),
-                "--repo",
-                slug,
-                "--merge",
-                "--match-head-commit",
-                head,
-            ],
-            cwd=repo.path,
-            timeout=120,
-        )
-        if done.exit_code != 0:
-            message = _gh_error(done)
+        # The merge itself is an atomic fast-forward push of exactly the verified commit:
+        # GitHub rejects it if the base branch moved since the checks above, so nothing
+        # untested can enter the result; GitHub then marks the pull request as merged.
+        name = run.settings.github_remote
+        done = repo.remote_run("push", "--porcelain", name, f"{head}:refs/heads/{run.base_branch}")
+        if done.returncode != 0:
+            text = done.stderr or done.stdout
+            if "protected branch" in text.lower() or "gh006" in text.lower():
+                message = (
+                    f"{run.base_branch} ist auf GitHub geschützt und erlaubt keinen direkten "
+                    "Fast-Forward. Bitte den Pull Request auf GitHub selbst mergen (Methode "
+                    "„Merge commit“ hält den geprüften Stand unverändert)."
+                )
+            else:
+                message = _git_remote_error(text)
             self._event(
                 run,
                 "github_merge_failed",
@@ -565,7 +592,13 @@ class GitHubService:
             f"{head} ({'automatic' if automatic else 'confirmed by user'})",
             {"number": pr["number"], "url": pr.get("url"), "sha": head, "automatic": automatic},
         )
-        return {"merged": True, "number": pr["number"], "url": pr.get("url"), "sha": head}
+        return {
+            "merged": True,
+            "number": pr["number"],
+            "url": pr.get("url"),
+            "sha": head,
+            "method": "fast-forward",
+        }
 
     # --- automation (opt-in per project) ---------------------------------------------
 
@@ -591,13 +624,15 @@ class GitHubService:
         settings = run.settings
         if settings.merge_mode != "integration" or run.integration_sha in (None, run.base_sha):
             return
-        if not (settings.github_auto_push or settings.github_auto_pr):
+        if not (settings.github_auto_push or settings.github_auto_pr or settings.github_auto_merge):
             return
         try:
             if settings.github_auto_pr:
                 self.create_or_update_pr(run.id, confirm=False, automatic=True)
-            else:
+            elif settings.github_auto_push:
                 self.push(run.project_id, run.integration_branch, confirm=False, automatic=True)
+            # Merge-only automation works with a PR the user created; the preconditions
+            # explain in the event what is missing.
             if settings.github_auto_merge:
                 self.merge(run.id, confirm=False, expected_sha=None, automatic=True)
         except (RemoteError, GitError) as exc:
