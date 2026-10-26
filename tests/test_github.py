@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import dataclasses
 import json
 from collections.abc import Sequence
 from pathlib import Path
@@ -15,12 +16,18 @@ from aido.engine.github import (
     GhCli,
     GitHubService,
     RemoteError,
+    _gh_error,
+    _git_remote_error,
     checks_state,
     repo_slug,
 )
 from aido.models import RunState
 
 from engine_helpers import git, make_env
+
+# Pushes to a local bare repository: Git's local transport starts sh.exe (MSYS2), which
+# cannot start in AIDO's sandbox - runs in the host check, see docs/SELF_DEVELOPMENT.md.
+pytestmark = pytest.mark.git_transport
 
 URL = "https://github.com/acme/demo.git"
 
@@ -124,6 +131,24 @@ def test_agents_never_get_github_tokens() -> None:
     assert "PATH" in env and not {"GH_TOKEN", "GITHUB_TOKEN", "GH_ENTERPRISE_TOKEN"} & set(env)
 
 
+def test_missing_logins_and_network_errors_are_explained_without_secrets() -> None:
+    # Texts as printed by Git 2.56 / gh 2.102 on Windows during the real GitHub test.
+    no_git_login = (
+        "fatal: could not read Username for 'https://github.com': terminal prompts disabled"
+    )
+    assert "gh auth login" in _git_remote_error(no_git_login)
+    assert "gh auth setup-git" in _git_remote_error(no_git_login)
+    no_gh_login = (
+        "To get started with GitHub CLI, please run:  gh auth login\n"
+        "Alternatively, populate the GH_TOKEN environment variable with a GitHub API "
+        "authentication token."
+    )
+    message = _gh_error(CommandResult(4, "", no_gh_login))
+    assert "gh auth login" in message and "TOKEN" not in message
+    proxy = "fatal: unable to access 'https://github.com/a/b.git/': Failed to connect to 127.0.0.1"
+    assert "nicht erreichbar" in _git_remote_error(proxy)
+
+
 def test_status_shows_repository_and_branch_relations(tmp_path: Path) -> None:
     env, run, _bare, _gh, service = setup(tmp_path)
     status = service.status(env.project_id, run.id)
@@ -132,6 +157,11 @@ def test_status_shows_repository_and_branch_relations(tmp_path: Path) -> None:
     assert rel["main"] == "aktuell"
     assert rel[run.integration_branch] == "nicht auf GitHub"
     assert status["pull_request"] is None
+    # After a merge on GitHub the local base is only behind - not "abweichend".
+    service.push(env.project_id, run.integration_branch, confirm=True)
+    git(env.repo, "push", "--quiet", "origin", f"{run.integration_sha}:refs/heads/main")
+    rel = {b["branch"]: b["relation"] for b in service.status(env.project_id)["branches"]}
+    assert rel["main"] == "GitHub neuer – lokal mit git pull aktualisieren"
 
 
 def test_push_only_aido_branches_with_confirmation_and_never_force(tmp_path: Path) -> None:
@@ -174,6 +204,9 @@ def test_pull_request_per_run_with_evidence_and_update(tmp_path: Path) -> None:
     assert create[create.index("--head") + 1] == run.integration_branch
     body = gh.stdin[gh.calls.index(create)] or ""
     assert "| T1 A |" in body and "python-unittest: passed" in body and "approved" in body
+    # The reviewer's model/effort, its independence and the verified commits are evidence too.
+    assert "mock/high, anderer Anbieter" in body and "(ohne Isolation)" in body
+    assert f"geprüfter Endstand `{run.integration_sha[:10]}`" in body
     # Second call updates the open PR instead of creating another one.
     again = service.create_or_update_pr(run.id, confirm=True)
     assert again["action"] == "updated"
@@ -261,6 +294,26 @@ def test_merge_only_automation_uses_an_existing_clean_pr(tmp_path: Path) -> None
             {"statusCheckRollup": [{"name": "ci", "status": "QUEUED", "conclusion": ""}]},
             "laufen noch",
         ),
+        # As observed on github.com: a commit status (StatusContext) makes the PR "UNSTABLE";
+        # the message must still name the check.
+        (
+            {
+                "mergeStateStatus": "UNSTABLE",
+                "statusCheckRollup": [
+                    {"__typename": "StatusContext", "context": "demo/ci", "state": "FAILURE"}
+                ],
+            },
+            "Fehlgeschlagene GitHub-Checks: demo/ci",
+        ),
+        (
+            {
+                "mergeStateStatus": "UNSTABLE",
+                "statusCheckRollup": [
+                    {"__typename": "StatusContext", "context": "demo/ci", "state": "PENDING"}
+                ],
+            },
+            "GitHub-Checks laufen noch: demo/ci",
+        ),
         ({"mergeable": "CONFLICTING", "mergeStateStatus": "DIRTY"}, "nicht als sauber"),
         ({"reviewDecision": "CHANGES_REQUESTED"}, "Änderungen angefordert"),
         ({"isDraft": True}, "Entwurf"),
@@ -277,11 +330,61 @@ def test_merge_is_refused_when_github_is_not_clean(
     assert not any(c[:2] == ["pr", "merge"] for c in gh.calls)
 
 
+def test_a_foreign_commit_on_the_remote_integration_branch_is_never_merged(
+    tmp_path: Path,
+) -> None:
+    # As in the real GitHub test: someone pushes onto AIDO's branch, GitHub calls the PR clean.
+    _env, run, bare, gh, service = ready_to_merge(tmp_path)
+    other = tmp_path / "other"
+    git(tmp_path, "clone", "--quiet", "-b", run.integration_branch, str(bare), str(other))
+    git(other, "-c", "user.name=x", "-c", "user.email=x@x.invalid", "commit", "--allow-empty",
+        "-qm", "foreign")  # fmt: skip
+    git(other, "push", "--quiet", "origin", run.integration_branch)
+    foreign = remote_head(bare, run.integration_branch)
+    gh.prs[0]["headRefOid"] = foreign
+    with pytest.raises(RemoteError, match="nur den geprüften Commit"):
+        service.merge(run.id, confirm=True, expected_sha=foreign)
+    with pytest.raises(RemoteError, match="fremde Commits"):
+        service.merge(run.id, confirm=True, expected_sha=run.integration_sha)
+    with pytest.raises(RemoteError, match="kein Force-Push"):
+        service.create_or_update_pr(run.id, confirm=True)
+    assert remote_head(bare, run.integration_branch) == foreign
+    assert remote_head(bare, "main") != run.integration_sha
+
+
+def test_a_run_on_an_unmerged_run_lists_and_checks_the_inherited_commits(tmp_path: Path) -> None:
+    # As in the real GitHub test: run 2 builds on run 1's unmerged result, so its PR also
+    # brings run 1's commit into main - it must be documented and verified as well.
+    env, run1, bare, gh, service = setup(tmp_path)
+    env.store.create_task(env.project_id, title="B", description="b", acceptance="-")
+    run2 = env.orchestrator.start_run(env.project_id)
+    env.run_all()
+    run2 = env.store.get_run(run2.id)
+    assert run2.base_sha == run1.integration_sha != run2.integration_sha
+    service.create_or_update_pr(run2.id, confirm=True)
+    body = gh.stdin[next(i for i, c in enumerate(gh.calls) if c[:2] == ["pr", "create"])] or ""
+    assert f"T1 A (aus Run {run1.id}, noch nicht in main)" in body and "| T2 B |" in body
+    assert body.index("T1 A") < body.index("T2 B")
+    gh.prs[0]["headRefOid"] = run2.integration_sha
+    # An unverified start of the chain is refused ...
+    broken = dataclasses.replace(run2, base_sha=git(env.repo, "rev-parse", "main"))
+    remote_base = remote_head(bare, "main") or ""
+    service._verify_inherited(service._repo(env.project_id), broken, remote_base)  # main: ok
+    foreign = git(env.repo, "commit-tree", "-m", "x", f"{run1.integration_sha}^{{tree}}")
+    with pytest.raises(RemoteError, match="weder in main"):
+        service._verify_inherited(
+            service._repo(env.project_id), dataclasses.replace(run2, base_sha=foreign), remote_base
+        )
+    # ... the verified chain merges exactly the head, including run 1's commit.
+    service.merge(run2.id, confirm=True, expected_sha=run2.integration_sha)
+    assert remote_head(bare, "main") == run2.integration_sha
+
+
 def test_merge_is_refused_for_stale_display_unconfirmed_or_moved_base(tmp_path: Path) -> None:
     env, run, bare, gh, service = ready_to_merge(tmp_path)
     with pytest.raises(RemoteError, match="bestätigen"):
         service.merge(run.id, confirm=False, expected_sha=run.integration_sha)
-    with pytest.raises(RemoteError, match="geändert"):
+    with pytest.raises(RemoteError, match="nur den geprüften Commit"):
         service.merge(run.id, confirm=True, expected_sha="1" * 40)
     with pytest.raises(RemoteError, match="nicht freigegeben"):
         service.merge(run.id, confirm=False, expected_sha=None, automatic=True)
@@ -346,6 +449,7 @@ def test_automation_is_opt_in_and_failures_do_not_break_the_run(tmp_path: Path) 
     assert failed and "nicht erreichbar" in failed[-1].message
 
 
+@pytest.mark.loopback
 def test_api_requires_confirmation(tmp_path: Path) -> None:
     from fastapi import FastAPI
     from fastapi.testclient import TestClient

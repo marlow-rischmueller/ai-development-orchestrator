@@ -52,7 +52,7 @@ from typing import TYPE_CHECKING, Any
 from aido.engine.finalize import FinalizeError, _verify_evidence
 from aido.engine.handoff import Scrubber
 from aido.git.repo import GitError, GitRepo
-from aido.models import Run, TaskStatus
+from aido.models import Run, Task, TaskStatus
 from aido.storage.engine import EventIn
 
 if TYPE_CHECKING:
@@ -152,8 +152,9 @@ def _git_remote_error(text: str) -> str:
         )
     if "authentication" in lowered or "could not read username" in lowered or "403" in lowered:
         return (
-            "Anmeldung für den Push fehlt – im Terminal einmal `gh auth setup-git` ausführen "
-            "(oder einmal selbst `git push`)."
+            "Git hat keine GitHub-Anmeldung – im Terminal einmal `gh auth login` und danach "
+            "`gh auth setup-git` ausführen (oder einmal selbst `git push`). AIDO fragt nie "
+            "selbst nach Zugangsdaten."
         )
     if "could not resolve host" in lowered or "unable to access" in lowered:
         return "GitHub ist nicht erreichbar (Netzwerk). Später erneut versuchen."
@@ -287,8 +288,13 @@ class GitHubService:
             return "nicht auf GitHub"
         if local == remote:
             return "aktuell"
-        if repo.try_rev_parse(f"{remote}^{{commit}}") and repo.is_ancestor(remote, local):
+        if repo.try_rev_parse(f"{remote}^{{commit}}") is None:
+            return "GitHub hat Commits, die lokal fehlen"
+        if repo.is_ancestor(remote, local):
             return "lokal neuer – Push möglich"
+        if repo.is_ancestor(local, remote):
+            # e.g. after a merge on GitHub: the local branch is only behind, nothing is lost.
+            return "GitHub neuer – lokal mit git pull aktualisieren"
         return "abweichend – GitHub hat andere Commits"
 
     # --- status ----------------------------------------------------------------------
@@ -389,35 +395,87 @@ class GitHubService:
 
     # --- pull request ------------------------------------------------------------------
 
-    def pr_body(self, run: Run) -> str:
+    def covered_tasks(
+        self, repo: GitRepo, run: Run, remote_base: str | None
+    ) -> list[tuple[Task, Run]]:
+        """AIDO tasks whose verified commits the PR brings into the base, oldest first.
+
+        A run builds on the unmerged result of the previous run, so its pull request also
+        contains that run's commits - they are listed (and checked) like the run's own.
+        If GitHub's base commit is not known locally, the local base branch is used, and
+        failing that the run's own base.
+        """
+        head = run.integration_sha
+        if not head:
+            return []
+        start = run.base_sha
+        for candidate in (remote_base, repo.try_rev_parse(f"refs/heads/{run.base_branch}")):
+            if (
+                candidate
+                and repo.try_rev_parse(f"{candidate}^{{commit}}")
+                and repo.is_ancestor(candidate, head)
+            ):
+                start = candidate
+                break
+        listed = repo.run("rev-list", "--reverse", f"{start}..{head}").stdout.split()
+        order = {sha: index for index, sha in enumerate(listed)}
+        tasks = [t for t in self.store.list_tasks(run.project_id) if t.integrated_sha in order]
+        tasks.sort(key=lambda t: order[t.integrated_sha or ""])
+        runs: dict[str, Run] = {run.id: run}
+        result = []
+        for task in tasks:
+            if task.run_id not in runs:
+                runs[task.run_id] = self.store.get_run(task.run_id)
+            result.append((task, runs[task.run_id]))
+        return result
+
+    def pr_body(self, run: Run, remote_base: str | None = None) -> str:
+        isolation = "in der Sandbox" if run.settings.isolation == "sandbox" else "ohne Isolation"
         lines = [
             f"Automatisch von AIDO erstellt (Run `{run.id}`, ohne KI-Aufruf).",
             "",
             f"Branch `{run.integration_branch}` → `{run.base_branch}`. Jede Aufgabe wurde für "
-            "genau ihren Commit von AIDO getestet und unabhängig geprüft.",
+            f"genau ihren Commit von AIDO getestet ({isolation}) und unabhängig geprüft.",
+            "",
+            f"Basis `{run.base_sha[:10]}` · geprüfter Endstand "
+            f"`{(run.integration_sha or '')[:10]}`",
             "",
             "| Aufgabe | Commit | Tests | Review |",
             "|---|---|---|---|",
         ]
-        for task in self.store.list_tasks(run.project_id):
-            if task.run_id != run.id or not task.integrated_sha:
-                continue
-            sha = task.integrated_sha
+        for task, origin in self.covered_tasks(self._repo(run.project_id), run, remote_base):
+            sha = task.integrated_sha or ""
             latest: dict[str, Any] = {}
             for test in self.store.test_executions(task_id=task.id, sha=sha):
                 latest[test.command_id] = test
-            tests = ", ".join(f"{t.command_id}: {t.status}" for t in latest.values()) or "–"
+            tests = (
+                ", ".join(
+                    f"{t.command_id}: {t.status}{f' ({t.summary})' if t.summary else ''}"
+                    for t in latest.values()
+                )
+                or "–"
+            )
             reviews = [r for r in self.store.reviews(task_id=task.id, sha=sha)]
             review = reviews[-1] if reviews else None
-            review_text = (
-                f"{review.verdict.value} ({review.harness}"
-                f"{', ' + review.observed_model if review.observed_model else ''}"
-                f"{', gleicher Anbieter' if review.independence == 'same-provider' else ''})"
-                if review
-                else "–"
-            )
-            title = task.title.replace("|", "/")[:80]
-            lines.append(f"| {task.key} {title} | `{sha[:10]}` | {tests} | {review_text} |")
+            review_text = "–"
+            if review:
+                # Codex does not report the model it used; then the requested one is shown.
+                model = review.observed_model or review.requested_model
+                details = [review.harness]
+                if model:
+                    details.append(f"{model}/{review.effort}" if review.effort else model)
+                details.append(
+                    "gleicher Anbieter"
+                    if review.independence == "same-provider"
+                    else "anderer Anbieter"
+                )
+                review_text = f"{review.verdict.value} ({', '.join(details)})"
+            title = task.title[:80]
+            if origin.id != run.id:
+                title += f" (aus Run {origin.id}, noch nicht in {run.base_branch})"
+            cells = [f"{task.key} {title}", f"`{sha[:10]}`", tests, review_text]
+            row = " | ".join(c.replace("|", "/").replace("\n", " ") for c in cells)
+            lines.append(f"| {row} |")
         blocked = [
             t.key
             for t in self.store.list_tasks(run.project_id)
@@ -438,9 +496,9 @@ class GitHubService:
             raise RemoteError(
                 "In diesem Run wurde noch nichts integriert – kein Pull Request nötig."
             )
-        repo, _, _, slug = self._remote(run.project_id)
+        repo, name, _, slug = self._remote(run.project_id)
         pushed = self.push(run.project_id, run.integration_branch, confirm=True, automatic=True)
-        body = self.pr_body(run)
+        body = self.pr_body(run, self._remote_heads(repo, name).get(run.base_branch))
         existing = self._find_pr(repo, slug, run)
         if existing and existing.get("state") == "OPEN":
             done = self.gh.run(
@@ -521,10 +579,25 @@ class GitHubService:
                 "Der Integrationsbranch steht nicht auf dem letzten geprüften Commit – kein Merge."
             )
         if expected_sha is not None and expected_sha != head:
-            raise RemoteError("Der Stand hat sich seit der Anzeige geändert – bitte neu laden.")
+            raise RemoteError(
+                f"Bestätigt wurde {expected_sha[:10]}, geprüft ist aber {head[:10]} – AIDO mergt "
+                "nur den geprüften Commit (fremde Commits auf GitHub nie). Bitte neu laden."
+            )
         heads = self._remote_heads(repo, name)
-        if heads.get(run.integration_branch) != head:
-            raise RemoteError("Der geprüfte Stand ist noch nicht auf GitHub – bitte zuerst pushen.")
+        remote_head = heads.get(run.integration_branch)
+        if remote_head != head:
+            if remote_head is None or (
+                repo.try_rev_parse(f"{remote_head}^{{commit}}")
+                and repo.is_ancestor(remote_head, head)
+            ):
+                raise RemoteError(
+                    "Der geprüfte Stand ist noch nicht auf GitHub – bitte zuerst pushen."
+                )
+            raise RemoteError(
+                f"{run.integration_branch} steht auf GitHub auf {remote_head[:10]}, nicht auf dem "
+                f"geprüften Commit {head[:10]} (fremde Commits?). AIDO überschreibt und mergt das "
+                "nicht – bitte auf GitHub klären."
+            )
         remote_base = heads.get(run.base_branch)
         if remote_base is None:
             raise RemoteError(f"{run.base_branch} existiert auf GitHub nicht.")
@@ -535,6 +608,7 @@ class GitHubService:
                 f"{run.base_branch} auf GitHub hat neue Commits – der geprüfte Stand passt nicht "
                 "mehr linear darauf. Kein automatischer Merge; bitte neu planen oder manuell lösen."
             )
+        self._verify_inherited(repo, run, remote_base)
         pr = self._find_pr(repo, slug, run)
         if pr is None or pr.get("state") != "OPEN":
             raise RemoteError("Es gibt keinen offenen Pull Request für diesen Run.")
@@ -546,6 +620,12 @@ class GitHubService:
             raise RemoteError("Der Pull Request hat einen anderen Zielbranch.")
         if pr.get("reviewDecision") == "CHANGES_REQUESTED":
             raise RemoteError("Auf GitHub wurden Änderungen angefordert.")
+        # Checks first: GitHub reports failing or pending checks only as "UNSTABLE".
+        state, names = checks_state(pr.get("statusCheckRollup"))
+        if state == "failed":
+            raise RemoteError("Fehlgeschlagene GitHub-Checks: " + ", ".join(names))
+        if state == "pending":
+            raise RemoteError("GitHub-Checks laufen noch: " + ", ".join(names))
         if pr.get("mergeable") != "MERGEABLE" or pr.get("mergeStateStatus") not in (
             "CLEAN",
             "HAS_HOOKS",
@@ -554,12 +634,32 @@ class GitHubService:
                 "GitHub meldet den Pull Request nicht als sauber mergebar "
                 f"({pr.get('mergeable')}, {pr.get('mergeStateStatus')})."
             )
-        state, names = checks_state(pr.get("statusCheckRollup"))
-        if state == "failed":
-            raise RemoteError("Fehlgeschlagene GitHub-Checks: " + ", ".join(names))
-        if state == "pending":
-            raise RemoteError("GitHub-Checks laufen noch: " + ", ".join(names))
         return repo, slug, pr
+
+    def _verify_inherited(self, repo: GitRepo, run: Run, remote_base: str) -> None:
+        """Commits of earlier, unmerged runs in the PR: evidence and an unbroken chain.
+
+        Every run whose tasks the PR brings in must have full evidence, and each such run
+        must start either from what GitHub's base already contains or from a verified task
+        commit inside the PR - otherwise unchecked commits could ride along.
+        """
+        covered = self.covered_tasks(repo, run, remote_base)
+        points = {task.integrated_sha for task, _ in covered}
+        runs = {run.id: run, **{origin.id: origin for _, origin in covered}}
+        for other in runs.values():
+            if other.id != run.id:
+                try:
+                    _verify_evidence(self.orch, other)
+                except FinalizeError as exc:
+                    raise RemoteError(
+                        f"Nachweise des früheren Runs {other.id} fehlen: {exc}"
+                    ) from exc
+            if other.base_sha not in points and not repo.is_ancestor(other.base_sha, remote_base):
+                raise RemoteError(
+                    f"Run {other.id} baut auf {other.base_sha[:10]} auf, das weder in "
+                    f"{run.base_branch} auf GitHub enthalten noch von AIDO geprüft ist – "
+                    "kein Merge."
+                )
 
     def merge(
         self,

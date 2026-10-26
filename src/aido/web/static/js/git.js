@@ -5,6 +5,9 @@ import { button, chip, clear, confirmDialog, el, emptyState, help, short, toast 
 import { state } from "./state.js";
 
 let root = null;
+// Last GitHub answer of the selected project. The view is rebuilt on every poll, so the card is
+// drawn from here; GitHub itself is only asked again on request (each query is a network call).
+let github = null;
 const STATUS_TONE = { ready: "warning", merged: "success", open: "progress", empty: "neutral", diverged: "error", missing: "neutral" };
 
 export function render(view) {
@@ -47,9 +50,7 @@ export async function refresh() {
     el("section", { class: "card" }, el("h2", { text: "Runs und Integrationsstände" }),
       data.runs.length ? el("table", { class: "table" }, el("thead", {}, el("tr", {}, ...["Run", "Integrationsbranch", "Aufgaben", "Status", "Abschluss"].map((h) => el("th", { text: h })))), el("tbody", {}, ...runs)) : emptyState("Noch keine Runs.")),
     checkpointCard(points),
-    el("section", { class: "card", id: "github-card" }, el("h2", { text: "GitHub" }),
-      el("p", { class: "muted small", text: "Optional. Alle Aktionen laufen ohne KI-Aufruf mit Ihrer eigenen gh-/Git-Anmeldung; AIDO pusht nie mit Force und löscht nichts auf GitHub." }),
-      button("GitHub-Stand abfragen", () => loadGitHub(data), "ghost small")),
+    githubCard(),
     el("section", { class: "card" }, el("h2", { text: "Branches aufräumen" }),
       el("p", { class: "muted small", text: "Gelöscht werden nur AIDO-eigene Branches, deren Commits vollständig im Basis- oder einem Integrationsbranch enthalten sind. Nicht integrierte Versuche, laufende Aufgaben und alles außerhalb von aido/* bleiben unberührt. Prüfnachweise bleiben in AIDO gespeichert." }),
       data.branches.length ? el("table", { class: "table" }, el("thead", {}, el("tr", {}, ...["", "Branch", "Art", "Empfehlung", "Grund"].map((h) => el("th", { text: h })))), el("tbody", {}, ...branchRows)) : emptyState("Keine AIDO-Branches vorhanden."),
@@ -112,32 +113,29 @@ async function undoFinalize(run) {
   }
 }
 
-const RELATION_TONE = { aktuell: "success", "lokal neuer – Push möglich": "warning", "nicht auf GitHub": "neutral" };
+const RELATION_TONE = { aktuell: "success", "lokal neuer – Push möglich": "warning", "nicht auf GitHub": "neutral", "GitHub neuer – lokal mit git pull aktualisieren": "warning", "GitHub hat Commits, die lokal fehlen": "warning" };
 
-async function loadGitHub(data) {
-  const card = document.getElementById("github-card");
-  if (!card) return;
-  const latest = data.runs.find((r) => !["open", "missing", "empty"].includes(r.status)) || null;
-  let gh;
-  try {
-    gh = await api(`/api/projects/${state.projectId}/github${latest ? `?run_id=${latest.run_id}` : ""}`);
-  } catch (error) {
-    toast(error.message, "error");
-    return;
-  }
+function githubCard() {
   const parts = [el("h2", { text: "GitHub" })];
+  const cached = github && github.projectId === state.projectId ? github : null;
+  if (!cached || cached.loading) {
+    parts.push(el("p", { class: "muted small", text: "Optional. Alle Aktionen laufen ohne KI-Aufruf mit Ihrer eigenen gh-/Git-Anmeldung; AIDO pusht nie mit Force und löscht nichts auf GitHub." }),
+      cached ? el("p", { text: "GitHub wird abgefragt …" }) : button("GitHub-Stand abfragen", loadGitHub, "ghost small"));
+    return el("section", { class: "card", id: "github-card" }, ...parts);
+  }
+  const { gh, latest } = cached;
   if (!gh.configured || gh.reachable === false) {
     parts.push(el("p", { class: "warning", text: gh.problem || "Nicht verbunden." }),
-      el("p", { class: "muted small", text: "Lokal funktioniert alles weiter wie bisher." }));
-    clear(card, ...parts, button("Erneut abfragen", () => loadGitHub(data), "ghost small"));
-    return;
+      el("p", { class: "muted small", text: "Lokal funktioniert alles weiter wie bisher." }),
+      button("Erneut abfragen", loadGitHub, "ghost small"));
+    return el("section", { class: "card", id: "github-card" }, ...parts);
   }
   parts.push(el("p", {}, "Repository: ", el("code", { text: gh.repository }), ` (Remote „${gh.remote}“)`, gh.gh_available ? null : chip("gh fehlt – PR/Merge nicht möglich", "warning")),
     el("table", { class: "table small" }, el("thead", {}, el("tr", {}, ...["Branch", "Lokal", "GitHub", "Stand", ""].map((h) => el("th", { text: h })))),
       el("tbody", {}, ...gh.branches.map((b) => el("tr", {},
         el("td", {}, el("code", { text: b.branch })), el("td", { text: short(b.local) }), el("td", { text: short(b.remote) }),
         el("td", {}, chip(b.relation, RELATION_TONE[b.relation] || "error")),
-        el("td", {}, b.relation === "lokal neuer – Push möglich" || b.relation === "nicht auf GitHub" ? button("Pushen", () => push(b, gh, data), "ghost small") : null))))));
+        el("td", {}, b.relation === "lokal neuer – Push möglich" || b.relation === "nicht auf GitHub" ? button("Pushen", () => push(b, gh), "ghost small") : null))))));
   if (latest && gh.gh_available) {
     const pr = gh.pull_request;
     parts.push(el("h3", { text: `Pull Request für Run ${latest.run_id}` }));
@@ -145,14 +143,41 @@ async function loadGitHub(data) {
     if (pr && pr.number) {
       parts.push(el("p", {}, el("a", { href: pr.url, target: "_blank", rel: "noopener" }, `#${pr.number}`), ` · ${pr.state} · Ziel ${pr.base} · Stand ${short(pr.head)} · Checks: ${{ ok: "grün", none: "keine", pending: "laufen", failed: "fehlgeschlagen" }[pr.checks] || pr.checks} · mergebar: ${pr.mergeable || "?"}/${pr.merge_state || "?"}`));
     }
-    const prButton = button(pr && pr.number && pr.state === "OPEN" ? "PR aktualisieren" : "PR anlegen", () => createPr(latest, gh, data), "ghost small");
-    const mergeButton = pr && pr.state === "OPEN" ? button(`In ${pr.base} mergen`, () => merge(latest, pr, gh, data), "primary small") : null;
-    parts.push(el("div", { class: "row" }, prButton, mergeButton));
+    if (pr && pr.state === "MERGED") {
+      parts.push(el("p", { class: "ok small", text: `Gemergt – ${pr.base} auf GitHub enthält den geprüften Stand.` }));
+    } else {
+      const prButton = button(pr && pr.number && pr.state === "OPEN" ? "PR aktualisieren" : "PR anlegen", () => createPr(latest, gh), "ghost small");
+      // Only the commit AIDO tested and reviewed may be merged; a PR showing anything else
+      // (e.g. a foreign commit pushed on GitHub) gets an explanation instead of the button.
+      const verified = pr && pr.state === "OPEN" && pr.head === latest.integration_head;
+      const mergeButton = verified ? button(`In ${pr.base} mergen`, () => merge(latest, pr, gh), "primary small") : null;
+      if (pr && pr.state === "OPEN" && !verified) {
+        parts.push(el("p", { class: "warning", text: `Der Pull Request zeigt auf ${short(pr.head)}, geprüft ist ${short(latest.integration_head)}. AIDO mergt nur den geprüften Stand – bitte die fremden Commits auf GitHub prüfen.` }));
+      }
+      parts.push(el("div", { class: "row" }, prButton, mergeButton));
+    }
   }
-  clear(card, ...parts, button("Neu laden", () => loadGitHub(data), "ghost small"));
+  parts.push(el("p", { class: "muted small", text: `Abgefragt um ${cached.at.toLocaleTimeString("de-DE")}.` }), button("Neu laden", loadGitHub, "ghost small"));
+  return el("section", { class: "card", id: "github-card" }, ...parts);
 }
 
-async function push(branch, gh, data) {
+async function loadGitHub() {
+  const projectId = state.projectId;
+  github = { projectId, loading: true };
+  await refresh();
+  try {
+    const data = await api(`/api/projects/${projectId}/git`);
+    const latest = data.runs.find((r) => !["open", "missing", "empty"].includes(r.status)) || null;
+    const gh = await api(`/api/projects/${projectId}/github${latest ? `?run_id=${latest.run_id}` : ""}`);
+    github = { projectId, gh, latest, at: new Date() };
+  } catch (error) {
+    github = null;
+    toast(error.message, "error");
+  }
+  await refresh();
+}
+
+async function push(branch, gh) {
   const ok = await confirmDialog({
     title: `${branch.branch} pushen?`,
     body: [`Ziel: ${gh.repository} (Remote „${gh.remote}“), Branch ${branch.branch} auf ${short(branch.local)}.`, "Nur wenn GitHub den Stand als Fortsetzung annimmt – AIDO überschreibt nie fremde Commits."],
@@ -162,13 +187,13 @@ async function push(branch, gh, data) {
   try {
     await post(`/api/projects/${state.projectId}/github/push`, { branch: branch.branch, confirm: true });
     toast("Gepusht.", "success");
-    await loadGitHub(data);
+    await loadGitHub();
   } catch (error) {
     toast(error.message, "error");
   }
 }
 
-async function createPr(run, gh, data) {
+async function createPr(run, gh) {
   const ok = await confirmDialog({
     title: "Pull Request anlegen/aktualisieren?",
     body: [`${gh.repository}: ${run.integration_branch} → ${run.base_branch}. Der Integrationsbranch wird dafür gepusht; die PR-Beschreibung listet Tests und Reviews je Commit.`],
@@ -178,13 +203,13 @@ async function createPr(run, gh, data) {
   try {
     const result = await post(`/api/runs/${run.run_id}/github/pr`, { confirm: true });
     toast(`Pull Request ${result.action === "created" ? "angelegt" : "aktualisiert"}.`, "success");
-    await loadGitHub(data);
+    await loadGitHub();
   } catch (error) {
     toast(error.message, "error");
   }
 }
 
-async function merge(run, pr, gh, data) {
+async function merge(run, pr, gh) {
   const ok = await confirmDialog({
     title: `PR #${pr.number} in ${pr.base} mergen?`,
     body: [`${gh.repository}: ${run.integration_branch} → ${pr.base} auf genau ${short(pr.head)}.`,
@@ -196,7 +221,7 @@ async function merge(run, pr, gh, data) {
   try {
     await post(`/api/runs/${run.run_id}/github/merge`, { confirm: true, expected_sha: pr.head });
     toast("Gemergt.", "success");
-    await loadGitHub(data);
+    await loadGitHub();
   } catch (error) {
     toast(error.message, "error");
   }
