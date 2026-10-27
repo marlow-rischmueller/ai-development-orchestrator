@@ -310,3 +310,32 @@ def test_serve_refuses_unexpected_trigger(
     assert "left unchanged" in result.output
     assert fake.calls == []
     assert db.read_bytes() == before
+
+
+def test_serve_ends_before_port_and_database_when_its_start_was_withdrawn(
+    monkeypatch: pytest.MonkeyPatch, isolated_aido_env: Path, tmp_path: Path
+) -> None:
+    from aido.updater.launcher import server_lock_free
+
+    root = tmp_path / "install"
+    root.mkdir()
+    (root / "install.json").write_text(json.dumps({"current": "v1.0.0"}), encoding="utf-8")
+    port = free_port()
+    monkeypatch.setenv("AIDO_PORT", str(port))
+    monkeypatch.setenv("AIDO_INSTALL_ROOT", str(root))
+    monkeypatch.setenv("AIDO_LAUNCH_TOKEN", "withdrawn")
+    fake = FakeRunServer()
+    monkeypatch.setattr(aido.cli, "run_server", fake)
+    result = runner.invoke(app, ["serve"])
+    assert result.exit_code == 1 and "withdrew" in result.output
+    assert fake.calls == [] and not (isolated_aido_env / "aido.db").exists()
+    with socket.socket() as sock:
+        sock.bind(("127.0.0.1", port))  # the port was never taken
+    assert server_lock_free(root)  # and the lock is free again
+
+    (root / "install.json").write_text(
+        json.dumps({"current": "v1.0.0", "launch": "withdrawn"}), encoding="utf-8"
+    )
+    result = runner.invoke(app, ["serve"])
+    assert result.exit_code == 0, result.output
+    assert len(fake.calls) == 1

@@ -266,7 +266,7 @@ def test_an_interrupted_switch_is_rolled_back_at_the_next_start(tmp_path: Path) 
     started: list[str] = []
 
     class Quiet(Launcher):
-        def start(self, tag):  # noqa: ANN001, ANN202 - test double
+        def start(self, tag, token=None):  # noqa: ANN001, ANN202 - test double
             started.append(tag)
             return _Done()
 
@@ -395,7 +395,7 @@ def test_interrupted_switch_waits_while_a_server_still_answers(tmp_path: Path, m
     started: list[str] = []
 
     class Quiet(Launcher):
-        def start(self, tag):  # noqa: ANN001, ANN202 - test double
+        def start(self, tag, token=None):  # noqa: ANN001, ANN202 - test double
             started.append(tag)
             return _Done()
 
@@ -423,7 +423,7 @@ def test_schema_rollback_checks_the_address_of_the_restored_config(tmp_path: Pat
     seen: list[tuple[str, int]] = []
 
     class Probe(Launcher):
-        def start(self, tag):  # noqa: ANN001, ANN202 - test double
+        def start(self, tag, token=None):  # noqa: ANN001, ANN202 - test double
             return _Done()
 
         def healthy(self, process, host, port, version):  # noqa: ANN001, ANN202
@@ -529,7 +529,7 @@ def test_a_renewed_launcher_takes_over_the_switch(tmp_path: Path, monkeypatch) -
     calls: list[list[str]] = []
 
     class Restarting(Launcher):
-        def start(self, tag):  # noqa: ANN001, ANN202 - test double
+        def start(self, tag, token=None):  # noqa: ANN001, ANN202 - test double
             class Exit75(_Done):
                 def wait(self, *_a: object) -> int:
                     return 75
@@ -551,7 +551,7 @@ def test_health_check_follows_the_effective_port(tmp_path: Path) -> None:
     seen: list[int] = []
 
     class Probe(Launcher):
-        def start(self, tag):  # noqa: ANN001, ANN202 - test double
+        def start(self, tag, token=None):  # noqa: ANN001, ANN202 - test double
             return _Done()
 
         def healthy(self, process, host, port, version):  # noqa: ANN001, ANN202
@@ -574,7 +574,7 @@ def test_unrecorded_restore_starts_no_server(tmp_path: Path, monkeypatch) -> Non
     started: list[str] = []
 
     class Quiet(Launcher):
-        def start(self, tag):  # noqa: ANN001, ANN202 - test double
+        def start(self, tag, token=None):  # noqa: ANN001, ANN202 - test double
             started.append(tag)
             return _Done()
 
@@ -686,3 +686,188 @@ def test_the_target_of_a_running_switch_counts_as_managed(tmp_path: Path) -> Non
     )
     problem = service.managed_problem()
     assert problem is None or "install.json" not in problem  # only the interpreter check remains
+
+
+def _interrupted(root: Path, data: Path, launch: str = "switch-token") -> None:
+    backup = Launcher.snapshot(data, None, data / "update-backups" / "b1")
+    root.mkdir(exist_ok=True)
+    Installation(root).save(
+        {
+            "current": "v1.0.0",
+            "launch": launch,  # the start of the new server the dead launcher recorded
+            "switching": {
+                "from": "v1.0.0",
+                "to": "v1.1.0",
+                "backup": backup,
+                "data_dir": str(data),
+                "port": 1,
+            },
+        }
+    )
+
+
+def test_a_late_server_of_an_interrupted_switch_finds_its_start_withdrawn(
+    tmp_path: Path, monkeypatch
+) -> None:  # noqa: ANN001
+    """Final review item 1: a survivor that takes the lock only after the grace period."""
+    import aido.updater.launcher as launcher_module
+    from aido.updater.launcher import launch_allowed
+
+    monkeypatch.setattr(launcher_module, "RECOVERY_GRACE", 0.0)
+    monkeypatch.setattr(launcher_module, "RECOVERY_WAIT", 0.0)
+    monkeypatch.setattr(launcher_module, "port_answers", lambda host, port: False)
+    root, data = tmp_path / "install", _data(tmp_path)
+    _interrupted(root, data)
+    assert launch_allowed(root, "switch-token")  # before the recovery it may still run
+    started: list[tuple[str, str | None]] = []
+
+    class Quiet(Launcher):
+        def start(self, tag, token=None):  # noqa: ANN001, ANN202 - test double
+            started.append((tag, token))
+            return _Done()
+
+    assert Quiet(root).run() == 0
+    assert [tag for tag, _ in started] == ["v1.0.0"]
+    restored = started[0][1]
+    assert restored and restored != "switch-token"
+    # The survivor gets the lock only now: its start is withdrawn, the restored one is not.
+    assert not launch_allowed(root, "switch-token")
+    assert launch_allowed(root, restored)
+
+
+def test_starts_are_withdrawn_before_survivors_are_looked_for(tmp_path: Path, monkeypatch) -> None:  # noqa: ANN001
+    import aido.updater.launcher as launcher_module
+    from aido.updater.launcher import launch_allowed
+
+    monkeypatch.setattr(launcher_module, "RECOVERY_GRACE", 0.0)
+    monkeypatch.setattr(launcher_module, "RECOVERY_WAIT", 0.0)
+    monkeypatch.setattr(launcher_module, "port_answers", lambda host, port: True)
+    root, data = tmp_path / "install", _data(tmp_path)
+    _interrupted(root, data)
+    assert Launcher(root).run() == 2  # a server still answers: the user is asked
+    assert not launch_allowed(root, "switch-token")  # but no late start can join it any more
+    assert "switching" in Installation(root).data()
+
+
+def test_withdrawing_needs_a_writable_install_json(tmp_path: Path, monkeypatch) -> None:  # noqa: ANN001
+    import aido.updater.launcher as launcher_module
+
+    root, data = tmp_path / "install", _data(tmp_path)
+    _interrupted(root, data)
+    with closing(sqlite3.connect(data / "aido.db")) as conn, conn:
+        conn.execute("INSERT INTO t VALUES ('new work')")
+
+    def full_disk(*_a: object) -> None:
+        raise OSError(28, "No space left on device")
+
+    monkeypatch.setattr(launcher_module, "write_json", full_disk)
+    assert Launcher(root).run() == 3  # nothing restored, nothing started
+    with closing(sqlite3.connect(data / "aido.db")) as conn:
+        assert [r[0] for r in conn.execute("SELECT v FROM t")] == ["snapshot", "new work"]
+
+
+def test_every_started_server_gets_the_recorded_token(tmp_path: Path) -> None:
+    from aido.updater.launcher import launch_allowed
+
+    root, data = tmp_path / "install", _data(tmp_path)
+    (root / "versions" / "v2.0.0").mkdir(parents=True)
+    (root / "versions" / "v2.0.0" / "aido-version.json").write_text("{}", encoding="utf-8")
+    tokens: list[str | None] = []
+
+    class Probe(Launcher):
+        def start(self, tag, token=None):  # noqa: ANN001, ANN202 - test double
+            tokens.append(token)
+            return _Done()
+
+        def healthy(self, process, host, port, version):  # noqa: ANN001, ANN202
+            return True, "ok"
+
+    inst = Installation(root)
+    inst.save({"current": "v1.0.0"})
+    Probe(root).launch("v1.0.0")
+    inst.request_switch("v2.0.0", kind="update", data_dir=data, config_file=None, port=8000)
+    Probe(root).switch()
+    assert len(tokens) == 2 and tokens[0] != tokens[1]
+    assert launch_allowed(root, tokens[1]) and not launch_allowed(root, tokens[0])
+    assert inst.data()["current"] == "v2.0.0"
+
+
+def test_an_unreadable_install_json_is_not_overwritten_by_a_start(tmp_path: Path) -> None:
+    root = tmp_path / "install"
+    root.mkdir()
+    (root / "install.json").write_text("{broken", encoding="utf-8")
+    tokens: list[str | None] = []
+
+    class Quiet(Launcher):
+        def start(self, tag, token=None):  # noqa: ANN001, ANN202 - test double
+            tokens.append(token)
+            return _Done()
+
+    Quiet(root).launch("v1.0.0")
+    assert tokens == [None]  # starts without the check rather than not at all
+    assert (root / "install.json").read_text(encoding="utf-8") == "{broken"
+
+
+def test_the_restored_address_follows_the_versions_own_yaml_reading(tmp_path: Path) -> None:
+    """Final review item 8 / NEU-4: valid but unusual YAML for host/port."""
+    from aido.updater.launcher import effective_address
+
+    from engine_helpers import own_sources_env
+
+    env = own_sources_env()
+    env.pop("AIDO_HOST", None)
+    env.pop("AIDO_PORT", None)
+    config = tmp_path / "config.yaml"
+    for text in ("port : 8001\n", '"port": 8001\n', "{port: 8001, host: '127.0.0.1'}\n"):
+        config.write_text(text, encoding="utf-8")
+        assert effective_address(Path(sys.executable), config, env) == {
+            "host": "127.0.0.1",
+            "port": 8001,
+        }, text
+    missing = effective_address(Path(sys.executable), tmp_path / "missing.yaml", env)
+    assert missing == {"host": "127.0.0.1", "port": 8000}
+    assert effective_address(Path(sys.executable), config, {**env, "AIDO_PORT": "8002"}) == {
+        "host": "127.0.0.1",
+        "port": 8002,
+    }
+    config.write_text("port: [\n", encoding="utf-8")  # unreadable for that version
+    assert effective_address(Path(sys.executable), config, env) is None
+    assert effective_address(tmp_path / "no-python.exe", config, env) is None
+
+
+def test_schema_rollback_health_checks_the_address_the_old_version_reads(
+    tmp_path: Path, monkeypatch
+) -> None:  # noqa: ANN001
+    import aido.updater.launcher as launcher_module
+
+    from engine_helpers import own_sources_env
+
+    monkeypatch.setattr(launcher_module, "version_python", lambda root, tag: Path(sys.executable))
+    root, data = tmp_path / "install", _data(tmp_path)
+    (root / "versions" / "v1.0.0").mkdir(parents=True)
+    (root / "versions" / "v1.0.0" / "aido-version.json").write_text("{}", encoding="utf-8")
+    config = data / "config.yaml"
+    config.write_text('"port": 8001\n', encoding="utf-8")
+    old = Launcher.snapshot(data, config, data / "update-backups" / "old")
+    seen: list[tuple[str, int]] = []
+
+    class Probe(Launcher):
+        def server_env(self, tag):  # noqa: ANN001, ANN202 - this checkout plays the old version
+            return own_sources_env(super().server_env(tag))
+
+        def start(self, tag, token=None):  # noqa: ANN001, ANN202 - test double
+            return _Done()
+
+        def healthy(self, process, host, port, version):  # noqa: ANN001, ANN202
+            seen.append((host, port))
+            return True, "ok"
+
+    inst = Installation(root)
+    inst.save({"current": "v2.0.0"})
+    inst.request_switch(
+        "v1.0.0", kind="rollback", data_dir=data, config_file=config, port=8000, restore_backup=old
+    )
+    env = {k: v for k, v in __import__("os").environ.items() if k not in ("AIDO_HOST", "AIDO_PORT")}
+    Probe(root, env=env).switch()
+    assert seen == [("127.0.0.1", 8001)]  # the old line parser read 8000 here
+    assert inst.data()["current"] == "v1.0.0"

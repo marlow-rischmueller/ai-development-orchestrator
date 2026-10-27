@@ -20,6 +20,9 @@ another version, the launcher
 4. on failure stops it, restores the snapshot and starts the previous version again.
 
 Every step is written to ``update-state.json``. Any other exit code ends the launcher.
+Each start is recorded as ``launch`` token in ``install.json``; a server runs only while its
+token is the recorded one, so a launcher that rolls back an interrupted switch can withdraw a
+surviving server's start before restoring anything.
 """
 
 from __future__ import annotations
@@ -27,6 +30,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import secrets
 import shutil
 import socket
 import sqlite3
@@ -79,6 +83,42 @@ def config_address(backup: dict[str, Any]) -> dict[str, Any]:
     return {"host": host, "port": port}
 
 
+# Run with the Python of the version that will start: its own load_config() reads the restored
+# config file (full YAML semantics) and the environment exactly as its server will.
+ADDRESS_PROBE = (
+    "import json, sys\n"
+    "from pathlib import Path\n"
+    "from aido.config import load_config\n"
+    "config = load_config(Path(sys.argv[1]))\n"
+    "print(json.dumps({'host': config.host, 'port': config.port}))\n"
+)
+
+
+def effective_address(
+    python: Path, config_file: Path, env: dict[str, str]
+) -> dict[str, Any] | None:
+    """Host/port the server of that version will use; None if it cannot be determined."""
+    try:
+        done = subprocess.run(  # noqa: S603 - the installed version's own interpreter
+            [str(python), "-c", ADDRESS_PROBE, str(config_file)],
+            env=env,
+            capture_output=True,
+            text=True,
+            timeout=60,
+            check=False,
+        )
+        lines = done.stdout.strip().splitlines()
+        data = json.loads(lines[-1]) if done.returncode == 0 and lines else None
+    except (OSError, subprocess.SubprocessError, ValueError):
+        return None
+    if not isinstance(data, dict):
+        return None
+    host, port = data.get("host"), data.get("port")
+    if not isinstance(host, str) or not host or not isinstance(port, int):
+        return None
+    return {"host": host, "port": port}
+
+
 def _read(path: Path) -> bytes:
     try:
         return path.read_bytes()
@@ -121,6 +161,19 @@ def hold_server_lock(root: Path) -> Any:
         handle.close()
         raise
     return handle
+
+
+def launch_allowed(root: Path, token: str) -> bool:
+    """Called by `aido serve` right after it took the server lock: is this start still the one
+    the launcher recorded last? A launcher that rolls back an interrupted switch withdraws every
+    recorded start first, so a server of that switch that only gets this far afterwards ends
+    before it binds the port or opens the database."""
+    for _ in range(5):
+        data = read_json(root / "install.json")
+        if data:
+            return data.get("launch") == token
+        time.sleep(0.2)  # a replace in progress (Windows) or unreadable: never start on doubt
+    return False
 
 
 def server_lock_free(root: Path) -> bool:
@@ -209,15 +262,51 @@ class Launcher:
         data["updated_at"] = _now()
         write_json(self.state_file, data)
 
-    def start(self, tag: str) -> subprocess.Popen[bytes]:
-        python = version_python(self.root, tag)
-        if not python.is_file():
-            raise FileNotFoundError(f"version {tag} is not installed ({python})")
+    def server_env(self, tag: str) -> dict[str, str]:
         env = dict(self.env)
         env["AIDO_INSTALL_ROOT"] = str(self.root)
         env["AIDO_LAUNCHED_VERSION"] = tag
+        env.pop("AIDO_LAUNCH_TOKEN", None)
         env.pop("PYTHONPATH", None)  # the installed version must import only itself
+        return env
+
+    def start(self, tag: str, token: str | None = None) -> subprocess.Popen[bytes]:
+        """Start ``tag``; with a token its server runs only while install.json records it."""
+        python = version_python(self.root, tag)
+        if not python.is_file():
+            raise FileNotFoundError(f"version {tag} is not installed ({python})")
+        env = self.server_env(tag)
+        if token:
+            env["AIDO_LAUNCH_TOKEN"] = token
         return subprocess.Popen([str(python), "-m", "aido", "serve", *self.args], env=env)  # noqa: S603
+
+    def launch(self, tag: str) -> subprocess.Popen[bytes]:
+        """Ordinary start of the current version. A failed write never prevents it: the server
+        then starts without a token, which is safe because no switch is in flight here."""
+        install = self.install()
+        token: str | None = None
+        if install:  # an unreadable install.json is never overwritten with a stub
+            install["launch"] = token = secrets.token_hex(16)
+            try:
+                write_json(self.install_file, install)
+            except OSError:
+                token = None
+        return self.start(tag, token=token)
+
+    def restored_address(self, tag: str, backup: dict[str, Any]) -> dict[str, Any]:
+        """Address of ``tag`` started on the config file of ``backup`` in this environment."""
+        folder = Path(str(backup.get("path", "")))
+        config = folder / ("config.yaml" if backup.get("config_existed") else "no-config.yaml")
+        found = effective_address(version_python(self.root, tag), config, self.server_env(tag))
+        if found is not None:
+            return found
+        # The version could not tell (if it cannot read that config, its server fails as well
+        # and the switch is undone): simple line parser plus environment.
+        parsed = config_address(backup)
+        return {
+            "host": self.env.get("AIDO_HOST") or parsed["host"],
+            "port": int(self.env.get("AIDO_PORT") or parsed["port"]),
+        }
 
     def healthy(
         self, process: subprocess.Popen[bytes], host: str, port: int, version: str
@@ -356,22 +445,29 @@ class Launcher:
             }
         )
         restore_from = pending.get("restore_backup") or None
-        # A restored config file brings back its own address (its port/host lines, defaults
-        # otherwise); the current environment overrides it below, as aido.config does.
-        address = config_address(restore_from) if restore_from else pending
+        if restore_from:
+            # A restored config file brings back its own address, read by the target version
+            # itself (same YAML semantics and AIDO_HOST/AIDO_PORT overrides as its server).
+            address = self.restored_address(target, restore_from)
+        else:
+            # AIDO_HOST/AIDO_PORT of the launcher environment win over the running server's
+            # address (same order as aido.config), so they also win for the health check.
+            address = {
+                "host": self.env.get("AIDO_HOST") or pending.get("host") or "127.0.0.1",
+                "port": int(self.env.get("AIDO_PORT") or pending.get("port") or 8000),
+            }
         install.setdefault("backups", []).append(backup)
         install["backups"] = install["backups"][-20:]
-        # AIDO_HOST/AIDO_PORT of the launcher environment win over any config file (same order
-        # as aido.config), so they also win for the health check.
         install["switching"] = {
             "from": current,
             "to": target,
             "kind": kind,
             "backup": backup,
             "data_dir": str(data_dir),
-            "host": self.env.get("AIDO_HOST") or address.get("host") or "127.0.0.1",
-            "port": int(self.env.get("AIDO_PORT") or address.get("port") or 8000),
+            "host": address["host"],
+            "port": int(address["port"]),
         }
+        install["launch"] = token = secrets.token_hex(16)
         install.pop("pending", None)
         try:
             write_json(self.install_file, install)
@@ -386,7 +482,7 @@ class Launcher:
                 # that the data return to the snapshot taken before that update.
                 self.restore(pending["restore_backup"], data_dir)
                 self.state(message=f"data restored from {pending['restore_backup']['path']}")
-            process = self.start(target)
+            process = self.start(target, token=token)
         except (OSError, KeyError) as exc:
             return self._rollback(f"start failed: {exc}")
         ok, detail = self.healthy(
@@ -413,6 +509,7 @@ class Launcher:
         # "current"/"previous" were never changed: the rollback target stays what it was.
         install.pop("switching", None)
         install["failed"] = failed
+        install["launch"] = token = secrets.token_hex(16)
         try:
             write_json(self.install_file, install)
         except OSError as exc:
@@ -426,7 +523,7 @@ class Launcher:
         if not previous:
             self.state(phase="done", result="failed", message="no previous version to return to")
             return None
-        process = self.start(previous)
+        process = self.start(previous, token=token)
         self.state(
             phase="done",
             result="rolled_back",
@@ -479,6 +576,18 @@ class Launcher:
             # outlive the launcher on Windows), restoring the data under it would be unsafe and
             # killing by a stored pid could hit an unrelated process: ask the user instead.
             switching = install["switching"]
+            # Withdraw every recorded start before looking for survivors: a server of the
+            # interrupted switch that takes the lock only later finds its start withdrawn and
+            # ends before port or database (versions with this check; older ones rely on the
+            # grace period below).
+            install.pop("launch", None)
+            try:
+                write_json(self.install_file, install)
+            except OSError as exc:
+                raise RecoveryError(
+                    f"install.json not writable ({exc}); nothing restored or started, please "
+                    "free disk space and start AIDO again"
+                ) from exc
             if not self.no_server_left(switching):
                 self.state(
                     phase="done",
@@ -498,7 +607,7 @@ class Launcher:
             if not current:
                 print("AIDO is not installed here (install.json has no current version).")
                 return 1
-            process = self.start(current)
+            process = self.launch(current)
         while True:
             try:
                 code = process.wait()
@@ -513,7 +622,7 @@ class Launcher:
                 return subprocess.call(  # noqa: S603 - our own launcher file
                     [sys.executable, str(self.root / "launcher.py"), *self.args], env=self.env
                 )
-            process = self.switch() or self.start(self.install()["current"])
+            process = self.switch() or self.launch(self.install()["current"])
 
 
 def main(argv: list[str] | None = None) -> int:

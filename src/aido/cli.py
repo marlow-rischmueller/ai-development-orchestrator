@@ -105,19 +105,15 @@ def serve() -> None:
         typer.echo(f"Error: {exc}", err=True)
         raise typer.Exit(code=1) from None
 
-    try:
-        sock = bind_socket(config.host, config.port)
-    except ServerError as exc:
-        typer.echo(f"Error: {exc}", err=True)
-        raise typer.Exit(code=1) from None
-
     paths = default_paths()
     install_root = os.environ.get("AIDO_INSTALL_ROOT")
     server_lock = None
     if install_root:
         # Started by the launcher of the stable installation: hold its server lock for the
-        # whole lifetime, so an interrupted switch is never restored under a running server.
-        from aido.updater.launcher import hold_server_lock
+        # whole lifetime, so an interrupted switch is never restored under a running server,
+        # and run only if the launcher has not withdrawn this start meanwhile (both before the
+        # port or the database are touched).
+        from aido.updater.launcher import hold_server_lock, launch_allowed
 
         try:
             server_lock = hold_server_lock(Path(install_root))
@@ -126,6 +122,22 @@ def serve() -> None:
                 "Error: another AIDO server of this installation is still running.", err=True
             )
             raise typer.Exit(code=1) from None
+        token = os.environ.get("AIDO_LAUNCH_TOKEN")
+        if token and not launch_allowed(Path(install_root), token):
+            server_lock.close()
+            typer.echo(
+                "Error: the AIDO launcher withdrew this start (an interrupted update was rolled "
+                "back); start AIDO again with the launcher.",
+                err=True,
+            )
+            raise typer.Exit(code=1)
+
+    try:
+        sock = bind_socket(config.host, config.port)
+    except ServerError as exc:
+        typer.echo(f"Error: {exc}", err=True)
+        raise typer.Exit(code=1) from None
+
     with sock:
         try:
             database = initialize_database(paths.data_dir)

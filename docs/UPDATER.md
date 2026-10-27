@@ -110,10 +110,18 @@ Rückkehr) und einem manuellen Zurück; Unit-Tests in `tests/test_updater.py`.
 ## Grenzen (ehrlich)
 
 - Ein Server der Installation hält während seiner ganzen Laufzeit eine exklusive Sperre
-  (`<root>\server.lock`). Wurde der Launcher mitten im Umschalten beendet, stellt der nächste Start
-  die Sicherung erst wieder her, wenn diese Sperre frei ist und auf dem Port niemand antwortet
-  (bis zu 15 s Wartezeit), sonst fordert er Sie auf, das alte AIDO-Fenster zu schließen. Ein
-  Prozess, der nach mehr als 15 s noch nicht einmal die Sperre genommen hat, wird nicht erkannt.
+  (`<root>\server.lock`). Wurde der Launcher mitten im Umschalten beendet, zieht der nächste Start
+  zuerst die Startfreigabe aller bisher gestarteten Server zurück (Eintrag `launch` in
+  `install.json`) und stellt die Sicherung erst wieder her, wenn die Sperre frei ist und auf dem
+  Port niemand antwortet (sonst fordert er Sie auf, das alte AIDO-Fenster zu schließen). Ein
+  überlebender Server, der die Sperre erst später nimmt, sieht die zurückgezogene Freigabe und
+  beendet sich, bevor er Port oder Datenbank berührt – auch nach beliebig langer Verzögerung.
+  Das gilt für Zielversionen ab diesem Stand; ältere Zielversionen kennen die Prüfung nicht, für
+  sie bleibt nur die Wartezeit (10 s + bis zu 15 s).
+- Die Adresse für die Gesundheitsprüfung nach einem Zurück mit Datenrücksetzung bestimmt die
+  Zielversion selbst (`aido.config.load_config()` auf der wiederhergestellten `config.yaml` plus
+  `AIDO_HOST`/`AIDO_PORT`), also mit genau der YAML-Auslegung ihres Servers. Nur wenn das nicht
+  gelingt (dann startet auch der Server nicht), gilt ein einfacher Zeilenleser.
 - Statusdateien (`update-state.json`, `install.json`) können bei vollem Datenträger fehlen oder
   veralten; der Launcher startet dann trotzdem die funktionierende Version und wiederholt eine
   unvollständige Rückkehr beim nächsten Start.
