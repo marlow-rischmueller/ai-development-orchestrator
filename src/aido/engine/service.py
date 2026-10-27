@@ -116,8 +116,6 @@ class SchedulerService:
                 logger.warning("taking over the scheduler lease from %s", previous)
             # Whatever was "running" belongs to a process that no longer holds the lease.
             self.orchestrator.recover()
-            if self.planning is not None:
-                self.planning.recover()
         self.holds_lease = acquired
         return acquired
 

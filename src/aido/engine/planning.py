@@ -29,8 +29,9 @@ from aido.engine.quota import WINDOW_LABELS
 from aido.engine.routing import RoutingError
 from aido.git.repo import GitError
 from aido.models import LIMIT_CATEGORIES, ErrorCategory, TaskStatus
-from aido.storage.database import data_operation
+from aido.storage.database import StorageError, data_operation
 from aido.storage.engine import ConflictError, EventIn, ValidationFailed
+from aido.updater.launcher import CoordinationError
 
 if TYPE_CHECKING:
     from aido.engine.scheduler import Orchestrator
@@ -45,9 +46,20 @@ class PlanningService:
         self._threads: dict[str, tuple[threading.Thread, threading.Event]] = {}
         self._lock = threading.Lock()
 
-    @data_operation
     def recover(self) -> None:
-        self.store.interrupt_running_plans()
+        # HTTP planners do not own the scheduler lease. Only exclusive admission
+        # proves that no live planner still holds its operation lease (including
+        # the handoff to its background thread). Run this at process startup,
+        # never on scheduler acquisition while HTTP planning may be active.
+        gate = self.store.database.gate
+        try:
+            with gate.lock(exclusive=True, wait=2), gate.operation(read_only=True) as state:
+                # An unconfirmed target may serve health checks, but must not
+                # modify business data before the launcher confirms the switch.
+                if not state["blocked"]:
+                    self.store.interrupt_running_plans()
+        except CoordinationError as exc:
+            raise StorageError(str(exc)) from exc
 
     @data_operation
     def start(

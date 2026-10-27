@@ -167,6 +167,12 @@ wenn keine Wechsel-/Wiederherstellungsabsicht mehr offen ist. Alte Prozesse werd
 Wechsel anhand einer Generation abgewiesen; separate Scheduler müssen neu gestartet werden.
 Unlesbare Zustände bleiben geschlossen. Koordinationsdateien niemals manuell löschen.
 
+Verwaiste Planungen werden beim Web-/CLI-Start unter exklusiver Datensperre bereinigt,
+auch bei deaktiviertem eingebettetem Scheduler. Eine noch lebende Operation kann einen
+weiteren Prozessstart deshalb vorübergehend verhindern; nach ihrem Ende erneut starten.
+Die Recovery wartet höchstens zwei Sekunden. Ein unbestätigter Zielserver verändert dabei
+keine Pläne. Der spätere Scheduler-Lease-Erwerb unterbricht keine HTTP-Planer.
+
 Für die erste Einführung müssen alle alten AIDO-Prozesse beendet und Code sowie Launcher
 gemeinsam aktualisiert werden. Alte laufende Programme kennen dieses Protokoll nicht. Updates
 und Rückkehr zu Zielversionen ohne `coordination_protocol = 1` werden verweigert. Die vorhandene

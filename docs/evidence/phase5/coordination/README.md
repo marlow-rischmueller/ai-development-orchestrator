@@ -51,7 +51,10 @@ und etwaiger Hintergrundarbeit. Nur Install-/Rollback-Endpunkte reservieren selb
 exklusiv nach dem Einlesen ihres Bodys. Run-Start, Recovery und Scheduler-Tick halten
 eine Lease über den ganzen Schritt einschließlich Git/Agent/Test/Ergebnisspeicherung.
 Planer-Leases werden vor `Thread.start()` übernommen und erst nach Ergebnis/Fehler-
-Speicherung freigegeben. Plan-Recovery erfolgt beim Scheduler-Lease-Eigentümer.
+Speicherung freigegeben. Plan-Recovery erfolgt beim Web- und CLI-Start unter einer
+exklusiven Datensperre, auch ohne eingebetteten Scheduler. Eine lebende Planung
+verhindert diese Recovery; ein unbestätigter Zielserver verändert keine Pläne.
+Der Erwerb der Scheduler-Lease allein ist kein Nachweis für verwaiste HTTP-Planer.
 
 Der Launcher schließt die gemeinsame Sperre vor jeder Sicherung/Wiederherstellung.
 Nur der von `serve` nach Server-Lock und Starttokenprüfung ausdrücklich zugelassene
@@ -86,7 +89,8 @@ des Protokolls benötigen. Das erhöht dessen Umfang, vermeidet aber Protokolldr
 
 ## Tests und Grenzen der Nachweise
 
-Neue Tests: `tests/test_update_coordination.py`. Bestehende Updater-Tests wurden um
+Neue Tests: `tests/test_update_coordination.py` und
+`tests/test_update_planning_recovery.py`. Bestehende Updater-Tests wurden um
 Protokollversionen ihrer ausdrücklich simulierten Releases ergänzt. Eine alte Zusage
 (Start trotz nicht zurücknehmbarem einfachen Update) wurde absichtlich verschärft:
 offene Wechselabsichten bleiben geschlossen. Vorhandene Tests wurden nicht entfernt.
@@ -104,6 +108,8 @@ offene Wechselabsichten bleiben geschlossen. Vorhandene Tests wurden nicht entfe
 | Generation/Neustart | Alte Handles abgewiesen; frisch initialisierte DB nutzbar |
 | Unlesbarer Zustand, gesperrte Metadaten, voller Datenträger | Fehler injiziert bzw. beschädigte temporäre Zustandsdatei; keine reale volle Systemplatte |
 | Normale Entwicklungszyklen | Vorhandene Engine-/Planer-/Git-/GUI-Suite mit Mock-Agenten; keine zusätzlichen realen Modellaufrufe |
+| Verwaiste Planung beim Web-/CLI-Start | Persistierter `running`-Plan simuliert den zurückgebliebenen Zustand; kein Prozessabbruch in diesen Einzeltests |
+| Lebender HTTP-Planer bei Scheduler-Erwerb/Recovery | Echter Hintergrundthread und echte Operationslease; Planerarbeit kontrolliert simuliert |
 
 Die echten Servertests verwenden den Interpreter dieses Checkouts statt neu per pip
 installierter Release-venvs. Sie prüfen nicht Download, Releaseveröffentlichung oder
@@ -150,8 +156,22 @@ durch Überspringen des Tests verdeckt.
   Prüfung verweigert ihn korrekt. Test auf keinen Start und unveränderte Datei
   angepasst. Gezielte Prüfung dieser Startpfade: **6 passed**, 2,78 s.
 * `ruff check .`, `ruff format --check src tests` und `git diff --check`: bestanden.
-* Unabhängige Review und vollständiger Testlauf auf dem festgeschriebenen Kandidaten
-  folgen. Kein erster Fehllauf wird als bestanden gezählt.
+* Vollständiger Host-Lauf auf **`ed75e58`**, ohne Produktänderungen während des Laufs:
+  **670 passed, 28 skipped**, 604,41 s. JUnit: lokal
+  `.agent-output/coordination-ed75e58.xml`.
+* Unabhängige [Review R1](review-r1.md), frischer Codex-Agent mit GPT-6.1 Sol / High:
+  ursprüngliche Befunde A/B **FIXED**, aber **CHANGES_REQUESTED** wegen zweier
+  neuer Plan-Recovery-Probleme (verwaiste Pläne ohne Scheduler; laufende HTTP-Planer
+  fälschlich unterbrochen). Die vollständige Suite allein war keine Freigabe.
+* Vier gezielte Regressionstests für R1: vor Korrektur **3 failed, 1 passed**,
+  2,91 s; danach **4 passed**, 4,87 s. Korrektur: exklusive Startup-Recovery statt
+  Recovery beim Scheduler-Lease-Erwerb. Unbestätigte Ziele ändern weiterhin keine Pläne.
+* Erweiterte Korrekturprüfung (Plan-Recovery, gesamte Koordination, Quotenpausen,
+  Engine-Erweiterung, Updater und Serverstart): **126 passed, 1 skipped**, 168,27 s;
+  Host-Lauf mit lokalen HTTP-Verbindungen, JUnit lokal
+  `.agent-output/coordination-r1-targeted.xml`. Ruff, Formatprüfung und Diffprüfung sauber.
+* Abschließender vollständiger Lauf und unabhängige Nachprüfung der Korrektur folgen.
+  Kein erster Fehllauf wird als bestanden gezählt.
 
 ## Betrieb und verbleibende Einschränkungen
 
@@ -166,6 +186,9 @@ durch Überspringen des Tests verdeckt.
 * Ein vor dem Wechsel initialisierter separater Scheduler muss neu gestartet werden;
   Generationserkennung blockiert ihn absichtlich. Keine automatische Codeaktualisierung
   eines bereits laufenden Fremdprozesses.
+* Ein weiterer Web-/CLI-Start benötigt für Initialisierung und Plan-Recovery exklusive
+  Datenzulassung. Noch laufende Arbeit kann ihn vorübergehend abweisen. Nach deren Ende
+  erneut starten; die Recovery wartet begrenzt und erklärt keinen lebenden Plan für verwaist.
 * Bestätigte manuelle Schema-Rückkehr bleibt ausdrücklich destruktiv bezüglich Daten
   seit der ausgewählten Sicherung. Diese vorhandene Benutzerentscheidung wird nicht
   in eine verlustfreie Rückkehr umgedeutet.

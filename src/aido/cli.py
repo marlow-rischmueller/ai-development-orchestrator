@@ -158,14 +158,18 @@ def serve() -> None:
             if config.scheduler_enabled
             else None
         )
-        web_app = create_app(
-            config=config,
-            paths=paths,
-            database=database,
-            orchestrator=orchestrator,
-            service=service,
-            lifecycle=lifecycle,
-        )
+        try:
+            web_app = create_app(
+                config=config,
+                paths=paths,
+                database=database,
+                orchestrator=orchestrator,
+                service=service,
+                lifecycle=lifecycle,
+            )
+        except StorageError as exc:
+            typer.echo(f"Error: {exc}", err=True)
+            raise typer.Exit(code=1) from None
         typer.echo(f"AIDO dashboard: {server_url(config.host, config.port)}")
         typer.echo(f"Database: {database.path}")
         if service is not None:
@@ -206,6 +210,11 @@ def scheduler() -> None:
         raise typer.Exit(code=1) from None
     orchestrator = build_orchestrator(config, paths, database)
     planning = PlanningService(orchestrator)
+    try:
+        planning.recover()
+    except StorageError as exc:
+        typer.echo(f"Error: {exc}", err=True)
+        raise typer.Exit(code=1) from None
     service = SchedulerService(orchestrator, keep_awake=config.keep_awake, planning=planning)
     service.start()
     typer.echo("AIDO scheduler running. Press Ctrl+C to stop.")

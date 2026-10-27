@@ -262,7 +262,7 @@ def create_app(
     if orchestrator is None:
         orchestrator = build_orchestrator(config, paths, database)
     planning = PlanningService(orchestrator)
-    # Recovery belongs to the scheduler lease owner, after data admission succeeds.
+    planning.recover()
     if service is not None and service.planning is None:
         service.planning = planning  # waiting plans continue after a usage reset
     app.include_router(engine_router(orchestrator, service, planning))

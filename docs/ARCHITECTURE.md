@@ -202,8 +202,11 @@ Exclusive leases reserve maintenance and protect migration, snapshot and replace
 durable barrier outside the database remains closed across crashes until the launcher has
 recorded a safe outcome; a generation fences old processes after a switch or recovery.
 SQLite connections hold a shared lease through close and become query-only during maintenance.
-Scheduler recovery runs only after data admission and scheduler-lease acquisition. Update
-reservation never waits for active work; normal API concurrency is preserved. Old processes
+Run recovery runs only after data admission and scheduler-lease acquisition. Plan recovery
+instead requires exclusive data access at web/CLI startup: HTTP planners do not hold the
+scheduler lease. Startup refuses recovery while any live operation remains; unconfirmed
+targets skip plan recovery. Update reservation never waits for active work; normal API
+concurrency is preserved. Old processes
 must restart after a generation change. No TTL or PID observation releases the data barrier.
 Protocol-incompatible update targets are refused. See
 [`coordination/README.md`](evidence/phase5/coordination/README.md) for reasoning, tests and
