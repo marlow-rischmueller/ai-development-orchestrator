@@ -116,12 +116,20 @@ Rückkehr) und einem manuellen Zurück; Unit-Tests in `tests/test_updater.py`.
   Port niemand antwortet (sonst fordert er Sie auf, das alte AIDO-Fenster zu schließen). Ein
   überlebender Server, der die Sperre erst später nimmt, sieht die zurückgezogene Freigabe und
   beendet sich, bevor er Port oder Datenbank berührt – auch nach beliebig langer Verzögerung.
-  Das gilt für Zielversionen ab diesem Stand; ältere Zielversionen kennen die Prüfung nicht, für
-  sie bleibt nur die Wartezeit (10 s + bis zu 15 s).
+  Voraussetzung auf beiden Seiten: der Server wurde von einem Launcher ab diesem Stand *mit*
+  Token gestartet (das ist bei jedem Versionswechsel der Fall) und die Zielversion kennt die
+  Prüfung. Server ohne Token (Start durch einen älteren Launcher, oder ein normaler Start, bei
+  dem `install.json` nicht schreibbar war) und ältere Zielversionen prüfen nichts; für sie bleibt
+  nur die Wartezeit (10 s + bis zu 15 s).
+- Pro Installation läuft nur ein Launcher (`<root>\launcher.lock`); ein zweiter Start meldet
+  „AIDO läuft bereits“ und schreibt nichts. Ein durch ein Update erneuerter Launcher übernimmt
+  die Sperre von seinem Vorgänger. Launcher vor diesem Stand kennen die Sperre nicht, bis AIDO
+  einmal neu gestartet wurde.
 - Die Adresse für die Gesundheitsprüfung nach einem Zurück mit Datenrücksetzung bestimmt die
-  Zielversion selbst (`aido.config.load_config()` auf der wiederhergestellten `config.yaml` plus
-  `AIDO_HOST`/`AIDO_PORT`), also mit genau der YAML-Auslegung ihres Servers. Nur wenn das nicht
-  gelingt (dann startet auch der Server nicht), gilt ein einfacher Zeilenleser.
+  Zielversion selbst (`aido.config.load_config()` auf der gesicherten `config.yaml` plus
+  `AIDO_HOST`/`AIDO_PORT`), also mit genau der YAML-Auslegung ihres Servers. Gelingt das nicht
+  (zwei Versuche à höchstens 120 s), wird nichts umgeschaltet und nichts zurückgesetzt; die
+  laufende Version startet wieder und die GUI meldet den Grund.
 - Statusdateien (`update-state.json`, `install.json`) können bei vollem Datenträger fehlen oder
   veralten; der Launcher startet dann trotzdem die funktionierende Version und wiederholt eine
   unvollständige Rückkehr beim nächsten Start.

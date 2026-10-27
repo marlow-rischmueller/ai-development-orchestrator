@@ -68,21 +68,6 @@ def write_json(path: Path, data: dict[str, Any]) -> None:
     os.replace(tmp, path)
 
 
-def config_address(backup: dict[str, Any]) -> dict[str, Any]:
-    """Host/port of the config file in a backup (top-level keys; AIDO's defaults otherwise)."""
-    host, port = "127.0.0.1", 8000
-    path = Path(str(backup.get("path", ""))) / "config.yaml"
-    if backup.get("config_existed") and path.is_file():
-        for line in path.read_text(encoding="utf-8", errors="replace").splitlines():
-            key, _, value = line.partition(":")
-            value = value.split("#", 1)[0].strip().strip("'\"")
-            if key == "port" and value.isdigit():
-                port = int(value)
-            elif key == "host" and value:
-                host = value
-    return {"host": host, "port": port}
-
-
 # Run with the Python of the version that will start: its own load_config() reads the restored
 # config file (full YAML semantics) and the environment exactly as its server will.
 ADDRESS_PROBE = (
@@ -92,6 +77,7 @@ ADDRESS_PROBE = (
     "config = load_config(Path(sys.argv[1]))\n"
     "print(json.dumps({'host': config.host, 'port': config.port}))\n"
 )
+PROBE_TIMEOUT = 120.0
 
 
 def effective_address(
@@ -104,7 +90,7 @@ def effective_address(
             env=env,
             capture_output=True,
             text=True,
-            timeout=60,
+            timeout=PROBE_TIMEOUT,
             check=False,
         )
         lines = done.stdout.strip().splitlines()
@@ -144,8 +130,30 @@ def port_answers(host: str, port: int) -> bool:
 
 
 LOCK_FILE = "server.lock"
+LAUNCHER_LOCK_FILE = "launcher.lock"
+LAUNCHER_LOCK_WAIT = 10.0  # a renewed launcher takes over from its parent within this time
 RECOVERY_WAIT = 15.0  # how long a surviving server may keep the lock before we ask the user
 RECOVERY_GRACE = 10.0  # time a surviving server gets to take the lock at all
+
+
+def hold_launcher_lock(root: Path, wait: float = LAUNCHER_LOCK_WAIT) -> Any | None:
+    """One launcher per installation: it alone writes install.json while no server runs.
+
+    Returns the open handle (released by the operating system when the launcher ends) or None
+    if another launcher keeps it for longer than ``wait`` seconds.
+    """
+    deadline = time.monotonic() + wait
+    while True:
+        handle = open(root / LAUNCHER_LOCK_FILE, "a+b")  # noqa: SIM115 - held while running
+        try:
+            _lock(handle)
+        except OSError:
+            handle.close()
+            if time.monotonic() >= deadline:
+                return None
+            time.sleep(0.2)
+        else:
+            return handle
 
 
 def hold_server_lock(root: Path) -> Any:
@@ -234,6 +242,7 @@ class Launcher:
         # The launcher file this process runs; a newer one (installed by an update) takes over
         # at the next restart, so its fixes apply to the switch itself.
         self.code = _read(root / "launcher.py")
+        self._launcher_lock: Any = None
         self.args = list(args or [])
         self.env = dict(os.environ if env is None else env)
         self.install_file = root / "install.json"
@@ -293,20 +302,34 @@ class Launcher:
                 token = None
         return self.start(tag, token=token)
 
-    def restored_address(self, tag: str, backup: dict[str, Any]) -> dict[str, Any]:
-        """Address of ``tag`` started on the config file of ``backup`` in this environment."""
+    def restored_address(self, tag: str, backup: dict[str, Any]) -> dict[str, Any] | None:
+        """Address of ``tag`` started on the config file of ``backup`` in this environment.
+
+        None if the version cannot tell (two attempts): guessing could health-check the wrong
+        port and undo a working rollback, so the caller switches nothing then.
+        """
         folder = Path(str(backup.get("path", "")))
         config = folder / ("config.yaml" if backup.get("config_existed") else "no-config.yaml")
-        found = effective_address(version_python(self.root, tag), config, self.server_env(tag))
-        if found is not None:
-            return found
-        # The version could not tell (if it cannot read that config, its server fails as well
-        # and the switch is undone): simple line parser plus environment.
-        parsed = config_address(backup)
-        return {
-            "host": self.env.get("AIDO_HOST") or parsed["host"],
-            "port": int(self.env.get("AIDO_PORT") or parsed["port"]),
-        }
+        python, env = version_python(self.root, tag), self.server_env(tag)
+        for _ in range(2):
+            if (found := effective_address(python, config, env)) is not None:
+                return found
+        return None
+
+    def _nothing_switched(self, install: dict[str, Any], current: Any, reason: str) -> None:
+        """Withdraw ``pending`` before anything changed: the running version simply starts
+        again - even if the disk is so full that the state cannot be written."""
+        try:
+            install.pop("pending", None)
+            write_json(self.install_file, install)
+            self.state(
+                phase="done",
+                result="failed",
+                reason=reason,
+                message=f"{reason}; nothing switched, starting {current} again",
+            )
+        except OSError:
+            pass
 
     def healthy(
         self, process: subprocess.Popen[bytes], host: str, port: int, version: str
@@ -417,23 +440,30 @@ class Launcher:
             to_version=target,
             message=f"{kind}: {current} -> {target}",
         )
+        restore_from = pending.get("restore_backup") or None
+        if restore_from:
+            # A restored config file brings back its own address, read by the target version
+            # itself (same YAML semantics and AIDO_HOST/AIDO_PORT overrides as its server).
+            address = self.restored_address(target, restore_from)
+            if address is None:
+                self._nothing_switched(
+                    install,
+                    current,
+                    f"Adresse von {target} mit der gesicherten Konfiguration nicht ermittelbar",
+                )
+                return None
+        else:
+            # AIDO_HOST/AIDO_PORT of the launcher environment win over the running server's
+            # address (same order as aido.config), so they also win for the health check.
+            address = {
+                "host": self.env.get("AIDO_HOST") or pending.get("host") or "127.0.0.1",
+                "port": int(self.env.get("AIDO_PORT") or pending.get("port") or 8000),
+            }
         try:
             folder = data_dir / "update-backups" / time.strftime("%Y%m%d-%H%M%S")
             backup = self.snapshot(data_dir, config_file, folder)
         except (OSError, sqlite3.Error) as exc:
-            # Nothing was switched yet: the old version simply starts again - even if the
-            # disk is so full that the state cannot be written.
-            try:
-                install.pop("pending", None)
-                write_json(self.install_file, install)
-                self.state(
-                    phase="done",
-                    result="failed",
-                    reason=f"Datensicherung fehlgeschlagen: {exc}",
-                    message=f"backup failed ({exc}); nothing switched, starting {current} again",
-                )
-            except OSError:
-                pass
+            self._nothing_switched(install, current, f"Datensicherung fehlgeschlagen: {exc}")
             return None
         backup.update(
             {
@@ -444,18 +474,6 @@ class Launcher:
                 "port": int(pending.get("port") or 8000),
             }
         )
-        restore_from = pending.get("restore_backup") or None
-        if restore_from:
-            # A restored config file brings back its own address, read by the target version
-            # itself (same YAML semantics and AIDO_HOST/AIDO_PORT overrides as its server).
-            address = self.restored_address(target, restore_from)
-        else:
-            # AIDO_HOST/AIDO_PORT of the launcher environment win over the running server's
-            # address (same order as aido.config), so they also win for the health check.
-            address = {
-                "host": self.env.get("AIDO_HOST") or pending.get("host") or "127.0.0.1",
-                "port": int(self.env.get("AIDO_PORT") or pending.get("port") or 8000),
-            }
         install.setdefault("backups", []).append(backup)
         install["backups"] = install["backups"][-20:]
         install["switching"] = {
@@ -561,11 +579,28 @@ class Launcher:
         return bool(self.code) and _read(self.root / "launcher.py") not in (b"", self.code)
 
     def run(self) -> int:
+        # Only one launcher per installation: a second one (e.g. a double click) could write an
+        # outdated install.json over a switch or give a withdrawn start back its token.
+        try:
+            self._launcher_lock = hold_launcher_lock(self.root, LAUNCHER_LOCK_WAIT)
+        except OSError as exc:
+            print(f"AIDO launcher: cannot take {LAUNCHER_LOCK_FILE} ({exc})")
+            return 4
+        if self._launcher_lock is None:
+            print("AIDO is already running (another AIDO launcher of this installation).")
+            return 4
         try:
             return self._run()
         except RecoveryError as exc:
             print(f"AIDO launcher: {exc}")
             return 3
+        finally:
+            self._release_launcher_lock()
+
+    def _release_launcher_lock(self) -> None:
+        handle, self._launcher_lock = self._launcher_lock, None
+        if handle is not None:
+            handle.close()
 
     def _run(self) -> int:
         self._record_code()
@@ -618,7 +653,8 @@ class Launcher:
                 return code
             if self.renewed():
                 # An update installed a newer launcher: it performs this switch (nested, so the
-                # console window and its exit code stay the same).
+                # console window and its exit code stay the same) and takes over the lock.
+                self._release_launcher_lock()
                 return subprocess.call(  # noqa: S603 - our own launcher file
                     [sys.executable, str(self.root / "launcher.py"), *self.args], env=self.env
                 )

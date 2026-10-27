@@ -416,13 +416,24 @@ def test_interrupted_switch_waits_while_a_server_still_answers(tmp_path: Path, m
     assert started == ["v1.0.0"] and "switching" not in Installation(root).data()
 
 
-def test_schema_rollback_checks_the_address_of_the_restored_config(tmp_path: Path) -> None:
+def test_schema_rollback_checks_the_address_of_the_restored_config(
+    tmp_path: Path, monkeypatch
+) -> None:  # noqa: ANN001
+    import aido.updater.launcher as launcher_module
+
+    from engine_helpers import own_sources_env
+
+    monkeypatch.setattr(launcher_module, "version_python", lambda root, tag: Path(sys.executable))
     root, data = tmp_path / "install", _data(tmp_path)
     (root / "versions" / "v1.0.0").mkdir(parents=True)
     (root / "versions" / "v1.0.0" / "aido-version.json").write_text("{}", encoding="utf-8")
     seen: list[tuple[str, int]] = []
 
     class Probe(Launcher):
+        def server_env(self, tag):  # noqa: ANN001, ANN202 - this checkout plays the old version
+            env = own_sources_env(super().server_env(tag))
+            return {k: v for k, v in env.items() if k not in ("AIDO_HOST", "AIDO_PORT")}
+
         def start(self, tag, token=None):  # noqa: ANN001, ANN202 - test double
             return _Done()
 
@@ -603,17 +614,108 @@ def test_unrecorded_restore_starts_no_server(tmp_path: Path, monkeypatch) -> Non
         assert [r[0] for r in conn.execute("SELECT v FROM t")] == ["snapshot"]
 
 
-def test_restored_config_decides_the_health_address(tmp_path: Path) -> None:
-    from aido.updater.launcher import config_address
+def test_an_undeterminable_restored_address_switches_nothing(tmp_path: Path, monkeypatch) -> None:  # noqa: ANN001
+    """Re-check C1 finding 2: a probe timeout must not bring back a guessed port."""
+    import aido.updater.launcher as launcher_module
 
-    folder = tmp_path / "b"
-    folder.mkdir()
-    (folder / "config.yaml").write_text("host: 127.0.0.1\nport: 8000  # old\n", encoding="utf-8")
-    assert config_address({"path": str(folder), "config_existed": True}) == {
-        "host": "127.0.0.1",
-        "port": 8000,
-    }
-    assert config_address({"path": str(folder), "config_existed": False})["port"] == 8000
+    calls: list[Path] = []
+
+    def timed_out(python: Path, config_file: Path, env: dict[str, str]) -> None:
+        calls.append(config_file)
+
+    monkeypatch.setattr(launcher_module, "effective_address", timed_out)
+    root, data = tmp_path / "install", _data(tmp_path)
+    (root / "versions" / "v1.0.0").mkdir(parents=True)
+    (root / "versions" / "v1.0.0" / "aido-version.json").write_text("{}", encoding="utf-8")
+    config = data / "config.yaml"
+    config.write_text('"port": 8001\n', encoding="utf-8")
+    old = Launcher.snapshot(data, config, data / "update-backups" / "old")
+    with closing(sqlite3.connect(data / "aido.db")) as conn, conn:
+        conn.execute("INSERT INTO t VALUES ('work after the update')")
+    started: list[str] = []
+
+    class Quiet(Launcher):
+        def start(self, tag, token=None):  # noqa: ANN001, ANN202 - test double
+            started.append(tag)
+            return _Done()
+
+    inst = Installation(root)
+    inst.save({"current": "v2.0.0", "previous": "v1.0.0"})
+    inst.request_switch(
+        "v1.0.0", kind="rollback", data_dir=data, config_file=config, port=8000, restore_backup=old
+    )
+    assert Quiet(root).switch() is None  # the caller starts the running version again
+    assert len(calls) == 2 and started == []
+    assert inst.data()["current"] == "v2.0.0" and "pending" not in inst.data()
+    assert "switching" not in inst.data() and "backups" not in inst.data()
+    state = read_json(root / "update-state.json")
+    assert state["result"] == "failed" and "nicht ermittelbar" in state["reason"]
+    with closing(sqlite3.connect(data / "aido.db")) as conn:  # nothing restored
+        assert [r[0] for r in conn.execute("SELECT v FROM t")] == [
+            "snapshot",
+            "work after the update",
+        ]
+
+
+def test_only_one_launcher_runs_per_installation(tmp_path: Path, monkeypatch) -> None:  # noqa: ANN001
+    """Re-check C1 finding 1: a second launcher must not write an outdated install.json."""
+    import aido.updater.launcher as launcher_module
+    from aido.updater.launcher import hold_launcher_lock
+
+    monkeypatch.setattr(launcher_module, "LAUNCHER_LOCK_WAIT", 0.0)
+    root = tmp_path / "install"
+    Installation(root).save({"current": "v1.0.0", "launch": "first"})
+    before = (root / "install.json").read_bytes()
+    started: list[str] = []
+
+    class Quiet(Launcher):
+        def start(self, tag, token=None):  # noqa: ANN001, ANN202 - test double
+            started.append(tag)
+            return _Done()
+
+    first = hold_launcher_lock(root)
+    try:
+        assert Quiet(root).run() == 4  # e.g. a double click while AIDO runs
+        assert started == [] and (root / "install.json").read_bytes() == before
+    finally:
+        first.close()
+    assert Quiet(root).run() == 0 and started == ["v1.0.0"]
+    again = hold_launcher_lock(root, wait=0.0)  # released when the launcher ended
+    assert again is not None
+    again.close()
+
+
+def test_a_renewed_launcher_gets_the_lock_of_its_parent(tmp_path: Path, monkeypatch) -> None:  # noqa: ANN001
+    import subprocess as sp
+
+    from aido.updater.launcher import hold_launcher_lock
+
+    root = tmp_path / "install"
+    root.mkdir()
+    (root / "launcher.py").write_text("# old\n", encoding="utf-8")
+    free_in_child: list[bool] = []
+
+    class Restarting(Launcher):
+        def start(self, tag, token=None):  # noqa: ANN001, ANN202 - test double
+            class Exit75(_Done):
+                def wait(self, *_a: object) -> int:
+                    return 75
+
+            return Exit75()
+
+    def child(argv, env=None):  # noqa: ANN001, ANN202 - stands in for the new launcher
+        handle = hold_launcher_lock(root, wait=0.0)
+        free_in_child.append(handle is not None)
+        if handle is not None:
+            handle.close()
+        return 0
+
+    Installation(root).save({"current": "v1.0.0"})
+    launcher = Restarting(root)
+    (root / "launcher.py").write_text("# new launcher from the update\n", encoding="utf-8")
+    monkeypatch.setattr(sp, "call", child)
+    assert launcher.run() == 0
+    assert free_in_child == [True]
 
 
 def test_aborted_switch_keeps_the_lock_if_it_cannot_be_withdrawn(tmp_path: Path) -> None:
