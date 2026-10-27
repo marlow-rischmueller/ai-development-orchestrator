@@ -23,7 +23,7 @@ from typing import Any
 
 from aido.engine.scheduler import Orchestrator
 from aido.models import RunControl, RunState
-from aido.storage.database import StorageError
+from aido.storage.database import StorageError, data_operation
 
 logger = logging.getLogger("aido.scheduler")
 
@@ -58,6 +58,7 @@ class SchedulerService:
         planning: Any = None,  # aido.engine.planning.PlanningService
     ) -> None:
         self.orchestrator = orchestrator
+        self.store = orchestrator.store
         # Started here after a usage reset, so waiting plans continue without the user.
         self.planning = planning
         self._keep_awake = keep_awake
@@ -106,6 +107,7 @@ class SchedulerService:
             self.holds_lease = False
         return ticks
 
+    @data_operation
     def _acquire(self) -> bool:
         store = self.orchestrator.store
         acquired, previous = store.acquire_lease(LEASE_SCOPE, self.owner_id, LEASE_TTL)
@@ -114,6 +116,8 @@ class SchedulerService:
                 logger.warning("taking over the scheduler lease from %s", previous)
             # Whatever was "running" belongs to a process that no longer holds the lease.
             self.orchestrator.recover()
+            if self.planning is not None:
+                self.planning.recover()
         self.holds_lease = acquired
         return acquired
 

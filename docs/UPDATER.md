@@ -1,6 +1,6 @@
 # AIDO aktualisieren – stabile Installation und Update per Knopfdruck
 
-Stand: 26.10.2026 (Ausbauphase 5). Code: `src/aido/updater/`, GUI: „System & Hilfe → Aktualisierung“.
+Stand: 27.10.2026 (prozessübergreifende Sicherheitskorrektur). Code: `src/aido/updater/`, GUI: „System & Hilfe → Aktualisierung“.
 
 ## Kurzanleitung
 
@@ -30,7 +30,7 @@ Sie müssen dafür keine Git-, Python- oder Installationsbefehle eingeben.
 | Prüfen | Server | `git fetch` der festgelegten Quelle in einen eigenen Spiegel (`<root>\source.git`), Freigaberegeln prüfen (s. u.) |
 | Vorbereiten | Server, laufende Version läuft weiter | `versions\<tag>\src` = genau der Release-Commit, eigene venv, normale Installation (`pip install`, Abhängigkeiten laut `pyproject.toml` von PyPI), Selbsttest (`aido --version`, Schema-Version) |
 | Umschalten anfordern | Server | `install.json` bekommt `pending`, Server beendet sich mit Exit-Code 75 |
-| Sichern | Launcher | SQLite-Sicherung der Datenbank und Kopie von `config.yaml` nach `<Datenordner>\update-backups\<Zeit>` – erst *nach* dem Ende des alten Servers, es schreibt also niemand mehr |
+| Sichern | Launcher | SQLite-Sicherung der Datenbank und Kopie von `config.yaml` nach `<Datenordner>\update-backups\<Zeit>` – erst nach dem Ende des alten Servers, geschlossener Datenbarriere und exklusiver OS-Sperre |
 | Starten und prüfen | Launcher | neue Version starten, bis zu 120 s auf `/api/health` mit genau der neuen Versionsnummer warten |
 | Wiederherstellen (nur bei Fehler) | Launcher | neue Version stoppen, Datenbank aus der Sicherung zurück, vorherige Version starten; Ergebnis „zurückgerollt“ mit Grund |
 
@@ -84,7 +84,8 @@ Ohne erfüllte Gates bietet der Updater nichts an.
   (gleiche Schema-Version), bleibt die Datenbank unverändert. Ist das Format neuer, sagt die GUI
   das vorher und setzt die Daten nur nach ausdrücklicher Bestätigung auf die Sicherung vor dem
   Update zurück (Änderungen seitdem gehen dann verloren).
-- Eine fehlgeschlagene *Vorbereitung* ändert nichts: die laufende Version läuft weiter.
+- Nach fehlgeschlagener *Vorbereitung* arbeitet die laufende Version weiter, sobald die
+  Wechselabsicht verlässlich zurückgenommen und die gemeinsame Datenbarriere geöffnet wurde.
 
 ## Trennung von der Entwicklung
 
@@ -135,16 +136,16 @@ Rückkehr) und einem manuellen Zurück; Unit-Tests in `tests/test_updater.py`.
   bis der Launcher den Wechsel in `install.json` bestätigt hat (meist wenige Sekunden); wurde
   stattdessen zurückgekehrt oder ist die Datei unlesbar, bleibt diese Sperre bestehen. Dasselbe
   gilt, wenn ein abgebrochener Wechsel nicht zurückgenommen werden konnte (Hinweis „bitte AIDO
-  neu starten“). Nicht abgedeckt (offen, s. `docs/evidence/phase5/README.md`): ein separat
-  gestarteter `aido scheduler` im selben Datenordner – während eines Updates keinen starten – und
-  eine Schreibanfrage, die schon vor dem Zustandswechsel eingelassen wurde.
+  neu starten“). Die gemeinsame Datenbarriere schützt jetzt auch separate Scheduler und
+  bereits eingelassene Schreibanfragen. Neue Schreibanfragen sind bereits während der
+  Vorbereitung gesperrt; laufende verhindern die Reservierung. Nachweise: `evidence/phase5/coordination/README.md`.
 - Volle Datenträger und gesperrte Dateien: `update-state.json` ist nur Anzeige – fehlt oder
   veraltet sie, läuft alles weiter. `install.json` muss lesbar sein: Bleibt sie unlesbar, startet
-  der Launcher **keinen** Server (Exit-Code 3). Ist sie lesbar, aber nicht schreibbar, startet die
-  funktionierende Version trotzdem, solange kein Wechsel aufgezeichnet und keine bestätigte
-  Datenrücksetzung offen ist (ein einfaches Update wird beim nächsten Start erneut versucht);
-  andernfalls ebenfalls Exit-Code 3 – sonst könnte der nächste Start inzwischen angenommene Arbeit
-  überschreiben. Nach dem Freimachen von Platz bzw. dem Schließen des sperrenden Programms AIDO
+  der Launcher **keinen** Server (Exit-Code 3). Eine offene Wechselabsicht oder eine nicht
+  lösbare gemeinsame Datenbarriere verhindert ebenfalls den Start, auch bei einfachen Updates.
+  Ohne offene Wechselabsicht und bei offener Barriere bleibt ein gewöhnlicher Start möglich,
+  wenn lediglich das Starttoken nicht gespeichert werden kann.
+  Nach dem Freimachen von Platz bzw. dem Schließen des sperrenden Programms AIDO
   einfach erneut starten.
 - Ein neuer Launcher aus einem Update übernimmt beim nächsten Neustart (er führt den Wechsel dann
   selbst aus). Der allererste Wechsel durch einen Launcher ohne Sicherungsverzeichnis (vor dieser
@@ -152,3 +153,24 @@ Rückkehr) und einem manuellen Zurück; Unit-Tests in `tests/test_updater.py`.
   abgelehnt statt riskiert.
 - Ohne `update_require_signature` gilt das Vertrauensmodell „nur Sie können Tags und `main` der
   Quelle schreiben“.
+
+## Gemeinsame Datenbarriere und Einführung
+
+`update-coordination.lock` und `update-coordination.json` liegen im Datenordner außerhalb
+aller DB-Sicherungen. Vollständige HTTP-Schreibanfragen, Scheduler-Schritte und Planerarbeit
+halten gemeinsame Betriebssystem-Sperren; Wartungsübergänge, Migration, Snapshot und Restore
+brauchen die exklusive Sperre. Eine laufende Operation führt beim Updateversuch zu 409 statt
+unbegrenztem Warten. Auch CLI-Prozesse ohne Launcher-Umgebung erkennen die dauerhafte Sperre.
+
+Ein Prozessabbruch gibt nur die OS-Sperre frei. Der Launcher löst die dauerhafte Sperre erst,
+wenn keine Wechsel-/Wiederherstellungsabsicht mehr offen ist. Alte Prozesse werden nach dem
+Wechsel anhand einer Generation abgewiesen; separate Scheduler müssen neu gestartet werden.
+Unlesbare Zustände bleiben geschlossen. Koordinationsdateien niemals manuell löschen.
+
+Für die erste Einführung müssen alle alten AIDO-Prozesse beendet und Code sowie Launcher
+gemeinsam aktualisiert werden. Alte laufende Programme kennen dieses Protokoll nicht. Updates
+und Rückkehr zu Zielversionen ohne `coordination_protocol = 1` werden verweigert. Die vorhandene
+stabile Benutzerinstallation wurde im Rahmen der Codekorrektur nicht verändert.
+
+Bewertung der Alternativen, genaue Testarten und Einschränkungen:
+[`coordination/README.md`](evidence/phase5/coordination/README.md).

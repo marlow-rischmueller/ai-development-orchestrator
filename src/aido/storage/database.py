@@ -34,10 +34,14 @@ from __future__ import annotations
 import os
 import sqlite3
 import stat
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import closing, contextmanager
 from dataclasses import dataclass
+from functools import wraps
 from pathlib import Path
+from typing import Any
+
+from aido.updater.launcher import CoordinationError, DataGate, read_json_strict
 
 DB_FILE_NAME = "aido.db"
 # Rollback journal, WAL and shared-memory files that SQLite may place next to the database.
@@ -385,15 +389,44 @@ class StorageError(Exception):
     """Raised when the AIDO database cannot be created, opened or used."""
 
 
+def data_operation(method: Callable[..., Any]) -> Callable[..., Any]:
+    """Lease a complete engine operation, including Git, agents and the result write."""
+
+    @wraps(method)
+    def guarded(self: Any, *args: Any, **kwargs: Any) -> Any:
+        try:
+            with self.store.database.gate.operation():
+                return method(self, *args, **kwargs)
+        except CoordinationError as exc:
+            raise StorageError(str(exc)) from exc
+
+    return guarded
+
+
 class Database:
     """Handle to an initialized AIDO database file."""
 
-    def __init__(self, path: Path, identity: FileIdentity | None = None) -> None:
+    def __init__(
+        self, path: Path, identity: FileIdentity | None = None, *, gate: DataGate | None = None
+    ) -> None:
         self.path = path
         self._identity = identity
+        self.gate = gate or DataGate(path.parent)
+        with self.gate.lock():
+            self.gate.epoch = self.gate.read()["epoch"]
 
     @contextmanager
     def connect(self) -> Iterator[sqlite3.Connection]:
+        try:
+            with self.gate.operation(read_only=True) as state, self._connect() as conn:
+                if state["blocked"]:
+                    conn.execute("PRAGMA query_only=ON")
+                yield conn
+        except CoordinationError as exc:
+            raise StorageError(str(exc)) from exc
+
+    @contextmanager
+    def _connect(self) -> Iterator[sqlite3.Connection]:
         """Open a short-lived connection to the file checked at initialization.
 
         The file must still exist and must not have been replaced (no implicit creation).
@@ -413,7 +446,38 @@ class Database:
             yield conn
 
 
-def initialize_database(data_dir: Path) -> Database:
+def initialize_database(data_dir: Path, *, bootstrap: tuple[Path, str] | None = None) -> Database:
+    """Migration is an exclusive operation, including a token-bound update bootstrap.
+
+    Only serve(), after taking server.lock, supplies bootstrap. A standalone scheduler never
+    gets the exception, even if it inherited the launcher's environment variables.
+    """
+    _prepare_data_dir(data_dir)
+    _check_private(data_dir, "data directory", directory=True)
+    gate = DataGate(data_dir)
+    try:
+        with gate.lock(exclusive=True):
+            state = gate.read()
+            if state["blocked"]:
+                allowed = False
+                if bootstrap is not None:
+                    root, token = bootstrap
+                    install = read_json_strict(root / "install.json")
+                    allowed = (
+                        Path(state.get("root", "")).resolve() == root.resolve()
+                        and bool(token)
+                        and install.get("launch") == token
+                        and bool(install.get("switching"))
+                    )
+                if not allowed:
+                    raise CoordinationError("Ein AIDO-Update läuft. Start ist gesperrt.")
+            database = _initialize_database(data_dir, gate)
+            return database
+    except (CoordinationError, OSError) as exc:
+        raise StorageError(str(exc)) from exc
+
+
+def _initialize_database(data_dir: Path, gate: DataGate) -> Database:
     """Create the data directory and database if needed, then apply pending migrations."""
     _prepare_data_dir(data_dir)
     dir_identity = _check_private(data_dir, "data directory", directory=True)
@@ -449,7 +513,8 @@ def initialize_database(data_dir: Path) -> Database:
             raise StorageError(
                 f"cannot use database {db_path}: {exc}; the file was left unchanged"
             ) from exc
-    return Database(db_path, identity=file_identity)
+    # Reuse the exclusive gate until initialization has finished; no nested OS lock.
+    return Database(db_path, identity=file_identity, gate=gate)
 
 
 def migrate(conn: sqlite3.Connection) -> int:

@@ -139,7 +139,7 @@ def _fake_version(root: Path, tag: str, answer: str) -> None:
     (pkg / "__main__.py").write_text(_FAKE_AIDO, encoding="utf-8")
     (pkg / "VERSION").write_text(answer, encoding="utf-8")
     (root / "versions" / tag / "aido-version.json").write_text(
-        json.dumps({"tag": tag}), encoding="utf-8"
+        json.dumps({"tag": tag, "coordination_protocol": 1}), encoding="utf-8"
     )
 
 
@@ -214,9 +214,20 @@ def test_launcher_switches_and_rolls_back_with_the_data_snapshot(tmp_path: Path)
 
 def _poke(port: int) -> None:
     import urllib.request
+    from contextlib import suppress
+
+    def wake() -> None:
+        # Best-effort wakeup of a fixture server that may already have closed its listener.
+        with (
+            suppress(OSError),
+            urllib.request.urlopen(  # noqa: S310 - test loopback server
+                f"http://127.0.0.1:{port}/api/health", timeout=2
+            ),
+        ):
+            pass
 
     threading.Thread(
-        target=lambda: urllib.request.urlopen(f"http://127.0.0.1:{port}/api/health", timeout=2),  # noqa: S310
+        target=wake,
         daemon=True,
     ).start()
 
@@ -297,7 +308,9 @@ def test_an_interrupted_switch_is_rolled_back_at_the_next_start(tmp_path: Path) 
 def test_a_failed_snapshot_switches_nothing(tmp_path: Path) -> None:
     root, data = tmp_path / "install", _data(tmp_path)
     _ = root.mkdir(), (root / "versions" / "v2.0.0").mkdir(parents=True)
-    (root / "versions" / "v2.0.0" / "aido-version.json").write_text("{}", encoding="utf-8")
+    (root / "versions" / "v2.0.0" / "aido-version.json").write_text(
+        '{"coordination_protocol": 1}', encoding="utf-8"
+    )
     inst = Installation(root)
     inst.save({"current": "v1.0.0"})
     inst.request_switch("v2.0.0", kind="update", data_dir=data, config_file=None, port=1)
@@ -354,7 +367,9 @@ def test_rollback_uses_the_backup_bound_to_the_versions(tmp_path: Path) -> None:
     root = tmp_path / "install"
     for tag in ("v1.0.0", "v2.0.0"):
         (root / "versions" / tag).mkdir(parents=True)
-        (root / "versions" / tag / "aido-version.json").write_text("{}", encoding="utf-8")
+        (root / "versions" / tag / "aido-version.json").write_text(
+            '{"coordination_protocol": 1}', encoding="utf-8"
+        )
     good, later = tmp_path / "b-v1-v2", tmp_path / "b-v2-v3"
     good.mkdir()
     later.mkdir()
@@ -426,7 +441,9 @@ def test_schema_rollback_checks_the_address_of_the_restored_config(
     monkeypatch.setattr(launcher_module, "version_python", lambda root, tag: Path(sys.executable))
     root, data = tmp_path / "install", _data(tmp_path)
     (root / "versions" / "v1.0.0").mkdir(parents=True)
-    (root / "versions" / "v1.0.0" / "aido-version.json").write_text("{}", encoding="utf-8")
+    (root / "versions" / "v1.0.0" / "aido-version.json").write_text(
+        '{"coordination_protocol": 1}', encoding="utf-8"
+    )
     seen: list[tuple[str, int]] = []
 
     class Probe(Launcher):
@@ -558,7 +575,9 @@ def test_a_renewed_launcher_takes_over_the_switch(tmp_path: Path, monkeypatch) -
 def test_health_check_follows_the_effective_port(tmp_path: Path) -> None:
     root, data = tmp_path / "install", _data(tmp_path)
     (root / "versions" / "v2.0.0").mkdir(parents=True)
-    (root / "versions" / "v2.0.0" / "aido-version.json").write_text("{}", encoding="utf-8")
+    (root / "versions" / "v2.0.0" / "aido-version.json").write_text(
+        '{"coordination_protocol": 1}', encoding="utf-8"
+    )
     seen: list[int] = []
 
     class Probe(Launcher):
@@ -626,7 +645,9 @@ def test_an_undeterminable_restored_address_switches_nothing(tmp_path: Path, mon
     monkeypatch.setattr(launcher_module, "effective_address", timed_out)
     root, data = tmp_path / "install", _data(tmp_path)
     (root / "versions" / "v1.0.0").mkdir(parents=True)
-    (root / "versions" / "v1.0.0" / "aido-version.json").write_text("{}", encoding="utf-8")
+    (root / "versions" / "v1.0.0" / "aido-version.json").write_text(
+        '{"coordination_protocol": 1}', encoding="utf-8"
+    )
     config = data / "config.yaml"
     config.write_text('"port": 8001\n', encoding="utf-8")
     old = Launcher.snapshot(data, config, data / "update-backups" / "old")
@@ -874,7 +895,9 @@ def test_every_started_server_gets_the_recorded_token(tmp_path: Path) -> None:
 
     root, data = tmp_path / "install", _data(tmp_path)
     (root / "versions" / "v2.0.0").mkdir(parents=True)
-    (root / "versions" / "v2.0.0" / "aido-version.json").write_text("{}", encoding="utf-8")
+    (root / "versions" / "v2.0.0" / "aido-version.json").write_text(
+        '{"coordination_protocol": 1}', encoding="utf-8"
+    )
     tokens: list[str | None] = []
 
     class Probe(Launcher):
@@ -896,6 +919,8 @@ def test_every_started_server_gets_the_recorded_token(tmp_path: Path) -> None:
 
 
 def test_an_unreadable_install_json_is_not_overwritten_by_a_start(tmp_path: Path) -> None:
+    from aido.updater.launcher import RecoveryError
+
     root = tmp_path / "install"
     root.mkdir()
     (root / "install.json").write_text("{broken", encoding="utf-8")
@@ -906,8 +931,9 @@ def test_an_unreadable_install_json_is_not_overwritten_by_a_start(tmp_path: Path
             tokens.append(token)
             return _Done()
 
-    Quiet(root).launch("v1.0.0")
-    assert tokens == [None]  # starts without the check rather than not at all
+    with pytest.raises(RecoveryError):
+        Quiet(root).launch("v1.0.0")
+    assert tokens == []  # cannot prove there is no restore intent: no unchecked start
     assert (root / "install.json").read_text(encoding="utf-8") == "{broken"
 
 
@@ -948,7 +974,9 @@ def test_schema_rollback_health_checks_the_address_the_old_version_reads(
     monkeypatch.setattr(launcher_module, "version_python", lambda root, tag: Path(sys.executable))
     root, data = tmp_path / "install", _data(tmp_path)
     (root / "versions" / "v1.0.0").mkdir(parents=True)
-    (root / "versions" / "v1.0.0" / "aido-version.json").write_text("{}", encoding="utf-8")
+    (root / "versions" / "v1.0.0" / "aido-version.json").write_text(
+        '{"coordination_protocol": 1}', encoding="utf-8"
+    )
     config = data / "config.yaml"
     config.write_text('"port": 8001\n', encoding="utf-8")
     old = Launcher.snapshot(data, config, data / "update-backups" / "old")
@@ -1013,7 +1041,9 @@ def test_a_pending_data_restore_that_cannot_be_withdrawn_starts_no_server(
     monkeypatch.setattr(launcher_module, "LAUNCHER_LOCK_WAIT", 0.0)
     root, data = tmp_path / "install", _data(tmp_path)
     (root / "versions" / "v1.0.0").mkdir(parents=True)
-    (root / "versions" / "v1.0.0" / "aido-version.json").write_text("{}", encoding="utf-8")
+    (root / "versions" / "v1.0.0" / "aido-version.json").write_text(
+        '{"coordination_protocol": 1}', encoding="utf-8"
+    )
     old = Launcher.snapshot(data, None, data / "update-backups" / "old")
     inst = Installation(root)
     inst.save({"current": "v2.0.0", "previous": "v1.0.0"})
@@ -1048,7 +1078,7 @@ def test_a_pending_data_restore_that_cannot_be_withdrawn_starts_no_server(
     assert inst.data()["pending"]["restore_backup"]["path"] == old["path"]  # still visible
 
 
-def test_a_plain_update_that_cannot_be_withdrawn_still_starts_the_working_version(
+def test_a_plain_update_that_cannot_be_withdrawn_keeps_data_closed(
     tmp_path: Path, monkeypatch
 ) -> None:  # noqa: ANN001
     import aido.updater.launcher as launcher_module
@@ -1056,7 +1086,9 @@ def test_a_plain_update_that_cannot_be_withdrawn_still_starts_the_working_versio
     monkeypatch.setattr(launcher_module, "LAUNCHER_LOCK_WAIT", 0.0)
     root, data = tmp_path / "install", _data(tmp_path)
     (root / "versions" / "v2.0.0").mkdir(parents=True)
-    (root / "versions" / "v2.0.0" / "aido-version.json").write_text("{}", encoding="utf-8")
+    (root / "versions" / "v2.0.0" / "aido-version.json").write_text(
+        '{"coordination_protocol": 1}', encoding="utf-8"
+    )
     inst = Installation(root)
     inst.save({"current": "v1.0.0"})
     inst.request_switch("v2.0.0", kind="update", data_dir=data, config_file=None, port=8000)
@@ -1078,8 +1110,8 @@ def test_a_plain_update_that_cannot_be_withdrawn_still_starts_the_working_versio
             raise OSError(28, "No space left on device")
 
     monkeypatch.setattr(launcher_module, "write_json", install_json_locked)
-    assert FullDisk(root).run() == 0
-    assert started == ["v1.0.0"]  # no data restore is pending: the update is just retried
+    assert FullDisk(root).run() == 3
+    assert started == []  # all pending operations now keep the common barrier closed
 
 
 class _Alive:
@@ -1112,7 +1144,9 @@ def test_an_unconfirmed_switch_stops_the_new_server(tmp_path: Path, monkeypatch)
     monkeypatch.setattr(launcher_module.time, "sleep", lambda _s: None)
     root, data = tmp_path / "install", _data(tmp_path)
     (root / "versions" / "v2.0.0").mkdir(parents=True)
-    (root / "versions" / "v2.0.0" / "aido-version.json").write_text("{}", encoding="utf-8")
+    (root / "versions" / "v2.0.0" / "aido-version.json").write_text(
+        '{"coordination_protocol": 1}', encoding="utf-8"
+    )
     inst = Installation(root)
     inst.save({"current": "v1.0.0"})
     inst.request_switch("v2.0.0", kind="update", data_dir=data, config_file=None, port=8000)
@@ -1276,12 +1310,14 @@ def test_a_withdrawal_that_cannot_read_install_json_keeps_the_maintenance_lock(
     old = {"path": str(tmp_path), "schema": 5}
     inst = Installation(root)
     (root / "versions" / "v1.0.0").mkdir(parents=True)
-    (root / "versions" / "v1.0.0" / "aido-version.json").write_text("{}", encoding="utf-8")
+    (root / "versions" / "v1.0.0" / "aido-version.json").write_text(
+        '{"coordination_protocol": 1}', encoding="utf-8"
+    )
     inst.request_switch(
         "v1.0.0", kind="rollback", data_dir=tmp_path, config_file=None, port=1, restore_backup=old
     )
-    before = (root / "install.json").read_bytes()
     service._reserve()  # noqa: SLF001
+    before = (root / "install.json").read_bytes()
     real_read = Path.read_text
 
     def unreadable(self: Path, *a: object, **k: object) -> str:

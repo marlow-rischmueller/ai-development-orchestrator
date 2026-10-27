@@ -53,6 +53,7 @@ from aido.storage import Database, DuplicateProjectError, Project, ProjectStore,
 from aido.storage.database import schema_version
 from aido.updater.service import UpdateService
 from aido.web.agents_api import agents_router
+from aido.web.coordination import WriteLeaseMiddleware
 from aido.web.engine_api import engine_router
 from aido.web.server import Lifecycle, bind_address
 from aido.web.update_api import update_router
@@ -154,6 +155,7 @@ def create_app(
     )
     store = ProjectStore(database)
     own_origins = allowed_origins(config)
+    app.add_middleware(WriteLeaseMiddleware, gate=database.gate)
 
     @app.middleware("http")
     async def local_only_guard(
@@ -260,7 +262,7 @@ def create_app(
     if orchestrator is None:
         orchestrator = build_orchestrator(config, paths, database)
     planning = PlanningService(orchestrator)
-    planning.recover()  # plans of a previous process cannot finish any more
+    # Recovery belongs to the scheduler lease owner, after data admission succeeds.
     if service is not None and service.planning is None:
         service.planning = planning  # waiting plans continue after a usage reset
     app.include_router(engine_router(orchestrator, service, planning))

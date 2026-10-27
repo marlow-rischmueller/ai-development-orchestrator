@@ -112,6 +112,10 @@ class Installation:
         if self.complete(tag):
             record = read_json(target / "aido-version.json")
             if record.get("commit") == commit:
+                if record.get("coordination_protocol") != launcher_module.COORDINATION_PROTOCOL:
+                    raise SourceError(
+                        "Die vorbereitete Version unterstützt keine sichere Koordination."
+                    )
                 progress(f"{tag} ist bereits vorbereitet")
                 return record
         if tag == self.data().get("current"):
@@ -181,11 +185,23 @@ class Installation:
             ],
             env_extra={"PYTHONPATH": ""},
         ).strip()
+        protocol = _run(
+            [
+                str(_python_of(venv)),
+                "-c",
+                "from aido.updater.launcher import COORDINATION_PROTOCOL; "
+                "print(COORDINATION_PROTOCOL)",
+            ],
+            env_extra={"PYTHONPATH": ""},
+        ).strip()
+        if protocol != str(launcher_module.COORDINATION_PROTOCOL):
+            raise SourceError("Diese Version unterstützt die sichere Update-Koordination nicht.")
         record = {
             "tag": tag,
             "commit": commit,
             "version": out.strip().split()[-1] if out.strip() else None,
             "schema": int(schema) if schema.isdigit() else None,
+            "coordination_protocol": int(protocol),
             "unreleased": unreleased,
             "installed_at": time.strftime("%Y-%m-%dT%H:%M:%S%z"),
         }

@@ -1,3 +1,16 @@
+# Aktueller Arbeitsstand: Update-Koordination (27.10.2026)
+
+Neuer Branch `fix/update-write-coordination` auf verifiziertem `49af1fb`. Die beiden
+Major-Risiken werden durch gemeinsame OS-Operationssperren, eine dauerhafte Datenbarriere
+und Generationserkennung behoben. Technische Begründung, Testarten, Einführungsvoraussetzungen
+und Reviewstatus: `docs/evidence/phase5/coordination/README.md` (ab Repositorywurzel).
+Vollständige Tests und unabhängige Review werden dort abschließend protokolliert.
+Keine Änderung an main, kein Merge/Push/Release und keine Git-Bereinigung.
+
+Die nachfolgenden Abschnitte dokumentieren den historischen Abschlussstand vor dieser Korrektur.
+
+---
+
 # Implementation checkpoint – 2026-10-27 (phase 5 close-out)
 
 - Branch: `fix/phase5-closeout` (from `feat/phase5-routing-updater` @ `10fc9e3`), pushed; not

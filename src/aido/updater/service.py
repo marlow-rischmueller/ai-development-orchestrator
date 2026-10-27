@@ -23,6 +23,7 @@ from typing import TYPE_CHECKING, Any
 from aido import __version__
 from aido.models import RunState
 from aido.updater.install import Installation
+from aido.updater.launcher import CoordinationError
 from aido.updater.releases import Release, SourceError, parse_version
 
 if TYPE_CHECKING:
@@ -57,6 +58,7 @@ class UpdateService:
         self._lock = threading.Lock()
         self._worker: threading.Thread | None = None
         self._busy = False  # an update/rollback is reserved (atomic under _lock)
+        self.gate = orchestrator.store.database.gate
         self._await_confirmation()
 
     # --- unconfirmed switch ----------------------------------------------------------------
@@ -128,6 +130,8 @@ class UpdateService:
         prefix = Path(sys.prefix).resolve()
         if not str(prefix).startswith(str((inst.versions / self.launched).resolve())):
             return "Der laufende Python-Interpreter gehört nicht zur installierten Version."
+        if data.get("launcher_protocol") != 1:
+            return "Der Launcher muss für sichere Updates erneuert und AIDO neu gestartet werden."
         return None
 
     def blockers(self) -> list[str]:
@@ -159,12 +163,24 @@ class UpdateService:
     def _reserve(self) -> None:
         """Check for running work and reserve the operation in one step; blocks new work."""
         # work_lock: the same lock admits new runs and plans, so none can slip in between.
-        with self.orch.work_lock, self._lock:
-            if blockers := self.blockers():
-                raise UpdateError(" ".join(blockers))
-            self._busy = True
-            # Maintenance: no run starts, continues or plans while the update is prepared.
-            self.orch.maintenance = "Ein AIDO-Update wird vorbereitet."
+        try:
+            with self.gate.lock(exclusive=True), self.orch.work_lock, self._lock:
+                if self.gate.epoch != self.gate.read()["epoch"]:
+                    raise UpdateError("Datenstand gewechselt; diesen AIDO-Prozess neu starten.")
+                if self.gate.read()["blocked"]:
+                    raise UpdateError("Ein AIDO-Update läuft bereits; Änderungen sind gesperrt.")
+                if blockers := self.blockers():
+                    raise UpdateError(" ".join(blockers))
+                if self.installation is not None:
+                    # Discoverable after a crash even BEFORE pending was recorded.
+                    data = self.installation.data_for_update()
+                    data["coordination_dir"] = str(self.gate.data_dir)
+                    self.installation.save(data)
+                    self.gate.close(self.installation.root)
+                self._busy = True
+                self.orch.maintenance = "Ein AIDO-Update wird vorbereitet."
+        except (CoordinationError, OSError) as exc:
+            raise UpdateError(str(exc)) from exc
 
     def _abort(self, inst: Installation) -> None:
         """Undo a reservation; keep the lock if a requested switch cannot be withdrawn.
@@ -174,13 +190,20 @@ class UpdateService:
         """
         try:
             inst.cancel_switch()
-        except OSError:
+        except (OSError, CoordinationError):
             self.orch.maintenance = self.WITHDRAW_FAILED
             return
         self._release()
 
     def _release(self) -> None:
         with self._lock:
+            if self.installation is not None:
+                try:
+                    with self.gate.lock(exclusive=True, wait=2):
+                        self.gate.reopen(self.installation.root)
+                except (OSError, CoordinationError):
+                    self.orch.maintenance = self.WITHDRAW_FAILED
+                    return
             self._busy = False
             self.orch.maintenance = None
 
@@ -294,19 +317,23 @@ class UpdateService:
         def work() -> None:
             restarting = False
             try:
-                inst.prepare(
+                prepared = inst.prepare(
                     tag,
                     release.commit,
                     mirror,
                     progress=lambda m: inst.progress(message=m),
                 )
+                if prepared.get("coordination_protocol") != 1:
+                    raise SourceError(
+                        "Die Zielversion unterstützt keine sichere Update-Koordination."
+                    )
                 if self._work_in_flight():
                     raise SourceError("Inzwischen hat Arbeit begonnen - Update abgebrochen.")
                 inst.install_launcher_from(tag)
                 inst.request_switch(
                     tag,
                     kind="update",
-                    data_dir=self.paths.data_dir,
+                    data_dir=self.gate.data_dir,
                     config_file=self.paths.config_file,
                     port=self.config.port,
                     host=self.config.host,
@@ -381,7 +408,7 @@ class UpdateService:
         inst.request_switch(
             previous,
             kind="rollback",
-            data_dir=self.paths.data_dir,
+            data_dir=self.gate.data_dir,
             config_file=self.paths.config_file,
             port=self.config.port,
             host=self.config.host,

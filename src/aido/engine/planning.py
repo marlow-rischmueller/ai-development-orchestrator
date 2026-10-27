@@ -29,6 +29,7 @@ from aido.engine.quota import WINDOW_LABELS
 from aido.engine.routing import RoutingError
 from aido.git.repo import GitError
 from aido.models import LIMIT_CATEGORIES, ErrorCategory, TaskStatus
+from aido.storage.database import data_operation
 from aido.storage.engine import ConflictError, EventIn, ValidationFailed
 
 if TYPE_CHECKING:
@@ -44,9 +45,11 @@ class PlanningService:
         self._threads: dict[str, tuple[threading.Thread, threading.Event]] = {}
         self._lock = threading.Lock()
 
+    @data_operation
     def recover(self) -> None:
         self.store.interrupt_running_plans()
 
+    @data_operation
     def start(
         self, project_id: str, request_text: str, context_text: str = "", *, wait: bool = False
     ) -> dict[str, Any]:
@@ -119,16 +122,29 @@ class PlanningService:
         self, plan_id: str, *, wait: bool = False, cancel: threading.Event | None = None
     ) -> dict[str, Any]:
         cancel = cancel or threading.Event()
-        thread = threading.Thread(
-            target=self._run, args=(plan_id, cancel), name=f"aido-plan-{plan_id}", daemon=True
-        )
+        # Acquire BEFORE Thread.start: no gap between accepted work and its background writer.
+        lease = self.store.database.gate.operation()
+        lease.__enter__()
+
+        def run() -> None:
+            try:
+                self._run(plan_id, cancel)
+            finally:
+                lease.__exit__(None, None, None)
+
+        thread = threading.Thread(target=run, name=f"aido-plan-{plan_id}", daemon=True)
         with self._lock:
             self._threads[plan_id] = (thread, cancel)
-        thread.start()
+        try:
+            thread.start()
+        except BaseException:
+            lease.__exit__(None, None, None)
+            raise
         if wait:
             thread.join()
         return self.store.get_plan(plan_id)
 
+    @data_operation
     def resume_due(self, *, wait: bool = False) -> int:
         """Start plans whose usage window has reset; called by the scheduler loop."""
         started = 0

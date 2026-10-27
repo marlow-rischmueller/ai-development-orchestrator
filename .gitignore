@@ -21,6 +21,8 @@ dist/
 .pytest_cache/
 # short pytest temp folder of the sandboxed test command (see docs/SELF_DEVELOPMENT.md)
 .pytest-tmp/
+.pt/
+.p2/
 .coverage
 .coverage.*
 htmlcov/

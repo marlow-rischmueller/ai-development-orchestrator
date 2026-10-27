@@ -1,3 +1,16 @@
+# Aktueller Arbeitsstand: Update-Koordination (27.10.2026)
+
+Neuer Branch `fix/update-write-coordination` auf verifiziertem `49af1fb`. Die beiden
+Major-Risiken werden durch gemeinsame OS-Operationssperren, eine dauerhafte Datenbarriere
+und Generationserkennung behoben. Technische Begründung, Testarten, Einführungsvoraussetzungen
+und Reviewstatus: `docs/evidence/phase5/coordination/README.md` (ab Repositorywurzel).
+Vollständige Tests und unabhängige Review werden dort abschließend protokolliert.
+Keine Änderung an main, kein Merge/Push/Release und keine Git-Bereinigung.
+
+Die nachfolgenden Abschnitte dokumentieren den historischen Abschlussstand vor dieser Korrektur.
+
+---
+
 # Ausbauphase 5 – Stand und Nachweise (Abschluss 27.10.2026)
 
 Branch `feat/phase5-routing-updater` (von `feat/phase4-github-selfdev` @ `4cc49d1`), Abschlussarbeiten auf

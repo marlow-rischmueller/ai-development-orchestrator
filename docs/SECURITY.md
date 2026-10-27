@@ -128,3 +128,14 @@
     own version is stopped and the snapshot restored. Updates are refused while work is in
     flight. The update endpoints are loopback-only like all others (Host/Origin guard); a local
     process could start an update, but only to a released version. Limits (stale state files on a full disk, interrupted switches, launcher renewal, trust model without signatures) are listed in `docs/UPDATER.md` under "Grenzen".
+21. Update coordination (27 October 2026): all cooperating processes use the data directory's
+    shared/exclusive OS lock and durable update barrier. A complete admitted HTTP write or
+    development step prevents update reservation. New work is refused throughout maintenance,
+    including standalone scheduler initialization/recovery, irrespective of environment variables.
+    Snapshot/restore/migration are exclusive; the target's migration exception is explicitly
+    token-bound and never granted to the scheduler command. Old generations cannot resume work
+    on restored data. A crash does not reopen the durable barrier; only a recorded safe launcher
+    outcome does. Missing/unsupported target protocol prevents switching. This is cooperative
+    synchronization, not protection against arbitrary code running as the same OS user. Old
+    binaries must be stopped before introducing it. Do not delete coordination files as stale
+    locks. See `docs/evidence/phase5/coordination/README.md` for measured and simulated evidence.

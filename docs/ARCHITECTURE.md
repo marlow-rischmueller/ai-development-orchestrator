@@ -194,3 +194,17 @@ would cost more than most misroutings, and deterministic rules are explainable a
 **Updater:** versions side by side (`<root>/versions/<tag>` with own venv); the running server
 prepares the next version, then exits with code 75; the stdlib launcher snapshots the data,
 switches, health-checks and rolls back. See `docs/UPDATER.md`.
+
+**Cross-process update coordination (27 October 2026):** `DataGate` in the stdlib-only
+launcher is shared by the application and the copied launcher. Its OS shared leases cover
+complete ASGI writes, engine steps and background planning, not just individual SQL writes.
+Exclusive leases reserve maintenance and protect migration, snapshot and replacement. A
+durable barrier outside the database remains closed across crashes until the launcher has
+recorded a safe outcome; a generation fences old processes after a switch or recovery.
+SQLite connections hold a shared lease through close and become query-only during maintenance.
+Scheduler recovery runs only after data admission and scheduler-lease acquisition. Update
+reservation never waits for active work; normal API concurrency is preserved. Old processes
+must restart after a generation change. No TTL or PID observation releases the data barrier.
+Protocol-incompatible update targets are refused. See
+[`coordination/README.md`](evidence/phase5/coordination/README.md) for reasoning, tests and
+the offline introduction requirement for installations with older processes.

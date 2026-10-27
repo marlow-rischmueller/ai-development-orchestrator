@@ -84,6 +84,11 @@ def page(server):  # noqa: ANN001, ANN201
             "response", lambda r: errors.append(f"{r.status} {r.url}") if r.status >= 400 else None
         )
         page.errors = errors
+        pending: dict[str, float] = {}
+        page.on("request", lambda r: pending.__setitem__(r.url, time.monotonic()))
+        page.on("requestfinished", lambda r: pending.pop(r.url, None))
+        page.on("requestfailed", lambda r: pending.pop(r.url, None))
+        page.pending_requests = pending
         yield page
         browser.close()
 
@@ -101,7 +106,15 @@ def test_complete_user_journey(server, page) -> None:  # noqa: ANN001
     main_before = git(repo, "rev-parse", "main")
     page.goto(base + "/")
     # No project yet: the first-start view asks for one.
-    expect(page.get_by_role("heading", name="Erste Schritte")).to_be_visible()
+    try:
+        expect(page.get_by_role("heading", name="Erste Schritte")).to_be_visible()
+    except AssertionError as exc:
+        pending = {
+            url: round(time.monotonic() - start, 2) for url, start in page.pending_requests.items()
+        }
+        raise AssertionError(
+            f"{exc}\nBrowser errors: {page.errors}\nPending requests (s): {pending}"
+        ) from exc
     page.get_by_label("Ordner eines Git-Projekts (Hauptverzeichnis)").fill(str(repo))
     page.get_by_role("button", name="Registrieren").click()
     expect(page.get_by_role("heading", name="Einstellungen")).to_be_visible()

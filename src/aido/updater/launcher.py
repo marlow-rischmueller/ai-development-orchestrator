@@ -12,8 +12,8 @@ Loop: start ``versions/<current>`` (``python -m aido serve``) and wait. Exit cod
 means "restart requested" (an update or rollback was prepared): if ``pending`` names
 another version, the launcher
 
-1. snapshots the database (SQLite backup API, the old server has already exited, so
-   nothing writes any more) and the config file into the data directory,
+1. closes data admission, drains operations by taking the exclusive OS lease, and snapshots
+   the database (SQLite backup API) and config after the old server has exited,
 2. makes the pending version current and starts it,
 3. waits until ``/api/health`` answers with exactly that version (or gives up after
    ``HEALTH_TIMEOUT`` seconds or when the process dies),
@@ -36,10 +36,13 @@ import socket
 import sqlite3
 import subprocess
 import sys
+import threading
 import time
 import urllib.error
 import urllib.request
-from contextlib import closing, suppress
+from collections.abc import Iterator
+from contextlib import ExitStack, closing, contextmanager, suppress
+from functools import cache
 from pathlib import Path
 from typing import Any
 
@@ -47,6 +50,172 @@ RESTART_EXIT_CODE = 75
 HEALTH_TIMEOUT = 120.0
 STOP_TIMEOUT = 20.0
 DB_FILE_NAME = "aido.db"
+COORDINATION_PROTOCOL = 1
+
+
+class CoordinationError(Exception):
+    """The data are busy, fenced off, or their safety state cannot be established."""
+
+
+def _data_lock(handle: Any, *, exclusive: bool) -> None:
+    """Nonblocking shared/exclusive OS lock. Handles are never inherited by children."""
+    if os.name != "nt":
+        import fcntl
+
+        fcntl.flock(
+            handle.fileno(), (fcntl.LOCK_EX if exclusive else fcntl.LOCK_SH) | fcntl.LOCK_NB
+        )
+        return
+    import ctypes
+    import msvcrt
+
+    lock, overlapped = _windows_lock_api()
+    if not lock(
+        msvcrt.get_osfhandle(handle.fileno()),
+        1 | (2 if exclusive else 0),
+        0,
+        1,
+        0,
+        ctypes.byref(overlapped()),
+    ):
+        raise ctypes.WinError(ctypes.get_last_error())
+
+
+@cache
+def _windows_lock_api() -> tuple[Any, Any]:
+    """Build the native binding once; the normal path opens many short DB connections."""
+    import ctypes
+    from ctypes import wintypes
+
+    class Overlapped(ctypes.Structure):
+        _fields_ = [
+            ("Internal", ctypes.c_size_t),
+            ("InternalHigh", ctypes.c_size_t),
+            ("Offset", wintypes.DWORD),
+            ("OffsetHigh", wintypes.DWORD),
+            ("hEvent", wintypes.HANDLE),
+        ]
+
+    lock = ctypes.WinDLL("kernel32", use_last_error=True).LockFileEx
+    lock.argtypes = [
+        wintypes.HANDLE,
+        wintypes.DWORD,
+        wintypes.DWORD,
+        wintypes.DWORD,
+        wintypes.DWORD,
+        ctypes.POINTER(Overlapped),
+    ]
+    lock.restype = wintypes.BOOL
+    return lock, Overlapped
+
+
+class DataGate:
+    """Installation-independent barrier in the data directory, outside every DB backup.
+
+    Shared leases cover whole operations; exclusive leases change the durable barrier or
+    replace data. Admission never waits for OS leases; reopening has a bounded retry for short
+    readers. Crash releases OS leases, NOT the barrier. Epochs fence old processes after a switch.
+    Kept here so the copied, stdlib-only launcher and application use exactly one protocol.
+    """
+
+    def __init__(self, data_dir: Path, *, epoch: str | None = None) -> None:
+        self.data_dir = data_dir.resolve()
+        self.path = self.data_dir / "update-coordination.json"
+        self.epoch = epoch
+        self._local = threading.local()
+
+    def read(self) -> dict[str, Any]:
+        try:
+            data = json.loads(self.path.read_text(encoding="utf-8"))
+        except FileNotFoundError:
+            return {"protocol": COORDINATION_PROTOCOL, "epoch": "", "blocked": False}
+        except (OSError, ValueError) as exc:
+            raise CoordinationError("Updatezustand nicht lesbar; AIDO bitte neu starten.") from exc
+        if (
+            not isinstance(data, dict)
+            or data.get("protocol") != COORDINATION_PROTOCOL
+            or not isinstance(data.get("epoch"), str)
+            or not isinstance(data.get("blocked"), bool)
+        ):
+            raise CoordinationError("Unbekannter Updatezustand; keine Datenänderung erlaubt.")
+        return data
+
+    @contextmanager
+    def lock(self, *, exclusive: bool = False, wait: float = 0) -> Iterator[None]:
+        # Only synchronous exclusive sections may nest, on the SAME gate instance. Ordinary
+        # shared operations never use thread-local reentrancy (ASGI tasks share a thread).
+        if getattr(self._local, "exclusive", False):
+            yield
+            return
+        try:
+            handle = open(self.data_dir / "update-coordination.lock", "a+b")  # noqa: SIM115
+            try:
+                deadline = time.monotonic() + wait
+                while True:
+                    try:
+                        _data_lock(handle, exclusive=exclusive)
+                        break
+                    except OSError:
+                        if time.monotonic() >= deadline:
+                            raise
+                        time.sleep(0.02)
+            except BaseException:
+                handle.close()
+                raise
+        except OSError as exc:
+            raise CoordinationError(
+                "AIDO-Daten sind gerade in Benutzung oder gesperrt; bitte erneut versuchen."
+            ) from exc
+        if exclusive:
+            self._local.exclusive = True
+        try:
+            yield
+        finally:
+            if exclusive:
+                self._local.exclusive = False
+            handle.close()  # also releases LockFileEx/flock
+
+    @contextmanager
+    def operation(self, *, read_only: bool = False) -> Iterator[dict[str, Any]]:
+        with self.lock():
+            state = self.read()
+            if self.epoch is not None and state["epoch"] != self.epoch:
+                raise CoordinationError("Datenstand gewechselt; diesen AIDO-Prozess neu starten.")
+            if state["blocked"] and not read_only:
+                raise CoordinationError("Ein AIDO-Update läuft. Änderungen sind gesperrt.")
+            yield state
+
+    def save(self, state: dict[str, Any]) -> None:
+        """Caller holds exclusive lock; flush before atomic replacement (process crash safe)."""
+        tmp = self.path.with_suffix(".tmp")
+        with tmp.open("w", encoding="utf-8") as file:
+            json.dump(state, file)
+            file.flush()
+            os.fsync(file.fileno())
+        os.replace(tmp, self.path)
+
+    def close(self, root: Path, *, advance: bool = False) -> None:
+        """Under exclusive lock: close admission before recording any restore intent."""
+        state = self.read()
+        owner = state.get("root")
+        if owner and Path(owner).resolve() != root.resolve():
+            raise CoordinationError("Dieser Datenordner gehört zu einer anderen Installation.")
+        state.update(blocked=True, root=str(root.resolve()))
+        if advance:
+            state["epoch"] = secrets.token_hex(16)
+        self.save(state)
+
+    def reopen(self, root: Path) -> None:
+        """Under exclusive lock, AFTER install.json durably contains no restore intent."""
+        state = self.read()
+        if state.get("root") and Path(state["root"]).resolve() != root.resolve():
+            raise CoordinationError("Fremde Installation darf die Updatesperre nicht lösen.")
+        install = read_json_strict(root / "install.json")
+        if not install.get("current") or install.get("pending") or install.get("switching"):
+            raise CoordinationError("Versionswechsel noch offen; Daten bleiben gesperrt.")
+        if state["blocked"]:
+            state["blocked"] = False
+            self.save(state)
 
 
 def _now() -> str:
@@ -322,14 +491,19 @@ class Launcher:
     def launch(self, tag: str) -> subprocess.Popen[bytes]:
         """Ordinary start of the current version. A failed write never prevents it: the server
         then starts without a token, which is safe because no switch is in flight here."""
-        install = self.install()
         token: str | None = None
-        if install:  # an unreadable install.json is never overwritten with a stub
-            install["launch"] = token = secrets.token_hex(16)
-            try:
-                write_json(self.install_file, install)
-            except OSError:
-                token = None
+        # An old server may outlive its launcher. Never overwrite its update intent with an
+        # ordinary-start record read concurrently with its updater thread.
+        with closing(hold_server_lock(self.root)):
+            install = self.install_strict()
+            if install.get("pending") or install.get("switching"):
+                raise RecoveryError("A version switch is still recorded; no ordinary start allowed")
+            if install:
+                install["launch"] = token = secrets.token_hex(16)
+                try:
+                    write_json(self.install_file, install)
+                except OSError:
+                    token = None
         return self.start(tag, token=token)
 
     def restored_address(self, tag: str, backup: dict[str, Any]) -> dict[str, Any] | None:
@@ -405,6 +579,11 @@ class Launcher:
 
     @staticmethod
     def snapshot(data_dir: Path, config_file: Path | None, target: Path) -> dict[str, Any]:
+        with DataGate(data_dir).lock(exclusive=True):
+            return Launcher._snapshot(data_dir, config_file, target)
+
+    @staticmethod
+    def _snapshot(data_dir: Path, config_file: Path | None, target: Path) -> dict[str, Any]:
         """Database (SQLite backup API) and config file; returns the backup record."""
         target.mkdir(parents=True, exist_ok=True)
         source = data_dir / DB_FILE_NAME
@@ -434,6 +613,14 @@ class Launcher:
 
     @staticmethod
     def restore(backup: dict[str, Any], data_dir: Path) -> None:
+        gate = DataGate(data_dir)
+        with gate.lock(exclusive=True):
+            if not gate.read()["blocked"]:
+                raise CoordinationError("Wiederherstellung braucht eine dauerhafte Updatesperre.")
+            Launcher._restore(backup, data_dir)
+
+    @staticmethod
+    def _restore(backup: dict[str, Any], data_dir: Path) -> None:
         """Put database and config file back exactly as they were at the snapshot."""
         folder = Path(backup["path"])
         saved = folder / DB_FILE_NAME
@@ -445,6 +632,12 @@ class Launcher:
             if os.name == "posix":
                 tmp.chmod(0o600)
             os.replace(tmp, data_dir / DB_FILE_NAME)
+        elif backup.get("database"):
+            raise OSError("Die gesicherte Datenbank fehlt; keine Wiederherstellung möglich.")
+        else:
+            # A failed first startup may have created a DB where the snapshot had none.
+            for suffix in ("", "-wal", "-shm", "-journal"):
+                (data_dir / (DB_FILE_NAME + suffix)).unlink(missing_ok=True)
         if backup.get("config_file"):
             config = Path(backup["config_file"])
             if backup.get("config_existed"):
@@ -469,7 +662,15 @@ class Launcher:
             install.pop("pending", None)
             write_json(self.install_file, install)
             return None
+        manifest = read_json(self.root / "versions" / target / "aido-version.json")
+        if manifest.get("coordination_protocol") != COORDINATION_PROTOCOL:
+            self._nothing_switched(
+                install, current, "Zielversion unterstützt die sichere Update-Koordination nicht"
+            )
+            return None
         data_dir = Path(pending["data_dir"])
+        self._close_data(data_dir, advance=True)
+        install = self.install_strict()
         config_file = Path(pending["config_file"]) if pending.get("config_file") else None
         kind = pending.get("kind", "update")
         self.state(
@@ -499,7 +700,11 @@ class Launcher:
                 "port": int(self.env.get("AIDO_PORT") or pending.get("port") or 8000),
             }
         try:
-            folder = data_dir / "update-backups" / time.strftime("%Y%m%d-%H%M%S")
+            folder = (
+                data_dir
+                / "update-backups"
+                / (time.strftime("%Y%m%d-%H%M%S") + "-" + secrets.token_hex(4))
+            )
             backup = self.snapshot(data_dir, config_file, folder)
         except (OSError, sqlite3.Error) as exc:
             self._nothing_switched(install, current, f"Datensicherung fehlgeschlagen: {exc}")
@@ -578,6 +783,7 @@ class Launcher:
                 "data before the switch"
             ) from exc
         self.state(phase="done", result="succeeded", message=f"{target} is running ({detail})")
+        self._open_data()
         return process
 
     def _rollback(self, reason: str) -> subprocess.Popen[bytes] | None:
@@ -585,6 +791,9 @@ class Launcher:
         switching = install.get("switching") or {}
         previous, failed = switching.get("from"), switching.get("to")
         self.state(message=f"{failed} failed: {reason}; restoring {previous}")
+        if switching.get("data_dir"):
+            self._close_data(Path(switching["data_dir"]), advance=True)
+            install = self.install_strict()
         if switching.get("backup"):
             self.restore(switching["backup"], Path(switching["data_dir"]))
         # "current"/"previous" were never changed: the rollback target stays what it was.
@@ -604,6 +813,7 @@ class Launcher:
         if not previous:
             self.state(phase="done", result="failed", message="no previous version to return to")
             return None
+        self._open_data()
         process = self.start(previous, token=token)
         self.state(
             phase="done",
@@ -633,8 +843,12 @@ class Launcher:
     def _record_code(self) -> None:
         install = self.install()
         digest = hashlib.sha256(self.code).hexdigest() if self.code else None
-        if install and install.get("launcher_sha") != digest:
+        if install and (
+            install.get("launcher_sha") != digest
+            or install.get("launcher_protocol") != COORDINATION_PROTOCOL
+        ):
             install["launcher_sha"] = digest
+            install["launcher_protocol"] = COORDINATION_PROTOCOL
             with suppress(OSError):
                 write_json(self.install_file, install)
 
@@ -654,7 +868,7 @@ class Launcher:
             return 4
         try:
             return self._run()
-        except RecoveryError as exc:
+        except (RecoveryError, CoordinationError, OSError) as exc:
             print(f"AIDO launcher: {exc}")
             return 3
         finally:
@@ -666,7 +880,13 @@ class Launcher:
             handle.close()
 
     def _run(self) -> int:
-        self._record_code()
+        try:
+            server_guard = hold_server_lock(self.root)
+        except OSError:
+            print("AIDO: an earlier server still runs - close it before restarting the launcher.")
+            return 2
+        with closing(server_guard):
+            self._record_code()
         install = self.install_strict()
         process: subprocess.Popen[bytes] | None = None
         if install.get("switching"):
@@ -701,6 +921,7 @@ class Launcher:
         elif install.get("pending"):
             process = self.switch()
         if process is None:
+            self._open_data(require_no_server=True)
             current = self.install_strict().get("current")
             if not current:
                 print("AIDO is not installed here (install.json has no current version).")
@@ -721,7 +942,49 @@ class Launcher:
                 return subprocess.call(  # noqa: S603 - our own launcher file
                     [sys.executable, str(self.root / "launcher.py"), *self.args], env=self.env
                 )
-            process = self.switch() or self.launch(self.install_strict()["current"])
+            process = self.switch()
+            if process is None:
+                self._open_data(require_no_server=True)
+                process = self.launch(self.install_strict()["current"])
+
+    def _close_data(self, data_dir: Path, *, advance: bool) -> None:
+        gate = DataGate(data_dir)
+        with gate.lock(exclusive=True), ExitStack() as stack:
+            if advance:
+                # A restarted launcher must not race an old server's still-running updater
+                # thread (which also writes install.json). A free data lease alone is not proof
+                # that that server has finished preparing the switch.
+                try:
+                    stack.enter_context(closing(hold_server_lock(self.root)))
+                except OSError as exc:
+                    raise CoordinationError(
+                        "Ein AIDO-Server läuft noch; kein Datenwechsel."
+                    ) from exc
+            install = self.install_strict()
+            if advance:
+                install.pop("launch", None)  # fence delayed old starts before releasing server.lock
+            install["coordination_dir"] = str(gate.data_dir)
+            write_json(self.install_file, install)
+            gate.close(self.root, advance=advance)
+
+    def _open_data(self, *, require_no_server: bool = False) -> None:
+        install = self.install_strict()
+        if directory := install.get("coordination_dir"):
+            gate = DataGate(Path(directory))
+            with gate.lock(exclusive=True, wait=2), ExitStack() as stack:
+                if require_no_server and gate.read()["blocked"]:
+                    # No pending intent may mean a crashed preparation, or a LIVE server that
+                    # has not written pending yet. Only the former can safely be abandoned.
+                    try:
+                        stack.enter_context(closing(hold_server_lock(self.root)))
+                    except OSError as exc:
+                        raise CoordinationError(
+                            "Vorbereitung noch in einem AIDO-Server aktiv; Sperre bleibt bestehen."
+                        ) from exc
+                    install = self.install_strict()
+                    install.pop("launch", None)
+                    write_json(self.install_file, install)
+                gate.reopen(self.root)
 
 
 def main(argv: list[str] | None = None) -> int:

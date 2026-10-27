@@ -140,7 +140,13 @@ def serve() -> None:
 
     with sock:
         try:
-            database = initialize_database(paths.data_dir)
+            token = os.environ.get("AIDO_LAUNCH_TOKEN")
+            bootstrap = (Path(install_root), token) if install_root and token else None
+            database = (
+                initialize_database(paths.data_dir, bootstrap=bootstrap)
+                if bootstrap
+                else initialize_database(paths.data_dir)
+            )
         except StorageError as exc:
             typer.echo(f"Error: {exc}", err=True)
             raise typer.Exit(code=1) from None
@@ -200,7 +206,6 @@ def scheduler() -> None:
         raise typer.Exit(code=1) from None
     orchestrator = build_orchestrator(config, paths, database)
     planning = PlanningService(orchestrator)
-    planning.recover()
     service = SchedulerService(orchestrator, keep_awake=config.keep_awake, planning=planning)
     service.start()
     typer.echo("AIDO scheduler running. Press Ctrl+C to stop.")

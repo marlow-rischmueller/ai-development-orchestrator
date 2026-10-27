@@ -76,6 +76,7 @@ from aido.models import (
     Verdict,
 )
 from aido.sandbox.backend import SandboxError, SandboxSpec, runtime_read_roots
+from aido.storage.database import data_operation
 from aido.storage.engine import ConflictError, EngineStore, EventIn, NotFoundError
 
 logger = logging.getLogger("aido.engine")
@@ -225,6 +226,7 @@ class Orchestrator:
                 )
         return report
 
+    @data_operation
     def start_run(
         self,
         project_id: str,
@@ -402,6 +404,7 @@ class Orchestrator:
             return run
         raise ValueError(f"unknown action {action!r}")
 
+    @data_operation
     def recover(self) -> None:
         """After a scheduler restart: calls left running were interrupted by the crash."""
         self._heal_worktrees()
@@ -471,6 +474,7 @@ class Orchestrator:
 
     # --- scheduling ----------------------------------------------------------
 
+    @data_operation
     def tick(self, run_id: str, cancel: threading.Event | None = None) -> bool:
         """Perform at most one step of ``run_id``; return True if anything changed."""
         cancel = cancel or threading.Event()
