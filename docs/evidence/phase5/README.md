@@ -60,7 +60,8 @@ Nur offene Punkte, keine neuen Funktionen. Behoben (alle mit Regressionstests in
 | C3: Abschlussbestätigung nicht schreibbar → unbestätigter Server arbeitet weiter; Lesefehler wirkt wie „nichts offen“ (und konnte `install.json` durch einen Stub ersetzen) | neuer Server wird gestoppt, Exit 3; Entscheidungen lesen `install.json` strikt (Wiederholung, sonst Exit 3) | `e138b20` |
 | Gesamtreview G1: unbestätigter Zielserver kann vor der Bestätigung Arbeit annehmen | Wartungssperre (keine Run-Schritte, Starts, Pläne), bis `install.json` die Version bestätigt; hebt sich selbst auf, bleibt nach Rückkehr oder bei unlesbarer Datei | `22c9a3e`, `c8bec4f` |
 | Gesamtreview G2: Stornierung liest `install.json` fehlertolerant → Wartungssperre fällt trotz vorgemerkter Rücksetzung | alle Lese-Ändern-Schreiben-Zugriffe der Installation lesen strikt (`data_for_update`); Fehler → Sperre bleibt, kein Stub | `22c9a3e` |
-| Gesamtreview G3 (minor): Doku widersprüchlich | `docs/UPDATER.md` „Grenzen“, dieser Bericht, Checkpoint, Handoff bereinigt | dieser Commit |
+| Gesamtreview G3 (minor): Doku widersprüchlich | `docs/UPDATER.md` „Grenzen“, dieser Bericht, Checkpoint, Handoff bereinigt | `236220e`, `0e27be2` |
+| Nachprüfung: Sperre hielt nur Run-/Planarbeit auf, GUI-Schreibzugriffe (Aufgaben, Regeln, Planübernahme) wurden angenommen | in den Zuständen „unbestätigter Wechsel“ und „Stornierung gescheitert“ lehnt die Web-API jede schreibende Anfrage ab (409) | `0e27be2` |
 
 Reviews (Codex gpt-6.1-sol, high, schreibgeschützter Checkout, ChatGPT-Plus-Login):
 
@@ -70,17 +71,19 @@ Reviews (Codex gpt-6.1-sol, high, schreibgeschützter Checkout, ChatGPT-Plus-Log
 | Nachprüfung C2 | `89a1f25` | Item 1, NEU-4, C1-Befunde FIXED; 1 neuer major | `reviews/closeout-c2-recheck.md` (65k) |
 | Nachprüfung C3 | `fd45ffb` | C2-Befund FIXED; 2 major aus dem Ausgangsstand (gleiche Fehlerklasse) | `reviews/closeout-c3-recheck2.md` (62k) |
 | Erneutes Gesamtreview | `c032b0a` | CHANGES_REQUESTED: C3-Befund 2 FIXED, 1 PARTIALLY; 2 major (G1, G2, beide aus dem Ausgangsstand), 1 minor; kein critical | `reviews/closeout-overall.md` (127k) |
-| Nachprüfung des Gesamtreviews | `FINAL_SHA` | FINAL_RESULT | `reviews/closeout-overall-recheck.md` |
+| Nachprüfung 1 des Gesamtreviews | `236220e` | G2 FIXED, G1 teilweise (GUI-Schreibzugriffe), 1 minor | `reviews/closeout-overall-recheck.md` (111k) |
+| Nachprüfung 2 des Gesamtreviews | `0e27be2` | **CHANGES_REQUESTED**: minor FIXED, alle 34 schreibenden Routen gesperrt; 2 major offen (s. „Offen“), kein critical | `reviews/closeout-overall-recheck2.md` (127k) |
 
 Echte Nachweise auf dem Abschlussstand: Prozessprüfung des Tokens (`updater/launch-token-e2e.txt`:
 zurückgezogener Start endet vor Port und Datenbank, zweiter Server wird abgewiesen) und das
-Updater-E2E über die GUI (`updater/closeout/`), bestanden auf `e138b20` und erneut auf `22c9a3e`
+Updater-E2E über die GUI (`updater/closeout/`), bestanden auf `e138b20`, `22c9a3e` und dem Endstand `0e27be2`
 (Update mit Migration, defekte Version → automatisch zurück, Schema-Rückkehr mit Bestätigung über
-die neue Adressprobe). `c8bec4f` ergänzt danach nur einen Blocker (Unit-Tests).
+die neue Adressprobe).
 
 ## Tests
 
-- Vollständige Suite auf dem Abschlussstand `c8bec4f` (Host, A + B): **655 passed, 28 skipped** (POSIX-only), 7:48 min, kein neuer Eintrag im Fehlerprotokoll; ruff/format sauber.
+- Vollständige Suite auf dem Endstand `0e27be2` (Host, A + B): **656 passed, 28 skipped** (POSIX-only), 7:49 min, kein neuer Eintrag im Fehlerprotokoll; ruff/format sauber.
+- Davor auf `c8bec4f`: 655 passed, 28 skipped.
 - Zwischenstand auf `7e6db17`: 641 passed, 28 skipped.
 - Umgebung B wiederholt auf den Zwischenständen `89a1f25`…`e138b20`: **8 von 8 Läufen grün** (je 188 passed), kein neuer Eintrag im
   Fehlerprotokoll.
@@ -104,6 +107,19 @@ die neue Adressprobe). `c8bec4f` ergänzt danach nur einen Blocker (Unit-Tests).
   grün). Der dokumentierte Befehl ohne bzw. mit kurzem `--basetemp` ist nicht betroffen.
 
 ## Offen / bekannte Einschränkungen (ehrlich)
+
+- **Gesamtreview nicht freigegeben** (Nachprüfung 2, `reviews/closeout-overall-recheck2.md`), zwei
+  major-Befunde, beide schmale Randfälle mit möglichem Verlust zwischenzeitlicher Eingaben bei
+  einem anschließend zurückgesetzten Update, kein critical:
+  1. Eine Schreibanfrage, die während der gewöhnlichen Update-Vorbereitung eingelassen wurde und
+     deren Anfragekörper sich verzögert, wird noch ausgeführt, wenn inzwischen die Stornierung
+     gescheitert ist (dafür muss `install.json` fünfmal hintereinander unlesbar sein).
+  2. Ein separat gestarteter `aido scheduler` im selben Datenordner kennt die Updatesperre nicht
+     (nur relevant mit `scheduler_enabled: false` im Webserver). Bis zur Behebung: während eines
+     Updates keinen separaten Scheduler starten.
+  Saubere Behebung braucht eine prozessübergreifende Sperre zwischen Webserver, CLI-Scheduler
+  und Launcher (z. B. Sperrdatei im Datenordner, die jeder Schreiber prüft) – eine
+  Architekturänderung, die in dieser Abschlusssitzung bewusst nicht begonnen wurde.
 
 - Updater: Die Token-Prüfung schützt nur Server, die ein Launcher ab diesem Stand mit Token
   gestartet hat und deren Version die Prüfung kennt; für ältere Zielversionen und tokenlose

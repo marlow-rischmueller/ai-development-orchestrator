@@ -19,8 +19,7 @@ Read first, then `CLAUDE.md`, `IMPLEMENTATION_CHECKPOINT.md`, `docs/evidence/pha
   `C:\Users\Darts\AIDO-stable-home` (port 8780, real agents allowed, test commands with
   `{aido_python}`). Started with `AIDO_HOME=<data> python launcher.py`; currently stopped. Its
   launcher predates the launch token and launcher lock (see `docs/UPDATER.md`, limits).
-- Updater E2E sandbox: `C:\aidoupd` (throw-away). Review checkout: `C:\rv\closeout` (git worktree,
-  removable with `git worktree remove C:/rv/closeout`).
+- Updater E2E sandbox: `C:\aidoupd` (throw-away).
 
 ## Deliberate decisions – do not redo without new evidence
 
@@ -36,6 +35,10 @@ Read first, then `CLAUDE.md`, `IMPLEMENTATION_CHECKPOINT.md`, `docs/evidence/pha
 
 ## Open points
 
+- Overall review not approved: two major edge cases (in-flight write request before the
+  protective state; standalone `aido scheduler` ignores the update lock). Next step if wanted: a
+  cross-process data-protection lock in the data folder checked by every writer (web API,
+  CLI scheduler) and set/cleared with the launcher's switch - then one targeted re-review.
 - See "Offen / bekannte Einschränkungen" in `docs/evidence/phase5/README.md`.
 - Release tags for AIDO do not exist yet (`aido release-gates --tag` is a user decision), as is the
   merge into `main` (via a reviewed PR) and taking over the self-development integration branch.

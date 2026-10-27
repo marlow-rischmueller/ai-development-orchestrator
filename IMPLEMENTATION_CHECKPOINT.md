@@ -10,11 +10,15 @@
   withdrawn/confirmed (exit 3), strict reads for every install.json decision and read-modify-write,
   work barrier on the target until the launcher confirms the switch, no update/rollback while a
   switch is unconfirmed (from reviewing `d829b99`).
-- Reviews (Codex gpt-6.1-sol, high): C1 -> C2 -> C3 (updater) and an overall review with a
-  re-check; reports and results in `docs/evidence/phase5/README.md` and
-  `docs/evidence/phase5/reviews/closeout-*.md`.
-- Evidence on the final code: GUI updater E2E passed (`22c9a3e`), real-process launch-token check,
-  environment B 8/8 green, full suite see README.
+  While a rollback could still erase new data, the web API refuses every write (409).
+- Reviews (Codex gpt-6.1-sol, high): C1 -> C2 -> C3 (updater), overall review -> re-check 1 ->
+  re-check 2. The originally open items (late server start, YAML address, unreviewed `d829b99`)
+  are FIXED. Final verdict CHANGES_REQUESTED: 2 major edge cases remain (write request admitted
+  before the protective state with a delayed body; a separately started `aido scheduler` ignores
+  the update lock), no critical; they need a cross-process lock (architecture change, not started).
+  Reports: `docs/evidence/phase5/reviews/closeout-*.md`.
+- Evidence on the final code `0e27be2`: full suite 656 passed, 28 skipped (POSIX-only), ruff/format
+  clean; GUI updater E2E passed; real-process launch-token check; environment B 8/8 green.
 
 # Implementation checkpoint – 2026-10-26 night (expansion phase 5)
 

@@ -135,7 +135,9 @@ Rückkehr) und einem manuellen Zurück; Unit-Tests in `tests/test_updater.py`.
   bis der Launcher den Wechsel in `install.json` bestätigt hat (meist wenige Sekunden); wurde
   stattdessen zurückgekehrt oder ist die Datei unlesbar, bleibt diese Sperre bestehen. Dasselbe
   gilt, wenn ein abgebrochener Wechsel nicht zurückgenommen werden konnte (Hinweis „bitte AIDO
-  neu starten“).
+  neu starten“). Nicht abgedeckt (offen, s. `docs/evidence/phase5/README.md`): ein separat
+  gestarteter `aido scheduler` im selben Datenordner – während eines Updates keinen starten – und
+  eine Schreibanfrage, die schon vor dem Zustandswechsel eingelassen wurde.
 - Volle Datenträger und gesperrte Dateien: `update-state.json` ist nur Anzeige – fehlt oder
   veraltet sie, läuft alles weiter. `install.json` muss lesbar sein: Bleibt sie unlesbar, startet
   der Launcher **keinen** Server (Exit-Code 3). Ist sie lesbar, aber nicht schreibbar, startet die
