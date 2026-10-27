@@ -92,6 +92,10 @@ class UpdateService:
                 found.append("Ein Plan wird gerade erstellt - bitte abwarten.")
         if self._busy:
             found.append("Ein Update oder eine Rückkehr läuft bereits.")
+        # The launcher has not confirmed this version yet ("previous"/"current" still name the
+        # versions before the switch): no update or rollback may be based on them.
+        if self.installation is not None and self.installation.data().get("switching"):
+            found.append("Der Versionswechsel wird gerade abgeschlossen - bitte kurz warten.")
         # Another AIDO process (e.g. a separate `aido scheduler`) would keep writing to the
         # database after the snapshot; its changes could be lost by a restore.
         lease = self.orch.store.lease_info("scheduler")

@@ -871,3 +871,30 @@ def test_schema_rollback_health_checks_the_address_the_old_version_reads(
     Probe(root, env=env).switch()
     assert seen == [("127.0.0.1", 8001)]  # the old line parser read 8000 here
     assert inst.data()["current"] == "v1.0.0"
+
+
+def test_no_update_or_rollback_while_the_launcher_has_not_confirmed_the_switch(
+    tmp_path: Path,
+) -> None:
+    from aido.config import AidoConfig, AidoPaths
+    from aido.updater.service import UpdateError, UpdateService
+
+    from engine_helpers import make_env
+
+    env = make_env(tmp_path / "e")
+    root = tmp_path / "install"
+    inst = Installation(root)
+    inst.save({"current": "v1.0.0", "switching": {"from": "v1.0.0", "to": "v1.1.0"}})
+    service = UpdateService(
+        env.orchestrator,
+        AidoConfig(),
+        AidoPaths(config_dir=tmp_path, data_dir=tmp_path),
+        None,
+        env={"AIDO_INSTALL_ROOT": str(root), "AIDO_LAUNCHED_VERSION": "v1.1.0"},
+    )
+    assert any("Versionswechsel" in b for b in service.blockers())
+    with pytest.raises(UpdateError, match="Versionswechsel"):
+        service._reserve()  # noqa: SLF001
+    assert env.orchestrator.maintenance is None
+    inst.save({"current": "v1.1.0", "previous": "v1.0.0"})  # the launcher confirmed it
+    assert service.blockers() == []
