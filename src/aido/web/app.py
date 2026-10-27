@@ -160,6 +160,14 @@ def create_app(
         request: Request, call_next: Callable[[Request], Awaitable[Response]]
     ) -> Response:
         rejection = check_request_headers(request.method, request.headers, own_origins)
+        if (
+            rejection is None
+            and request.method not in ("GET", "HEAD", "OPTIONS")
+            and orchestrator is not None
+            and UpdateService.protects_data(orchestrator.maintenance)
+        ):
+            # A pending rollback could erase whatever is written now (see UpdateService).
+            rejection = (409, f"{orchestrator.maintenance} Änderungen sind bis dahin gesperrt.")
         if rejection is not None:
             status_code, detail = rejection
             response: Response = JSONResponse({"detail": detail}, status_code=status_code)

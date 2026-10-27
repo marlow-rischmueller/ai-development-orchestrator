@@ -130,17 +130,20 @@ Rückkehr) und einem manuellen Zurück; Unit-Tests in `tests/test_updater.py`.
   `AIDO_HOST`/`AIDO_PORT`), also mit genau der YAML-Auslegung ihres Servers. Gelingt das nicht
   (zwei Versuche à höchstens 120 s), wird nichts umgeschaltet und nichts zurückgesetzt; die
   laufende Version startet wieder und die GUI meldet den Grund.
-- Die neue Version nimmt nach dem Start keine Arbeit an (keine Run-Schritte, Starts oder Pläne),
+- Die neue Version nimmt nach dem Start nichts an – keine Run-Schritte, Starts oder Pläne und
+  keine schreibende Anfrage der Oberfläche (Aufgaben, Regeln, Planübernahme …; Antwort 409) –,
   bis der Launcher den Wechsel in `install.json` bestätigt hat (meist wenige Sekunden); wurde
-  stattdessen zurückgekehrt oder ist die Datei unlesbar, bleibt diese Sperre bestehen.
+  stattdessen zurückgekehrt oder ist die Datei unlesbar, bleibt diese Sperre bestehen. Dasselbe
+  gilt, wenn ein abgebrochener Wechsel nicht zurückgenommen werden konnte (Hinweis „bitte AIDO
+  neu starten“).
 - Volle Datenträger und gesperrte Dateien: `update-state.json` ist nur Anzeige – fehlt oder
-  veraltet sie, läuft alles weiter. Kann dagegen `install.json` nicht gelesen oder geschrieben
-  werden, gilt: Ist kein Wechsel und keine bestätigte Datenrücksetzung offen, startet die
-  funktionierende Version trotzdem (ein einfaches Update wird beim nächsten Start erneut
-  versucht). Ist ein Wechsel aufgezeichnet oder eine Datenrücksetzung vorgemerkt, die sich nicht
-  sicher zurücknehmen lässt, startet der Launcher **keinen** Server (Exit-Code 3) – sonst könnte
-  der nächste Start inzwischen angenommene Arbeit überschreiben. Nach dem Freimachen von Platz
-  bzw. dem Schließen des sperrenden Programms AIDO einfach erneut starten.
+  veraltet sie, läuft alles weiter. `install.json` muss lesbar sein: Bleibt sie unlesbar, startet
+  der Launcher **keinen** Server (Exit-Code 3). Ist sie lesbar, aber nicht schreibbar, startet die
+  funktionierende Version trotzdem, solange kein Wechsel aufgezeichnet und keine bestätigte
+  Datenrücksetzung offen ist (ein einfaches Update wird beim nächsten Start erneut versucht);
+  andernfalls ebenfalls Exit-Code 3 – sonst könnte der nächste Start inzwischen angenommene Arbeit
+  überschreiben. Nach dem Freimachen von Platz bzw. dem Schließen des sperrenden Programms AIDO
+  einfach erneut starten.
 - Ein neuer Launcher aus einem Update übernimmt beim nächsten Neustart (er führt den Wechsel dann
   selbst aus). Der allererste Wechsel durch einen Launcher ohne Sicherungsverzeichnis (vor dieser
   Version) legt keine Sicherungsdaten an – ein späterer Rückweg über eine Schema-Grenze wird dann

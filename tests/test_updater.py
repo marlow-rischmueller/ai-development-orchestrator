@@ -1299,3 +1299,25 @@ def test_a_withdrawal_that_cannot_read_install_json_keeps_the_maintenance_lock(
         inst.request_switch("v1.0.0", kind="rollback", data_dir=tmp_path, config_file=None, port=1)
     monkeypatch.setattr(Path, "read_text", real_read)
     assert (root / "install.json").read_bytes() == before
+
+
+def test_no_write_is_accepted_while_a_rollback_could_still_erase_it(make_client) -> None:  # noqa: ANN001
+    """Overall re-check: tasks, rules or plan imports taken now would be lost by a restore."""
+    from aido.config import AidoConfig, default_paths
+    from aido.engine.factory import build_orchestrator
+    from aido.storage import initialize_database
+    from aido.updater.service import UpdateService
+
+    paths = default_paths()
+    database = initialize_database(paths.data_dir)
+    orchestrator = build_orchestrator(AidoConfig(), paths, database)
+    client = make_client(orchestrator=orchestrator, database=database)
+    for state in (UpdateService.UNCONFIRMED, UpdateService.WITHDRAW_FAILED):
+        orchestrator.maintenance = state
+        refused = client.post("/api/projects", json={})
+        assert refused.status_code == 409 and "gesperrt" in refused.json()["detail"]
+        assert client.get("/api/projects").status_code == 200  # reading stays possible
+    orchestrator.maintenance = "Ein AIDO-Update wird vorbereitet."  # snapshot comes later
+    assert client.post("/api/projects", json={}).status_code == 422  # writes reach the API
+    orchestrator.maintenance = None
+    assert client.post("/api/projects", json={}).status_code == 422

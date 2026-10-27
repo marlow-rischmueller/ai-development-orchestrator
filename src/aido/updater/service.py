@@ -64,7 +64,18 @@ class UpdateService:
     UNCONFIRMED = (
         "AIDO wartet auf die Bestätigung des Versionswechsels durch den Launcher (wenige Sekunden)."
     )
+    WITHDRAW_FAILED = (
+        "Ein abgebrochener Versionswechsel konnte nicht zurückgenommen werden "
+        "(install.json nicht schreibbar) - bitte AIDO neu starten."
+    )
     CONFIRM_POLL = 1.0
+
+    @classmethod
+    def protects_data(cls, maintenance: str | None) -> bool:
+        """Maintenance states in which the launcher may still restore an older snapshot: any
+        change accepted now (task, rules, plan import ...) could be erased, so the web API
+        refuses every write, not only run and plan work."""
+        return maintenance in (cls.UNCONFIRMED, cls.WITHDRAW_FAILED)
 
     def _unconfirmed(self) -> bool:
         """This server is the target of a switch the launcher has not confirmed yet (or the
@@ -164,10 +175,7 @@ class UpdateService:
         try:
             inst.cancel_switch()
         except OSError:
-            self.orch.maintenance = (
-                "Ein abgebrochener Versionswechsel konnte nicht zurückgenommen werden "
-                "(install.json nicht schreibbar) - bitte AIDO neu starten."
-            )
+            self.orch.maintenance = self.WITHDRAW_FAILED
             return
         self._release()
 
