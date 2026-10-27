@@ -1,0 +1,6 @@
+09:43:28 withdrawn start (token B, recorded A): exit 1; Error: the AIDO launcher withdrew this start (an interrupted update was rolled back); start AIDO again with the launcher.
+09:43:28   database created: False
+09:43:28   port still free: True
+09:43:29 recorded start (token A): /api/health -> {"status":"ok","service":"aido","version":"0.1.0"}
+09:43:30 second server with the same token while the first runs: exit 1; Error: another AIDO server of this installation is still running.
+09:43:30 first server stopped (exit 1); folder C:\Users\Darts\AppData\Local\Temp\aido-token-e2e-7zb9wnt9

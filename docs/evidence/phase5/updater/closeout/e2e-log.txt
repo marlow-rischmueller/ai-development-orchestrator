@@ -1,0 +1,19 @@
+10:23:01 released v0.5.0 at 87b609f2a9
+10:23:02 released v0.5.1 at 3f30d94ceb
+10:23:02 install-stable v0.5.0
+10:23:23 Start AIDO with: C:\aidoupd\install\AIDO starten.cmd
+10:23:24 server answers with version 0.5.0
+10:23:24 project and task created in v0.5.0
+10:23:28 clicked update to 0.5.1 in the GUI
+10:23:46 server answers with version 0.5.1
+10:23:53 update-state: succeeded backup=C:\aidoupd\home\update-backups\20261027-102345
+10:23:53 data preserved after update
+10:23:53 released v0.5.2 at 0a12036600
+10:23:56 clicked update to 0.5.2 in the GUI
+10:24:17 update-state: rolled_back reason=process ended with exit code 1
+10:24:17 server answers with version 0.5.1
+10:24:25 install.json current=v0.5.1 previous=v0.5.0 failed=v0.5.2
+10:24:25 database after rollback: schema 6, v0.5.2 table present: False
+10:24:26 clicked rollback to v0.5.0 in the GUI
+10:24:28 server answers with version 0.5.0
+10:24:35 manual rollback across a schema change: data reset to the pre-update snapshot (confirmed)

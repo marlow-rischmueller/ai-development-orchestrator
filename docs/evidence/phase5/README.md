@@ -44,6 +44,26 @@ kein Serverstart nach nicht protokollierter Wiederherstellung, gemeinsame Sperre
 und Update-Wartung, Gate-Nachprüfung vor dem ersten Fast-Forward (Altfreigaben ohne Abdeckung),
 Lernen nur aus vollautomatischen Entscheidungen, wiederverwendeter Effort beachtet heutige Grenzen.
 
+## Abschlussarbeiten 27.10.2026 (Branch `fix/phase5-closeout`, von `10fc9e3`)
+
+Nur offene Punkte, keine neuen Funktionen. Behoben (alle mit Regressionstests in
+`tests/test_updater.py`/`tests/test_serve.py`):
+
+| Problem | Behebung | Commit |
+|---|---|---|
+| Item 1: später Serverstart nach abgebrochenem Wechsel | Start-Token je Serverstart (`install.json` → `launch`); `aido serve` nimmt zuerst die Server-Sperre, prüft das Token und bindet erst dann Port/Datenbank; die Wiederherstellung entzieht alle Tokens, bevor sie nach Überlebenden sucht | `cf5703a` |
+| NEU-4: YAML-Auslegung der Health-Adresse | Adresse bestimmt die Zielversion selbst (`load_config()` mit ihrem Python, `-P`); gelingt das nicht, wird nichts umgeschaltet (kein Raten mehr, Zeilenparser entfernt) | `cf5703a`, `7e6db17`, `89a1f25` |
+| `d829b99` war ungeprüft; dabei gefunden: Update/Rückkehr während des noch unbestätigten Wechsels möglich | Blocker, solange `switching` besteht | `d4e3f81` |
+| C1: zweiter Launcher kann `install.json` mit altem Stand überschreiben (auch zurückgezogenes Token) | eine Launcher-Sperre je Installation (`launcher.lock`), Übergabe an erneuerten Launcher | `89a1f25` |
+| C2: nicht entfernbare, bestätigte Datenrücksetzung bleibt vorgemerkt, Server startet trotzdem | Exit 3 ohne Serverstart (auch bei nicht aufgezeichnetem Wechsel) | `2dd27d1`, `fd45ffb` |
+| C3: Abschlussbestätigung nicht schreibbar → unbestätigter Server arbeitet weiter; Lesefehler wirkt wie „nichts offen“ (und konnte `install.json` durch einen Stub ersetzen) | neuer Server wird gestoppt, Exit 3; Entscheidungen lesen `install.json` strikt (Wiederholung, sonst Exit 3) | `e138b20` |
+
+Reviews (Codex gpt-6.1-sol, high, schreibgeschützter Checkout): `reviews/closeout-c1.md`
+(CHANGES_REQUESTED, 2 major/1 minor, 109k Tokens), `closeout-c2-recheck.md` (Item 1 und NEU-4
+FIXED; 1 neuer major, 65k), `closeout-c3-recheck2.md` (C2 FIXED; 2 major aus dem Ausgangsstand in
+derselben Fehlerklasse, 62k). Die C3-Befunde wurden danach behoben und im erneuten Gesamtreview
+geprüft (siehe unten). Echter Prozessnachweis des Tokens: `updater/launch-token-e2e.txt`.
+
 ## Tests
 
 - Vollständige Suite auf `8c98ef2` (Host, A + B): **632 passed, 28 skipped** (POSIX-only), 7:53 min; ruff/format sauber.
