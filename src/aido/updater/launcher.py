@@ -100,7 +100,7 @@ def effective_address(
     """Host/port the server of that version will use; None if it cannot be determined."""
     try:
         done = subprocess.run(  # noqa: S603 - the installed version's own interpreter
-            [str(python), "-c", ADDRESS_PROBE, str(config_file)],
+            [str(python), "-P", "-c", ADDRESS_PROBE, str(config_file)],  # -P: not the cwd
             env=env,
             capture_output=True,
             text=True,
