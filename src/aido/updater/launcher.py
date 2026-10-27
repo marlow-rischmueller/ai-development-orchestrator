@@ -499,7 +499,14 @@ class Launcher:
         try:
             write_json(self.install_file, install)
         except OSError as exc:
-            # Without a recorded transaction no switch may start: the old version runs again.
+            # Without a recorded transaction no switch may start: the old version runs again -
+            # unless a confirmed data restore stays pending in the unchanged install.json (it
+            # would erase the work taken in meanwhile at the next start).
+            if restore_from:
+                raise RecoveryError(
+                    f"switch not recorded ({exc}); the confirmed data restore is still pending - "
+                    "no server starts; please free disk space and start AIDO again"
+                ) from exc
             print(f"AIDO launcher: switch not recorded ({exc}); starting {current} again")
             return None
         self.state(backup=backup["path"], message=f"data snapshot in {backup['path']}")

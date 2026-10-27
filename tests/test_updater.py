@@ -1002,7 +1002,7 @@ def test_no_update_or_rollback_while_the_launcher_has_not_confirmed_the_switch(
     assert service.blockers() == []
 
 
-@pytest.mark.parametrize("failure", ["address", "snapshot"])
+@pytest.mark.parametrize("failure", ["address", "snapshot", "record"])
 def test_a_pending_data_restore_that_cannot_be_withdrawn_starts_no_server(
     tmp_path: Path, monkeypatch, failure: str
 ) -> None:  # noqa: ANN001
@@ -1036,8 +1036,10 @@ def test_a_pending_data_restore_that_cannot_be_withdrawn_starts_no_server(
             return None if failure == "address" else {"host": "127.0.0.1", "port": 8000}
 
         @staticmethod
-        def snapshot(*_a: object):  # noqa: ANN205 - test double
-            raise OSError(28, "No space left on device")
+        def snapshot(*a: object):  # noqa: ANN205 - test double
+            if failure == "snapshot":
+                raise OSError(28, "No space left on device")
+            return Launcher.snapshot(*a)  # "record": the switch record cannot be written
 
     monkeypatch.setattr(launcher_module, "write_json", install_json_locked)
     assert Quiet(root).run() == 3
