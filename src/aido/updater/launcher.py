@@ -61,6 +61,27 @@ def read_json(path: Path) -> dict[str, Any]:
     return data if isinstance(data, dict) else {}
 
 
+def read_json_strict(path: Path, attempts: int = 5) -> dict[str, Any]:
+    """For decisions and read-modify-write: a missing file is empty, a transient read error
+    (Windows, replace in progress) is retried, and a file that stays unreadable raises OSError
+    instead of looking like "nothing recorded" (which could skip a pending restore or let a
+    write replace the whole file with a stub)."""
+    problem: Exception = ValueError("not a JSON object")
+    for attempt in range(attempts):
+        try:
+            data = json.loads(path.read_text(encoding="utf-8"))
+        except FileNotFoundError:
+            return {}
+        except (OSError, ValueError) as exc:
+            problem = exc
+        else:
+            if isinstance(data, dict):
+                return data
+        if attempt < attempts - 1:
+            time.sleep(0.2)
+    raise OSError(f"{path.name} not readable ({problem})")
+
+
 def write_json(path: Path, data: dict[str, Any]) -> None:
     """Atomic replace, so a crash never leaves half a file."""
     tmp = path.with_name(path.name + ".tmp")
@@ -254,25 +275,13 @@ class Launcher:
         return read_json(self.install_file)
 
     def install_strict(self) -> dict[str, Any]:
-        """install.json for decisions: a transient read error (Windows) is retried; a file that
-        exists but stays unreadable ends the launcher instead of looking like "nothing pending"
-        (which would skip a recorded switch or overwrite the file with a stub)."""
-        problem: Exception = ValueError("not a JSON object")
-        for _ in range(5):
-            try:
-                data = json.loads(self.install_file.read_text(encoding="utf-8"))
-            except FileNotFoundError:
-                return {}
-            except (OSError, ValueError) as exc:
-                problem = exc
-            else:
-                if isinstance(data, dict):
-                    return data
-            time.sleep(0.2)
-        raise RecoveryError(
-            f"install.json not readable ({problem}); nothing started - please check the file "
-            "and start AIDO again"
-        )
+        """install.json for decisions (see read_json_strict); unreadable ends the launcher."""
+        try:
+            return read_json_strict(self.install_file)
+        except OSError as exc:
+            raise RecoveryError(
+                f"{exc}; nothing started - please check the file and start AIDO again"
+            ) from exc
 
     def state(self, **fields: Any) -> None:
         """Progress for the GUI; a failed write (full disk, lock) must never stop a recovery."""

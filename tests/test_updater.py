@@ -788,6 +788,7 @@ def test_the_target_of_a_running_switch_counts_as_managed(tmp_path: Path) -> Non
     )
     problem = service.managed_problem()
     assert problem is None or "install.json" not in problem  # only the interpreter check remains
+    _confirm(root, "v1.1.0", env.orchestrator)
 
 
 def _interrupted(root: Path, data: Path, launch: str = "switch-token") -> None:
@@ -997,8 +998,8 @@ def test_no_update_or_rollback_while_the_launcher_has_not_confirmed_the_switch(
     assert any("Versionswechsel" in b for b in service.blockers())
     with pytest.raises(UpdateError, match="Versionswechsel"):
         service._reserve()  # noqa: SLF001
-    assert env.orchestrator.maintenance is None
-    inst.save({"current": "v1.1.0", "previous": "v1.0.0"})  # the launcher confirmed it
+    assert env.orchestrator.maintenance == UpdateService.UNCONFIRMED  # not the reservation's
+    _confirm(root, "v1.1.0", env.orchestrator)
     assert service.blockers() == []
 
 
@@ -1182,3 +1183,119 @@ def test_a_read_error_never_looks_like_nothing_pending(
     assert "switching" not in Installation(root).data()
     with closing(sqlite3.connect(data / "aido.db")) as conn:
         assert [r[0] for r in conn.execute("SELECT v FROM t")] == ["snapshot"]
+
+
+def _confirm(root: Path, version: str, orchestrator: object) -> None:
+    """What the launcher writes after the health check; the server's barrier then lifts."""
+    import time as time_module
+
+    Installation(root).save({"current": version, "previous": "v1.0.0"})
+    deadline = time_module.monotonic() + 10
+    while orchestrator.maintenance is not None and time_module.monotonic() < deadline:  # type: ignore[attr-defined]
+        time_module.sleep(0.05)
+    assert orchestrator.maintenance is None  # type: ignore[attr-defined]
+
+
+def _target_service(tmp_path: Path, install: dict):  # noqa: ANN202
+    from aido.config import AidoConfig, AidoPaths
+    from aido.updater.service import UpdateService
+
+    from engine_helpers import make_env
+
+    env = make_env(tmp_path / "e")
+    root = tmp_path / "install"
+    Installation(root).save(install)
+    service = UpdateService(
+        env.orchestrator,
+        AidoConfig(),
+        AidoPaths(config_dir=tmp_path, data_dir=tmp_path),
+        None,
+        env={"AIDO_INSTALL_ROOT": str(root), "AIDO_LAUNCHED_VERSION": "v1.1.0"},
+    )
+    return env, root, service
+
+
+def test_the_unconfirmed_target_takes_no_work_until_the_launcher_confirms(
+    tmp_path: Path, monkeypatch
+) -> None:  # noqa: ANN001
+    """Overall review finding 1: work taken before the confirmation could be rolled back."""
+    from aido.engine.planning import PlanningService
+    from aido.engine.scheduler import RunStartError
+    from aido.updater.service import UpdateService
+
+    monkeypatch.setattr(UpdateService, "CONFIRM_POLL", 0.02)
+    env, root, _ = _target_service(
+        tmp_path, {"current": "v1.0.0", "switching": {"from": "v1.0.0", "to": "v1.1.0"}}
+    )
+    assert env.orchestrator.maintenance == UpdateService.UNCONFIRMED
+    with pytest.raises(RunStartError):
+        env.orchestrator.start_run(env.project_id)
+    plan = env.store.create_plan(
+        env.project_id,
+        request_text="x",
+        context_text="",
+        harness="mock-planner",
+        model=None,
+        effort=None,
+        status="waiting_limit",
+        resume_at=env.clock.now,
+    )
+    assert PlanningService(env.orchestrator).resume_due() == 0
+    assert env.store.get_plan(plan["id"])["status"] == "waiting_limit"
+    _confirm(root, "v1.1.0", env.orchestrator)  # the barrier lifts by itself
+
+
+def test_a_target_that_was_not_confirmed_keeps_the_barrier(tmp_path: Path, monkeypatch) -> None:  # noqa: ANN001
+    import time as time_module
+
+    from aido.updater.service import UpdateService
+
+    monkeypatch.setattr(UpdateService, "CONFIRM_POLL", 0.02)
+    env, root, _ = _target_service(
+        tmp_path, {"current": "v1.0.0", "switching": {"from": "v1.0.0", "to": "v1.1.0"}}
+    )
+    Installation(root).save({"current": "v1.0.0", "failed": "v1.1.0"})  # rolled back instead
+    time_module.sleep(0.3)
+    assert env.orchestrator.maintenance == UpdateService.UNCONFIRMED
+    _confirm(root, "v1.1.0", env.orchestrator)  # (ends the waiting thread of this test)
+
+
+def test_an_ordinary_start_has_no_barrier(tmp_path: Path) -> None:
+    env, _, _ = _target_service(tmp_path, {"current": "v1.1.0"})
+    assert env.orchestrator.maintenance is None
+
+
+def test_a_withdrawal_that_cannot_read_install_json_keeps_the_maintenance_lock(
+    tmp_path: Path, monkeypatch
+) -> None:  # noqa: ANN001
+    """Overall review finding 2: an unread file only seemed withdrawn."""
+    import aido.updater.launcher as launcher_module
+
+    monkeypatch.setattr(launcher_module.time, "sleep", lambda _s: None)
+    env, root, service = _target_service(tmp_path, {"current": "v1.1.0"})
+    old = {"path": str(tmp_path), "schema": 5}
+    inst = Installation(root)
+    (root / "versions" / "v1.0.0").mkdir(parents=True)
+    (root / "versions" / "v1.0.0" / "aido-version.json").write_text("{}", encoding="utf-8")
+    inst.request_switch(
+        "v1.0.0", kind="rollback", data_dir=tmp_path, config_file=None, port=1, restore_backup=old
+    )
+    before = (root / "install.json").read_bytes()
+    service._reserve()  # noqa: SLF001
+    real_read = Path.read_text
+
+    def unreadable(self: Path, *a: object, **k: object) -> str:
+        if self.name == "install.json":
+            raise PermissionError(13, "locked by another program")
+        return real_read(self, *a, **k)
+
+    monkeypatch.setattr(Path, "read_text", unreadable)
+    service._abort(inst)  # noqa: SLF001
+    monkeypatch.setattr(Path, "read_text", real_read)
+    assert env.orchestrator.maintenance is not None  # no new work under the pending restore
+    assert (root / "install.json").read_bytes() == before  # and no stub written over it
+    with pytest.raises(OSError):
+        monkeypatch.setattr(Path, "read_text", unreadable)
+        inst.request_switch("v1.0.0", kind="rollback", data_dir=tmp_path, config_file=None, port=1)
+    monkeypatch.setattr(Path, "read_text", real_read)
+    assert (root / "install.json").read_bytes() == before

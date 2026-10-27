@@ -27,7 +27,7 @@ from pathlib import Path
 from typing import Any
 
 from aido.updater import launcher as launcher_module
-from aido.updater.launcher import read_json, write_json
+from aido.updater.launcher import read_json, read_json_strict, write_json
 from aido.updater.releases import Mirror, Release, SourceError
 
 STEP_TIMEOUT = 900.0
@@ -59,7 +59,13 @@ class Installation:
     # --- state ---------------------------------------------------------------------------
 
     def data(self) -> dict[str, Any]:
+        """For display; an unreadable file looks empty."""
         return read_json(self.install_file)
+
+    def data_for_update(self) -> dict[str, Any]:
+        """For read-modify-write: raises OSError instead of writing a stub over an unreadable
+        file (a withdrawn switch would otherwise only seem withdrawn)."""
+        return read_json_strict(self.install_file)
 
     def save(self, data: dict[str, Any]) -> None:
         self.root.mkdir(parents=True, exist_ok=True)
@@ -184,7 +190,7 @@ class Installation:
             "installed_at": time.strftime("%Y-%m-%dT%H:%M:%S%z"),
         }
         write_json(target / "aido-version.json", record)
-        data = self.data()
+        data = self.data_for_update()
         data.setdefault("versions", {})[tag] = record
         self.save(data)
         progress(f"{tag} ist vorbereitet")
@@ -205,7 +211,7 @@ class Installation:
     ) -> None:
         if not self.complete(to):
             raise SourceError(f"{to} ist nicht vollständig installiert.")
-        data = self.data()
+        data = self.data_for_update()
         data["pending"] = {
             "to": to,
             "kind": kind,
@@ -220,7 +226,7 @@ class Installation:
 
     def cancel_switch(self) -> None:
         """Drop a requested but not yet started switch (preparation failed afterwards)."""
-        data = self.data()
+        data = self.data_for_update()
         if data.pop("pending", None) is not None:
             self.save(data)
 
@@ -275,13 +281,13 @@ class Installation:
             if not releases:
                 raise SourceError("Die Quelle hat noch keine freigegebene Version (Tag).")
             name, commit, unreleased = releases[0].tag, releases[0].commit, False
-        data = self.data()
+        data = self.data_for_update()
         data.update({"source": mirror.source, "branch": branch})
         self.save(data)
         record = self.prepare(
             name, commit, mirror, progress=progress, base_python=base_python, unreleased=unreleased
         )
-        data = self.data()
+        data = self.data_for_update()
         data["current"] = name
         self.save(data)
         self.install_launcher()

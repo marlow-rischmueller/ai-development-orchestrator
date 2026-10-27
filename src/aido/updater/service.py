@@ -57,6 +57,46 @@ class UpdateService:
         self._lock = threading.Lock()
         self._worker: threading.Thread | None = None
         self._busy = False  # an update/rollback is reserved (atomic under _lock)
+        self._await_confirmation()
+
+    # --- unconfirmed switch ----------------------------------------------------------------
+
+    UNCONFIRMED = (
+        "AIDO wartet auf die Bestätigung des Versionswechsels durch den Launcher (wenige Sekunden)."
+    )
+    CONFIRM_POLL = 1.0
+
+    def _unconfirmed(self) -> bool:
+        """This server is the target of a switch the launcher has not confirmed yet (or the
+        state cannot be read): work taken now could be erased by the launcher's rollback."""
+        if self.installation is None or not self.launched:
+            return False
+        try:
+            data = self.installation.data_for_update()
+        except OSError:
+            return True
+        return bool(data.get("switching")) or data.get("current") != self.launched
+
+    def _await_confirmation(self) -> None:
+        """Maintenance (no run steps, starts or plans) until install.json confirms this version."""
+        if self.installation is None or not self.launched:
+            return
+        try:
+            data = self.installation.data_for_update()
+        except OSError:
+            data = {"switching": {"to": self.launched}}  # unreadable: wait as well
+        if (data.get("switching") or {}).get("to") != self.launched:
+            return
+        self.orch.maintenance = self.UNCONFIRMED
+
+        def wait() -> None:
+            while self._unconfirmed():
+                threading.Event().wait(self.CONFIRM_POLL)
+            with self.orch.work_lock, self._lock:
+                if self.orch.maintenance == self.UNCONFIRMED:
+                    self.orch.maintenance = None
+
+        threading.Thread(target=wait, name="aido-update-confirm", daemon=True).start()
 
     # --- status --------------------------------------------------------------------------
 
