@@ -1,4 +1,4 @@
-# Session handoff – expansion phase 5 (2026-10-26 night)
+# Session handoff – expansion phase 5 close-out (2026-10-27)
 
 Read first, then `CLAUDE.md`, `IMPLEMENTATION_CHECKPOINT.md`, `docs/evidence/phase5/README.md`,
 `docs/UPDATER.md`, `docs/SELF_DEVELOPMENT.md`, `docs/ARCHITECTURE.md` (phase 5 section),
@@ -7,17 +7,20 @@ Read first, then `CLAUDE.md`, `IMPLEMENTATION_CHECKPOINT.md`, `docs/evidence/pha
 
 ## Git state
 
-- Work branch `feat/phase5-routing-updater`, pushed; not merged anywhere. `main` untouched.
+- Close-out branch `fix/phase5-closeout` (from `feat/phase5-routing-updater` @ `10fc9e3`), pushed;
+  not merged anywhere. `feat/phase5-routing-updater` unchanged at `10fc9e3`. `main` untouched.
 - Self-development result: `aido/integration/20261026-183155-33b2` (`807fa8b`, German timeline
-  titles for `routing_rule_changed`/`review_incomplete`), created by the stable AIDO - the user
-  decides about taking it over.
+  titles for `routing_rule_changed`/`review_incomplete`), created by the stable AIDO - kept
+  unchanged; the user decides about taking it over.
 
 ## Local setups outside the repository
 
 - Stable AIDO: `C:\Users\Darts\AIDO-stable` (launcher, `versions/dev-8e9fd38017`), data
   `C:\Users\Darts\AIDO-stable-home` (port 8780, real agents allowed, test commands with
-  `{aido_python}`). Started with `AIDO_HOME=<data> python launcher.py`; currently stopped.
-- Updater E2E sandbox: `C:\aidoupd` (throw-away).
+  `{aido_python}`). Started with `AIDO_HOME=<data> python launcher.py`; currently stopped. Its
+  launcher predates the launch token and launcher lock (see `docs/UPDATER.md`, limits).
+- Updater E2E sandbox: `C:\aidoupd` (throw-away). Review checkout: `C:\rv\closeout` (git worktree,
+  removable with `git worktree remove C:/rv/closeout`).
 
 ## Deliberate decisions – do not redo without new evidence
 
@@ -25,13 +28,14 @@ Read first, then `CLAUDE.md`, `IMPLEMENTATION_CHECKPOINT.md`, `docs/evidence/pha
 - Learning only from real runs with automatic choices; reviewers/planner are not lowered by learning.
 - A review approval needs AIDO's complete coverage record and the reviewer's explicit statement.
 - Updater: side-by-side versions + stdlib launcher; trust = annotated v-tag on main with a
-  release-gate record; no killing by stored pid.
+  release-gate record; no killing by stored pid; a server runs only with the launch token
+  recorded in install.json; one launcher per installation; when in doubt about install.json the
+  launcher starts nothing (exit 3) rather than risking a later restore over new work.
 - Shell pitfall: never put backslashes into Bash heredoc Python edits; use script files or Edit.
+- Never run the suite with a long `--basetemp` (Windows path length breaks environment B).
 
 ## Open points
 
-- Updater partial points (R9), the unreviewed change `2d674c0` and the findings of the final
-  overall review (`docs/evidence/phase5/reviews/final-overall.md`).
-- Release tags for AIDO do not exist yet (`aido release-gates --tag` is a user decision).
-- Sporadic environment-B failure not reproduced (10/10 green); the watchdog and failure log now
-  record test id and stacks if it happens again.
+- See "Offen / bekannte Einschränkungen" in `docs/evidence/phase5/README.md`.
+- Release tags for AIDO do not exist yet (`aido release-gates --tag` is a user decision), as is the
+  merge into `main` (via a reviewed PR) and taking over the self-development integration branch.

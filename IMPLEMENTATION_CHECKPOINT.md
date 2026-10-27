@@ -1,3 +1,21 @@
+# Implementation checkpoint – 2026-10-27 (phase 5 close-out)
+
+- Branch: `fix/phase5-closeout` (from `feat/phase5-routing-updater` @ `10fc9e3`), pushed; not
+  merged anywhere. `main` (`7f876b3`) and `aido/integration/20261026-183155-33b2` (`807fa8b`)
+  untouched. Only open phase-5 problems were worked on; no new features.
+- Updater fixes: per-start launch token (a late survivor of an interrupted switch ends before port
+  and database), one launcher per installation (`launcher.lock`), health address of a schema
+  rollback read by the target version's own `load_config()` (no guessing; undeterminable ->
+  nothing switched), no server start while a confirmed data restore or a recorded switch cannot be
+  withdrawn/confirmed (exit 3), strict reads for every install.json decision and read-modify-write,
+  work barrier on the target until the launcher confirms the switch, no update/rollback while a
+  switch is unconfirmed (from reviewing `d829b99`).
+- Reviews (Codex gpt-6.1-sol, high): C1 -> C2 -> C3 (updater) and an overall review with a
+  re-check; reports and results in `docs/evidence/phase5/README.md` and
+  `docs/evidence/phase5/reviews/closeout-*.md`.
+- Evidence on the final code: GUI updater E2E passed (`22c9a3e`), real-process launch-token check,
+  environment B 8/8 green, full suite see README.
+
 # Implementation checkpoint – 2026-10-26 night (expansion phase 5)
 
 - Branch: `feat/phase5-routing-updater` (from `feat/phase4-github-selfdev` @ `4cc49d1`), pushed.

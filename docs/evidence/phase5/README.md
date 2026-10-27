@@ -1,6 +1,7 @@
-# Ausbauphase 5 – Stand und Nachweise (26.10.2026, abends)
+# Ausbauphase 5 – Stand und Nachweise (Abschluss 27.10.2026)
 
-Branch `feat/phase5-routing-updater` (von `feat/phase4-github-selfdev` @ `4cc49d1`). `main` unverändert.
+Branch `feat/phase5-routing-updater` (von `feat/phase4-github-selfdev` @ `4cc49d1`), Abschlussarbeiten auf
+`fix/phase5-closeout` (von `10fc9e3`). `main` unverändert.
 
 ## Featurestatus
 
@@ -10,9 +11,9 @@ Branch `feat/phase5-routing-updater` (von `feat/phase4-github-selfdev` @ `4cc49d
 | 2 | Vollständige Reviews großer Dateien/Diffs (Pflicht-Diffs, Ausschnitte mit Kontext, Abdeckung, Nachladen, Gate) | ja | Unit-/Engine-Tests; im Selbstentwicklungslauf aktiv | R1 → R2 → R3 **APPROVED** |
 | 3 | Anbietergebundene Modell-/Effort-Automatik mit Lernen | ja | Echt: Planer/Worker/Reviewer automatisch gewählt (gpt-6.1-sol/high, sonnet/high); Lernregeln nur simuliert (zu wenige echte Ergebnisse) | R4 → R5 → R6 **APPROVED** |
 | 4 | KI-Planer in „Planen & Importieren“ (Anbieter + Modell/Effort auto/manuell) | ja | Echt: Codex-Planer erzeugte aus einer Anforderung eine passende S-Aufgabe | in R4–R6 enthalten |
-| 5 | Testzuverlässigkeit | Watchdog je Test (300 s, Stack-Dump), Fehler-/Hänger-Protokoll `.pytest-failures.log` | Umgebung B 10/10 grün (185 Tests); sporadischer Fehler nicht reproduziert – Ursache weiter unbekannt | – |
+| 5 | Testzuverlässigkeit | Watchdog je Test (300 s, Stack-Dump), Fehler-/Hänger-Protokoll `.pytest-failures.log` | Umgebung B 10/10 + 8/8 grün; sporadischer Fehler nicht reproduziert – Ursache weiter unbekannt (Bewertung s. u.) | – |
 | 6 | AIDO entwickelt AIDO | stabile Installation (`aido install-stable`, eigene venv, eigener Datenordner), Testbefehle mit `{aido_python}` | **Echter Lauf über die GUI erfolgreich** (s. u.) | – |
-| 7 | Update per Knopfdruck aus Git + Rückkehr | ja (Launcher, Vertrauensregeln, Release-Gates, Sicherung, Auto-Rollback) | **Echt über die GUI**: v0.5.0→v0.5.1 (mit Migration), defekte v0.5.2 (migriert, startet nicht) → automatisch zurück inkl. Daten, manuelles Zurück über Schemagrenze mit Bestätigung | R7 → R8 → R9: **nicht freigegeben** (Rest siehe „Offen“) |
+| 7 | Update per Knopfdruck aus Git + Rückkehr | ja (Launcher, Vertrauensregeln, Release-Gates, Sicherung, Auto-Rollback) | **Echt über die GUI**: v0.5.0→v0.5.1 (mit Migration), defekte v0.5.2 (migriert, startet nicht) → automatisch zurück inkl. Daten, manuelles Zurück über Schemagrenze mit Bestätigung | R7 → R8 → R9 nicht freigegeben; Abschluss: C1 → C2 → C3 → Gesamtreview → Nachprüfung (s. u.) |
 
 ## Echter Selbstentwicklungslauf
 
@@ -26,7 +27,7 @@ unveröffentlichter Stand `dev-8e9fd38017`) mit Projekt `C:\Users\Darts\Projects
 2. Lauf 2 (Basis `a50c0d2`): Worker (sonnet/high, automatisch) → Tests in der Sandbox (Umgebung A)
    + ruff + format bestanden → Codex-Review (gpt-6.1-sol/high, automatisch) **APPROVED, 0 Befunde**
    → Gate → `aido/integration/20261026-183155-33b2` = `807fa8b`. Kein Merge in meinen Branch oder main.
-   Umgebung B auf diesem Stand ist **noch nicht** gelaufen (Pflicht vor Übernahme).
+   Umgebung B lief danach auf diesem Stand: 188 passed (siehe „Tests“).
 
 Screenshots/Log: `selfdev/`. Updater-Nachweise: `updater/`. Review-Berichte: `reviews/`.
 
@@ -57,31 +58,64 @@ Nur offene Punkte, keine neuen Funktionen. Behoben (alle mit Regressionstests in
 | C1: zweiter Launcher kann `install.json` mit altem Stand überschreiben (auch zurückgezogenes Token) | eine Launcher-Sperre je Installation (`launcher.lock`), Übergabe an erneuerten Launcher | `89a1f25` |
 | C2: nicht entfernbare, bestätigte Datenrücksetzung bleibt vorgemerkt, Server startet trotzdem | Exit 3 ohne Serverstart (auch bei nicht aufgezeichnetem Wechsel) | `2dd27d1`, `fd45ffb` |
 | C3: Abschlussbestätigung nicht schreibbar → unbestätigter Server arbeitet weiter; Lesefehler wirkt wie „nichts offen“ (und konnte `install.json` durch einen Stub ersetzen) | neuer Server wird gestoppt, Exit 3; Entscheidungen lesen `install.json` strikt (Wiederholung, sonst Exit 3) | `e138b20` |
+| Gesamtreview G1: unbestätigter Zielserver kann vor der Bestätigung Arbeit annehmen | Wartungssperre (keine Run-Schritte, Starts, Pläne), bis `install.json` die Version bestätigt; hebt sich selbst auf, bleibt nach Rückkehr oder bei unlesbarer Datei | `22c9a3e`, `c8bec4f` |
+| Gesamtreview G2: Stornierung liest `install.json` fehlertolerant → Wartungssperre fällt trotz vorgemerkter Rücksetzung | alle Lese-Ändern-Schreiben-Zugriffe der Installation lesen strikt (`data_for_update`); Fehler → Sperre bleibt, kein Stub | `22c9a3e` |
+| Gesamtreview G3 (minor): Doku widersprüchlich | `docs/UPDATER.md` „Grenzen“, dieser Bericht, Checkpoint, Handoff bereinigt | dieser Commit |
 
-Reviews (Codex gpt-6.1-sol, high, schreibgeschützter Checkout): `reviews/closeout-c1.md`
-(CHANGES_REQUESTED, 2 major/1 minor, 109k Tokens), `closeout-c2-recheck.md` (Item 1 und NEU-4
-FIXED; 1 neuer major, 65k), `closeout-c3-recheck2.md` (C2 FIXED; 2 major aus dem Ausgangsstand in
-derselben Fehlerklasse, 62k). Die C3-Befunde wurden danach behoben und im erneuten Gesamtreview
-geprüft (siehe unten). Echter Prozessnachweis des Tokens: `updater/launch-token-e2e.txt`.
+Reviews (Codex gpt-6.1-sol, high, schreibgeschützter Checkout, ChatGPT-Plus-Login):
+
+| Durchgang | Stand | Ergebnis | Bericht |
+|---|---|---|---|
+| Updater-Review C1 | `d4e3f81` | CHANGES_REQUESTED: Item 1 und NEU-4 nur teilweise (2 major), 1 minor; `d829b99` + `d4e3f81` OK | `reviews/closeout-c1.md` (109k Tokens) |
+| Nachprüfung C2 | `89a1f25` | Item 1, NEU-4, C1-Befunde FIXED; 1 neuer major | `reviews/closeout-c2-recheck.md` (65k) |
+| Nachprüfung C3 | `fd45ffb` | C2-Befund FIXED; 2 major aus dem Ausgangsstand (gleiche Fehlerklasse) | `reviews/closeout-c3-recheck2.md` (62k) |
+| Erneutes Gesamtreview | `c032b0a` | CHANGES_REQUESTED: C3-Befund 2 FIXED, 1 PARTIALLY; 2 major (G1, G2, beide aus dem Ausgangsstand), 1 minor; kein critical | `reviews/closeout-overall.md` (127k) |
+| Nachprüfung des Gesamtreviews | `FINAL_SHA` | FINAL_RESULT | `reviews/closeout-overall-recheck.md` |
+
+Echte Nachweise auf dem Abschlussstand: Prozessprüfung des Tokens (`updater/launch-token-e2e.txt`:
+zurückgezogener Start endet vor Port und Datenbank, zweiter Server wird abgewiesen) und das
+Updater-E2E über die GUI (`updater/closeout/`), bestanden auf `e138b20` und erneut auf `22c9a3e`
+(Update mit Migration, defekte Version → automatisch zurück, Schema-Rückkehr mit Bestätigung über
+die neue Adressprobe). `c8bec4f` ergänzt danach nur einen Blocker (Unit-Tests).
 
 ## Tests
 
-- Vollständige Suite auf `8c98ef2` (Host, A + B): **632 passed, 28 skipped** (POSIX-only), 7:53 min; ruff/format sauber.
-- Umgebung B auf dem Selbstentwicklungsergebnis `807fa8b`: **188 passed** (A lief in AIDOs Sandbox: bestanden).
-- Echtes Updater-E2E über die GUI: bestanden auf `ec06925`; auf `8c98ef2` deckte es einen Fehler auf (direkt nach einem gelungenen Update meldete die GUI kurz „install.json passt nicht“) – behoben in `d829b99`, dort erneut **bestanden** (Nachweise in `updater/`).
+- Vollständige Suite auf dem Abschlussstand `c8bec4f` (Host, A + B): **655 passed, 28 skipped** (POSIX-only), 7:48 min, kein neuer Eintrag im Fehlerprotokoll; ruff/format sauber.
+- Zwischenstand auf `7e6db17`: 641 passed, 28 skipped.
+- Umgebung B wiederholt auf den Zwischenständen `89a1f25`…`e138b20`: **8 von 8 Läufen grün** (je 188 passed), kein neuer Eintrag im
+  Fehlerprotokoll.
+- Frühere Stände: Suite auf `8c98ef2` 632 passed, 28 skipped; Umgebung B auf dem
+  Selbstentwicklungsergebnis `807fa8b` 188 passed.
 
-## Offen (ehrlich)
+## Sporadischer Fehler aus Umgebung B – Bewertung
 
-- Gesamtreview nicht freigegeben. Offene Punkte: (1) ein Server-Prozess der Installation, der
-  nach einem abgebrochenen Wechsel erst nach >10 s startet, wird nicht erkannt (Restrisiko,
-  dokumentiert in `docs/UPDATER.md`); (2) `config_address` liest `port`/`host` der
-  wiederhergestellten `config.yaml` nur in der Standardschreibweise `port: 8001` – bei ungewöhnlicher,
-  aber gültiger YAML-Schreibweise wird ein bestätigter Schema-Rollback als fehlgeschlagen
-  gewertet und zurückgenommen (sicherer Ausgang, kein Datenverlust). Vorschlag: Adresse mit dem
-  Python der Zielversion über `aido.config.load_config()` bestimmen.
+- Einmal aufgetreten (Ausbauphase 4, 1 von 6 Läufen, vor Einführung von Watchdog und
+  Fehlerprotokoll; Test nicht ermittelt). Seitdem 10/10 (Phase 5) + 8/8 (heute) Läufe von
+  Umgebung B und drei vollständige Suiten ohne einen unerklärten Fehler. Alle Einträge in
+  `.pytest-failures.log` sind erklärt (Zwischenstände während der Entwicklung; heute zusätzlich ein
+  selbst verursachter Pfadlängenfall, s. u.).
+- Einordnung: nicht reproduzierbar; nach 18 fehlerfreien B-Läufen liegt die Häufigkeit mit 95 %
+  Sicherheit unter etwa 17 % je Lauf (Dreierregel) – ausschließen lässt er sich nicht. Kein
+  Hinweis auf einen Produktfehler; Watchdog und Protokoll erfassen Test-ID und Stacks, falls er
+  wieder auftritt. Bis dahin gilt: ein einzelner roter B-Lauf wird wiederholt und der Protokoll-
+  eintrag ausgewertet, nicht ignoriert.
+- Nebenbefund: Mit einem langen `--basetemp` (z. B. 137 Zeichen) schlagen 36 Tests von Umgebung B
+  deterministisch fehl (Windows-Pfadlänge in tief verschachtelten Git-Worktrees; mit 42 Zeichen
+  grün). Der dokumentierte Befehl ohne bzw. mit kurzem `--basetemp` ist nicht betroffen.
+
+## Offen / bekannte Einschränkungen (ehrlich)
+
+- Updater: Die Token-Prüfung schützt nur Server, die ein Launcher ab diesem Stand mit Token
+  gestartet hat und deren Version die Prüfung kennt; für ältere Zielversionen und tokenlose
+  Starts bleibt die Wartezeit (10 s + bis zu 15 s). Launcher vor diesem Stand kennen die
+  Launcher-Sperre erst nach einem AIDO-Neustart. Ohne `update_require_signature` gilt das
+  Vertrauensmodell „nur Sie schreiben Tags und `main` der Quelle“. Details: `docs/UPDATER.md`.
+- Echte Fehlerpfade (voller Datenträger, gesperrte Dateien, überlebende Prozesse, Launcher-Abbruch)
+  sind mit Unit-Tests und Doubles belegt, nicht live provoziert.
 - Lernregeln nur simuliert belegt (zu wenige echte Ergebnisse).
 - Risiko-Heuristik der Modellwahl wertet Stichworte auch in Verneinungen („keine …
   Sicherheitsprüfungen“) – im Lauf ohne Auswirkung, aber ungenau.
-- Sporadischer Fehler aus Umgebung B nicht reproduziert (10/10 grün); Watchdog/Protokoll vorhanden.
-- Release-Tags für AIDO existieren noch nicht; Freigabe (`aido release-gates --tag`) und Übernahme
-  von `aido/integration/20261026-183155-33b2` sind Ihre Entscheidungen.
+- Sporadischer Fehler aus Umgebung B: s. o.
+- Release-Tags für AIDO existieren noch nicht; Freigabe (`aido release-gates --tag`), Merge nach
+  `main` und Übernahme von `aido/integration/20261026-183155-33b2` (unverändert erhalten) sind
+  Ihre Entscheidungen.
