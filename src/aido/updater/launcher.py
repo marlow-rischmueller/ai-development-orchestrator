@@ -318,18 +318,27 @@ class Launcher:
 
     def _nothing_switched(self, install: dict[str, Any], current: Any, reason: str) -> None:
         """Withdraw ``pending`` before anything changed: the running version simply starts
-        again - even if the disk is so full that the state cannot be written."""
+        again - even if the disk is so full that the state cannot be written. Only a pending
+        data restore must be withdrawn for sure: left behind, it would run at the next start and
+        erase the work the restarted version takes in the meantime."""
+        restore_pending = bool((install.get("pending") or {}).get("restore_backup"))
+        install.pop("pending", None)
         try:
-            install.pop("pending", None)
             write_json(self.install_file, install)
-            self.state(
-                phase="done",
-                result="failed",
-                reason=reason,
-                message=f"{reason}; nothing switched, starting {current} again",
-            )
-        except OSError:
-            pass
+        except OSError as exc:
+            if restore_pending:
+                raise RecoveryError(
+                    f"{reason}; install.json not writable ({exc}), so the confirmed data restore "
+                    "is still pending - no server starts; please free disk space and start AIDO "
+                    "again"
+                ) from exc
+            print(f"AIDO launcher: install.json not writable ({exc}); the switch is retried later")
+        self.state(
+            phase="done",
+            result="failed",
+            reason=reason,
+            message=f"{reason}; nothing switched, starting {current} again",
+        )
 
     def healthy(
         self, process: subprocess.Popen[bytes], host: str, port: int, version: str

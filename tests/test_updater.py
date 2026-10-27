@@ -1000,3 +1000,80 @@ def test_no_update_or_rollback_while_the_launcher_has_not_confirmed_the_switch(
     assert env.orchestrator.maintenance is None
     inst.save({"current": "v1.1.0", "previous": "v1.0.0"})  # the launcher confirmed it
     assert service.blockers() == []
+
+
+@pytest.mark.parametrize("failure", ["address", "snapshot"])
+def test_a_pending_data_restore_that_cannot_be_withdrawn_starts_no_server(
+    tmp_path: Path, monkeypatch, failure: str
+) -> None:  # noqa: ANN001
+    """Re-check C2: otherwise the next start would erase the work taken in meanwhile."""
+    import aido.updater.launcher as launcher_module
+
+    monkeypatch.setattr(launcher_module, "LAUNCHER_LOCK_WAIT", 0.0)
+    root, data = tmp_path / "install", _data(tmp_path)
+    (root / "versions" / "v1.0.0").mkdir(parents=True)
+    (root / "versions" / "v1.0.0" / "aido-version.json").write_text("{}", encoding="utf-8")
+    old = Launcher.snapshot(data, None, data / "update-backups" / "old")
+    inst = Installation(root)
+    inst.save({"current": "v2.0.0", "previous": "v1.0.0"})
+    inst.request_switch(
+        "v1.0.0", kind="rollback", data_dir=data, config_file=None, port=8000, restore_backup=old
+    )
+    started: list[str] = []
+    real_write = launcher_module.write_json
+
+    def install_json_locked(path: Path, payload: dict) -> None:  # noqa: ANN001
+        if path.name == "install.json" and "pending" not in payload:
+            raise PermissionError(13, "locked by another program")
+        real_write(path, payload)
+
+    class Quiet(Launcher):
+        def start(self, tag, token=None):  # noqa: ANN001, ANN202 - test double
+            started.append(tag)
+            return _Done()
+
+        def restored_address(self, tag, backup):  # noqa: ANN001, ANN202
+            return None if failure == "address" else {"host": "127.0.0.1", "port": 8000}
+
+        @staticmethod
+        def snapshot(*_a: object):  # noqa: ANN205 - test double
+            raise OSError(28, "No space left on device")
+
+    monkeypatch.setattr(launcher_module, "write_json", install_json_locked)
+    assert Quiet(root).run() == 3
+    assert started == []
+    assert inst.data()["pending"]["restore_backup"]["path"] == old["path"]  # still visible
+
+
+def test_a_plain_update_that_cannot_be_withdrawn_still_starts_the_working_version(
+    tmp_path: Path, monkeypatch
+) -> None:  # noqa: ANN001
+    import aido.updater.launcher as launcher_module
+
+    monkeypatch.setattr(launcher_module, "LAUNCHER_LOCK_WAIT", 0.0)
+    root, data = tmp_path / "install", _data(tmp_path)
+    (root / "versions" / "v2.0.0").mkdir(parents=True)
+    (root / "versions" / "v2.0.0" / "aido-version.json").write_text("{}", encoding="utf-8")
+    inst = Installation(root)
+    inst.save({"current": "v1.0.0"})
+    inst.request_switch("v2.0.0", kind="update", data_dir=data, config_file=None, port=8000)
+    started: list[str] = []
+    real_write = launcher_module.write_json
+
+    def install_json_locked(path: Path, payload: dict) -> None:  # noqa: ANN001
+        if path.name == "install.json" and "pending" not in payload:
+            raise PermissionError(13, "locked by another program")
+        real_write(path, payload)
+
+    class FullDisk(Launcher):
+        def start(self, tag, token=None):  # noqa: ANN001, ANN202 - test double
+            started.append(tag)
+            return _Done()
+
+        @staticmethod
+        def snapshot(*_a: object):  # noqa: ANN205 - test double
+            raise OSError(28, "No space left on device")
+
+    monkeypatch.setattr(launcher_module, "write_json", install_json_locked)
+    assert FullDisk(root).run() == 0
+    assert started == ["v1.0.0"]  # no data restore is pending: the update is just retried
