@@ -253,6 +253,27 @@ class Launcher:
     def install(self) -> dict[str, Any]:
         return read_json(self.install_file)
 
+    def install_strict(self) -> dict[str, Any]:
+        """install.json for decisions: a transient read error (Windows) is retried; a file that
+        exists but stays unreadable ends the launcher instead of looking like "nothing pending"
+        (which would skip a recorded switch or overwrite the file with a stub)."""
+        problem: Exception = ValueError("not a JSON object")
+        for _ in range(5):
+            try:
+                data = json.loads(self.install_file.read_text(encoding="utf-8"))
+            except FileNotFoundError:
+                return {}
+            except (OSError, ValueError) as exc:
+                problem = exc
+            else:
+                if isinstance(data, dict):
+                    return data
+            time.sleep(0.2)
+        raise RecoveryError(
+            f"install.json not readable ({problem}); nothing started - please check the file "
+            "and start AIDO again"
+        )
+
     def state(self, **fields: Any) -> None:
         """Progress for the GUI; a failed write (full disk, lock) must never stop a recovery."""
         try:
@@ -431,7 +452,7 @@ class Launcher:
 
     def switch(self) -> subprocess.Popen[bytes] | None:
         """Apply ``pending``; returns the running process of the version that ended up current."""
-        install = self.install()
+        install = self.install_strict()
         pending = install.get("pending") or {}
         target = pending.get("to")
         current = install.get("current")
@@ -525,16 +546,33 @@ class Launcher:
         if not ok:
             self.stop(process)
             return self._rollback(detail)
-        install = self.install()
-        install.update({"current": target, "previous": current})
-        install.pop("switching", None)
-        install.pop("failed", None)
-        write_json(self.install_file, install)
+        try:
+            install = self.install_strict()
+            install.update({"current": target, "previous": current})
+            install.pop("switching", None)
+            install.pop("failed", None)
+            for attempt in range(3):
+                try:
+                    write_json(self.install_file, install)
+                    break
+                except OSError:
+                    if attempt == 2:
+                        raise
+                    time.sleep(0.5)
+        except (OSError, RecoveryError) as exc:
+            # Unconfirmed, the switch stays recorded and the next start rolls it back: the new
+            # server must not take work that this rollback would erase. Stop it (our own child).
+            self.stop(process)
+            raise RecoveryError(
+                f"{target} answered, but the switch could not be confirmed in install.json "
+                f"({exc}); it was stopped again - the next start returns to {current} and the "
+                "data before the switch"
+            ) from exc
         self.state(phase="done", result="succeeded", message=f"{target} is running ({detail})")
         return process
 
     def _rollback(self, reason: str) -> subprocess.Popen[bytes] | None:
-        install = self.install()
+        install = self.install_strict()
         switching = install.get("switching") or {}
         previous, failed = switching.get("from"), switching.get("to")
         self.state(message=f"{failed} failed: {reason}; restoring {previous}")
@@ -620,7 +658,7 @@ class Launcher:
 
     def _run(self) -> int:
         self._record_code()
-        install = self.install()
+        install = self.install_strict()
         process: subprocess.Popen[bytes] | None = None
         if install.get("switching"):
             # The launcher ended during a switch. If the new server still runs (its process can
@@ -654,7 +692,7 @@ class Launcher:
         elif install.get("pending"):
             process = self.switch()
         if process is None:
-            current = self.install().get("current")
+            current = self.install_strict().get("current")
             if not current:
                 print("AIDO is not installed here (install.json has no current version).")
                 return 1
@@ -674,7 +712,7 @@ class Launcher:
                 return subprocess.call(  # noqa: S603 - our own launcher file
                     [sys.executable, str(self.root / "launcher.py"), *self.args], env=self.env
                 )
-            process = self.switch() or self.launch(self.install()["current"])
+            process = self.switch() or self.launch(self.install_strict()["current"])
 
 
 def main(argv: list[str] | None = None) -> int:

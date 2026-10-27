@@ -1079,3 +1079,106 @@ def test_a_plain_update_that_cannot_be_withdrawn_still_starts_the_working_versio
     monkeypatch.setattr(launcher_module, "write_json", install_json_locked)
     assert FullDisk(root).run() == 0
     assert started == ["v1.0.0"]  # no data restore is pending: the update is just retried
+
+
+class _Alive:
+    """A started server process that runs until it is stopped."""
+
+    pid = 0
+    returncode = None
+
+    def __init__(self) -> None:
+        self.stopped = False
+
+    def poll(self) -> int | None:
+        return 0 if self.stopped else None
+
+    def terminate(self) -> None:
+        self.stopped = True
+        self.returncode = 1
+
+    kill = terminate
+
+    def wait(self, *_a: object) -> int:
+        return 1
+
+
+def test_an_unconfirmed_switch_stops_the_new_server(tmp_path: Path, monkeypatch) -> None:  # noqa: ANN001
+    """Re-check C3 finding 1: the recorded switch would later erase the work it takes."""
+    import aido.updater.launcher as launcher_module
+
+    monkeypatch.setattr(launcher_module, "LAUNCHER_LOCK_WAIT", 0.0)
+    monkeypatch.setattr(launcher_module.time, "sleep", lambda _s: None)
+    root, data = tmp_path / "install", _data(tmp_path)
+    (root / "versions" / "v2.0.0").mkdir(parents=True)
+    (root / "versions" / "v2.0.0" / "aido-version.json").write_text("{}", encoding="utf-8")
+    inst = Installation(root)
+    inst.save({"current": "v1.0.0"})
+    inst.request_switch("v2.0.0", kind="update", data_dir=data, config_file=None, port=8000)
+    servers: list[_Alive] = []
+    real_write = launcher_module.write_json
+
+    def confirmation_fails(path: Path, payload: dict) -> None:  # noqa: ANN001
+        if path.name == "install.json" and payload.get("current") == "v2.0.0":
+            raise PermissionError(13, "locked by another program")
+        real_write(path, payload)
+
+    class Probe(Launcher):
+        def start(self, tag, token=None):  # noqa: ANN001, ANN202 - test double
+            servers.append(_Alive())
+            return servers[-1]
+
+        def healthy(self, process, host, port, version):  # noqa: ANN001, ANN202
+            return True, "ok"
+
+    monkeypatch.setattr(launcher_module, "write_json", confirmation_fails)
+    assert Probe(root).run() == 3
+    assert len(servers) == 1 and servers[0].stopped  # no unconfirmed server keeps running
+    assert inst.data()["current"] == "v1.0.0" and inst.data()["switching"]["to"] == "v2.0.0"
+
+
+@pytest.mark.parametrize("failures", [2, 99])
+def test_a_read_error_never_looks_like_nothing_pending(
+    tmp_path: Path, monkeypatch, failures: int
+) -> None:  # noqa: ANN001
+    """Re-check C3 finding 2: a transient read error must not skip a recorded switch."""
+    import aido.updater.launcher as launcher_module
+
+    monkeypatch.setattr(launcher_module, "LAUNCHER_LOCK_WAIT", 0.0)
+    monkeypatch.setattr(launcher_module, "RECOVERY_GRACE", 0.0)
+    monkeypatch.setattr(launcher_module, "RECOVERY_WAIT", 0.0)
+    monkeypatch.setattr(launcher_module, "port_answers", lambda host, port: False)
+    monkeypatch.setattr(launcher_module.time, "sleep", lambda _s: None)
+    root, data = tmp_path / "install", _data(tmp_path)
+    _interrupted(root, data)
+    before = (root / "install.json").read_bytes()
+    with closing(sqlite3.connect(data / "aido.db")) as conn, conn:
+        conn.execute("INSERT INTO t VALUES ('written by the new version before the crash')")
+    real_read = Path.read_text
+    calls = {"n": 0}
+
+    def flaky(self: Path, *a: object, **k: object) -> str:
+        if self.name == "install.json" and calls["n"] < failures:
+            calls["n"] += 1
+            raise PermissionError(13, "being replaced")
+        return real_read(self, *a, **k)
+
+    monkeypatch.setattr(Path, "read_text", flaky)
+    started: list[str] = []
+
+    class Quiet(Launcher):
+        def start(self, tag, token=None):  # noqa: ANN001, ANN202 - test double
+            started.append(tag)
+            return _Done()
+
+    if failures == 99:  # stays unreadable: nothing starts, nothing is overwritten
+        assert Quiet(root).run() == 3
+        assert started == []
+        monkeypatch.setattr(Path, "read_text", real_read)
+        assert (root / "install.json").read_bytes() == before
+        return
+    assert Quiet(root).run() == 0
+    assert started == ["v1.0.0"]  # the interrupted switch was rolled back, not skipped
+    assert "switching" not in Installation(root).data()
+    with closing(sqlite3.connect(data / "aido.db")) as conn:
+        assert [r[0] for r in conn.execute("SELECT v FROM t")] == ["snapshot"]
