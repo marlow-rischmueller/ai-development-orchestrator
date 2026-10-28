@@ -47,7 +47,7 @@ from aido.agents.base import (
 from aido.agents.limits import backoff_delay
 from aido.agents.process import LaunchError, api_key_violations, resolve_command
 from aido.agents.rules import rules_for
-from aido.engine.gate import GateDecision, dedupe, evaluate_gate
+from aido.engine.gate import GateDecision, dedupe, evaluate_run_gate
 from aido.engine.learning import RoutingService
 from aido.engine.quality import check_task, duplicate_issue, near_duplicates
 from aido.engine.quota import QuotaPause, precaution
@@ -82,7 +82,6 @@ from aido.storage.engine import ConflictError, EngineStore, EventIn, NotFoundErr
 logger = logging.getLogger("aido.engine")
 
 MAX_PLAUSIBLE_RESET = timedelta(days=8)
-REQUIRED_ROLES = {"single-review": ("reviewer",)}
 SELF_TEST_COMMAND = ("aido", "sandbox-test")
 SELF_TEST_ENV = "AIDO_SANDBOX_SPEC"
 
@@ -1631,30 +1630,12 @@ class Orchestrator:
     def _gate(self, run: Run, task: Task, agents: AgentSet) -> GateDecision:
         sha = task.head_sha or ""
         repo = self._project_repo(run)
-        reviews = self.store.reviews(task_id=task.id, sha=sha)
-        allowed = set(run.settings.review_check_ids)
-        # Checks an approving reviewer asked for are part of the approval of exactly this SHA.
-        # Same set _review_step runs: approvals of this SHA that carry a coverage record
-        # (older reviews are repeated and their requests do not count any more).
-        requested = [
-            c
-            for r in reviews
-            if r.verdict is Verdict.APPROVED
-            and r.settings_version == run.settings_version
-            and r.coverage is not None
-            for c in r.requested_checks
-            if c in allowed
-        ]
-        return evaluate_gate(
+        return evaluate_run_gate(
+            run=run,
             sha=sha,
             branch_tip=repo.try_rev_parse(f"refs/heads/{task.branch}"),
-            test_command_id=run.settings.test_command_id,
-            required_checks=[*run.settings.extra_check_ids, *requested],
             tests=self.store.test_executions(task_id=task.id, sha=sha),
-            reviews=reviews,
-            required_roles=REQUIRED_ROLES[run.settings.review_profile],
-            agent_mode=run.settings.agent_mode,
-            settings_version=run.settings_version,
+            reviews=self.store.reviews(task_id=task.id, sha=sha),
         )
 
     def _request_changes(

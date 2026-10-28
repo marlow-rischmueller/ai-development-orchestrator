@@ -49,7 +49,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from aido.engine.finalize import FinalizeError, _verify_evidence
+from aido.engine.finalize import FinalizeError, _verify_evidence, _verify_inherited_evidence
 from aido.engine.handoff import Scrubber
 from aido.git.repo import GitError, GitRepo
 from aido.models import Run, Task, TaskStatus
@@ -658,23 +658,10 @@ class GitHubService:
         must start either from what GitHub's base already contains or from a verified task
         commit inside the PR - otherwise unchecked commits could ride along.
         """
-        covered = self.covered_tasks(repo, run, remote_base)
-        points = {task.integrated_sha for task, _ in covered}
-        runs = {run.id: run, **{origin.id: origin for _, origin in covered}}
-        for other in runs.values():
-            if other.id != run.id:
-                try:
-                    _verify_evidence(self.orch, other)
-                except FinalizeError as exc:
-                    raise RemoteError(
-                        f"Nachweise des früheren Runs {other.id} fehlen: {exc}"
-                    ) from exc
-            if other.base_sha not in points and not repo.is_ancestor(other.base_sha, remote_base):
-                raise RemoteError(
-                    f"Run {other.id} baut auf {other.base_sha[:10]} auf, das weder in "
-                    f"{run.base_branch} auf GitHub enthalten noch von AIDO geprüft ist – "
-                    "kein Merge."
-                )
+        try:
+            _verify_inherited_evidence(self.orch, repo, run, remote_base)
+        except FinalizeError as exc:
+            raise RemoteError(str(exc)) from exc
 
     def merge(
         self,

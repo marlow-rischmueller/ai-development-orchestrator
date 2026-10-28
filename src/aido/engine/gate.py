@@ -15,7 +15,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass, field
 from typing import Literal
 
-from aido.models import BLOCKING_SEVERITIES, Finding, ReviewRecord, TestRecord, Verdict
+from aido.models import BLOCKING_SEVERITIES, Finding, ReviewRecord, Run, TestRecord, Verdict
 
 Outcome = Literal["approved", "changes_requested", "pending", "blocked"]
 
@@ -24,6 +24,7 @@ ACCEPTED_REVIEWERS = {
     "mock": frozenset({"mock-reviewer"}),
     "real": frozenset({"codex-cli", "claude-code"}),
 }
+REQUIRED_ROLES = {"single-review": ("reviewer",)}
 
 
 @dataclass(frozen=True)
@@ -31,6 +32,40 @@ class GateDecision:
     outcome: Outcome
     reasons: tuple[str, ...]
     findings: tuple[Finding, ...] = field(default_factory=tuple)
+
+
+def evaluate_run_gate(
+    *,
+    run: Run,
+    sha: str,
+    branch_tip: str | None,
+    tests: Sequence[TestRecord],
+    reviews: Sequence[ReviewRecord],
+) -> GateDecision:
+    """Apply the frozen run policy at both task approval and final transfer boundaries."""
+    allowed = set(run.settings.review_check_ids)
+    # Requests survive context reloads. Legacy reviews without coverage are repeated.
+    requested = [
+        c
+        for r in reviews
+        if r.reviewed_sha == sha
+        and r.verdict is Verdict.APPROVED
+        and r.settings_version == run.settings_version
+        and r.coverage is not None
+        for c in r.requested_checks
+        if c in allowed
+    ]
+    return evaluate_gate(
+        sha=sha,
+        branch_tip=branch_tip,
+        test_command_id=run.settings.test_command_id,
+        required_checks=[*run.settings.extra_check_ids, *requested],
+        tests=tests,
+        reviews=reviews,
+        required_roles=REQUIRED_ROLES[run.settings.review_profile],
+        agent_mode=run.settings.agent_mode,
+        settings_version=run.settings_version,
+    )
 
 
 def evaluate_gate(

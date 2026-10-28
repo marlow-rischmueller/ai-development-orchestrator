@@ -27,8 +27,9 @@ from __future__ import annotations
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+from aido.engine.gate import evaluate_run_gate
 from aido.git.repo import GitError, GitRepo
-from aido.models import Run, RunState, TaskStatus, Verdict
+from aido.models import Run, RunState, TaskStatus
 
 if TYPE_CHECKING:
     from aido.engine.scheduler import Orchestrator
@@ -105,23 +106,61 @@ def git_overview(orch: Orchestrator, project_id: str) -> dict[str, Any]:
 
 
 def _verify_evidence(orch: Orchestrator, run: Run) -> None:
-    """Every task integrated in this run must have a passed test and approval for its SHA."""
+    """Revalidate integrated SHAs under the same frozen policy as regular approval.
+
+    Task branches may already have been cleaned up. Git's commit object, rather than
+    the former task branch or a mutable task head, identifies the transferred code.
+    """
+    repo = _repo(orch, run.project_id)
     for task in orch.store.list_tasks(run.project_id):
         if task.run_id != run.id or not task.integrated_sha:
             continue
         sha = task.integrated_sha
-        latest: dict[str, str] = {}
-        for test in orch.store.test_executions(task_id=task.id, sha=sha):
-            latest[test.command_id] = test.status
+        tests = orch.store.test_executions(task_id=task.id, sha=sha)
         reviews = orch.store.reviews(task_id=task.id, sha=sha)
+        decision = evaluate_run_gate(
+            run=run,
+            sha=sha,
+            branch_tip=repo.try_rev_parse(f"{sha}^{{commit}}"),
+            tests=tests,
+            reviews=reviews,
+        )
+        if decision.outcome != "approved":
+            raise FinalizeError(
+                f"{task.key}: Freigabeprüfung für {sha[:12]} nicht bestanden: "
+                + "; ".join(decision.reasons)
+                + ". Erneute vollständige Prüfung dieses Commits unter den Run-Einstellungen "
+                "erforderlich (Tests, Pflichtprüfungen und Review mit vollständiger Abdeckung)."
+            )
         # The project's tests and every extra check recorded for this commit must have passed.
-        if not latest or run.settings.test_command_id not in latest:
-            raise FinalizeError(f"{task.key}: kein Testlauf für {sha[:12]}")
+        latest = {test.command_id: test.status for test in tests}
         failed = [name for name, status in latest.items() if status != "passed"]
         if failed:
             raise FinalizeError(f"{task.key}: nicht bestanden für {sha[:12]}: {', '.join(failed)}")
-        if not any(r.verdict is Verdict.APPROVED for r in reviews):
-            raise FinalizeError(f"{task.key}: keine Review-Freigabe für {sha[:12]}")
+
+
+def _verify_inherited_evidence(orch: Orchestrator, repo: GitRepo, run: Run, base_sha: str) -> None:
+    """Earlier unmerged runs must pass too, with an unbroken chain to the target base."""
+    commits = set(repo.run("rev-list", f"{base_sha}..{run.integration_sha}").stdout.split())
+    tasks = [t for t in orch.store.list_tasks(run.project_id) if t.integrated_sha in commits]
+    points = {task.integrated_sha for task in tasks}
+    runs = {run.id: run}
+    for task in tasks:
+        if task.run_id not in runs:
+            runs[task.run_id] = orch.store.get_run(task.run_id)
+    for other in runs.values():
+        if other.id != run.id:
+            try:
+                _verify_evidence(orch, other)
+            except FinalizeError as exc:
+                raise FinalizeError(
+                    f"Nachweise des früheren Runs {other.id} fehlen: {exc}"
+                ) from exc
+        if other.base_sha not in points and not repo.is_ancestor(other.base_sha, base_sha):
+            raise FinalizeError(
+                f"Run {other.id} baut auf {other.base_sha[:10]} auf, das weder in "
+                f"{run.base_branch} enthalten noch von AIDO geprüft ist – keine Übernahme."
+            )
 
 
 def finalize_run(
@@ -157,6 +196,10 @@ def finalize_run(
         raise FinalizeError("In diesem Run wurde nichts integriert.")
     _verify_evidence(orch, run)
     current = repo.try_rev_parse(f"refs/heads/{target}")
+    evidence_base = current or repo.try_rev_parse(f"refs/heads/{run.base_branch}")
+    if evidence_base is None:
+        raise FinalizeError("Basisbranch fehlt – die Nachweiskette kann nicht geprüft werden.")
+    _verify_inherited_evidence(orch, repo, run, evidence_base)
     method = ""
     if current is None:
         repo.create_branch(target, head)
