@@ -377,6 +377,12 @@ def describe(event: Event, task_key: str | None = None, task_title: str = "") ->
         tone = "warning"
     elif t == "branches_cleaned":
         text = f"{len(p.get('branches') or [])} AIDO-Branch(es) aufgeräumt"
+    elif t == "routing_rule_changed" and p.get("rule"):
+        text = "Modellwahl-Regel angepasst"
+    elif t == "routing_rule_changed" and p.get("reset"):
+        text = "Modellwahl-Regeln zurückgesetzt"
+    elif t == "review_incomplete":
+        text, tone = "Review unvollständig – Aufgabe angehalten", "warning"
     else:
         text = event.message
     return {"title": text, "tone": tone, "phase": phase}
