@@ -1,0 +1,13 @@
+branch	aido/integration/20261026-181233-5c26	aido/integration/20261026-183155-33b2	aido/task/t1-20261026-181233-5c26-a1	aido/task/t1-20261026-183155-33b2-a3	docs/shared-agent-instructions-20261028	feat/autonomous-orchestrator	feat/phase3-autonomy	feat/phase4-github-selfdev	feat/phase5-routing-updater	fix/phase5-closeout	fix/update-write-coordination	main
+aido/integration/20261026-181233-5c26	yes	yes	yes	yes	yes	no	no	no	yes	yes	yes	no
+aido/integration/20261026-183155-33b2	no	yes	no	yes	no	no	no	no	no	no	no	no
+aido/task/t1-20261026-181233-5c26-a1	no	no	yes	no	no	no	no	no	no	no	no	no
+aido/task/t1-20261026-183155-33b2-a3	no	yes	no	yes	no	no	no	no	no	no	no	no
+docs/shared-agent-instructions-20261028	no	no	no	no	yes	no	no	no	no	no	no	no
+feat/autonomous-orchestrator	yes	yes	yes	yes	yes	yes	yes	yes	yes	yes	yes	no
+feat/phase3-autonomy	yes	yes	yes	yes	yes	no	yes	yes	yes	yes	yes	no
+feat/phase4-github-selfdev	yes	yes	yes	yes	yes	no	no	yes	yes	yes	yes	no
+feat/phase5-routing-updater	no	no	no	no	yes	no	no	no	yes	yes	yes	no
+fix/phase5-closeout	no	no	no	no	yes	no	no	no	no	yes	yes	no
+fix/update-write-coordination	no	no	no	no	yes	no	no	no	no	no	yes	no
+main	yes	yes	yes	yes	yes	yes	yes	yes	yes	yes	yes	yes

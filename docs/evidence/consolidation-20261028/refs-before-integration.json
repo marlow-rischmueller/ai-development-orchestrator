@@ -1,0 +1,144 @@
+[
+  {
+    "ref": "refs/heads/aido/integration/20261026-181233-5c26",
+    "sha": "db936170c89d3b47ef8a92dd980e2839c9af1635",
+    "baseline_only": 29,
+    "ref_only": 0,
+    "commits_not_in_baseline": []
+  },
+  {
+    "ref": "refs/heads/aido/integration/20261026-183155-33b2",
+    "sha": "807fa8b3c2bb77abcae4f44d9d2d1a0d1c5f74a4",
+    "baseline_only": 27,
+    "ref_only": 1,
+    "commits_not_in_baseline": [
+      "807fa8b3c2bb77abcae4f44d9d2d1a0d1c5f74a4 aido(T1): Neue Zeitachsenereignisse deutsch beschreiben und testen [implement attempt 3]"
+    ]
+  },
+  {
+    "ref": "refs/heads/aido/task/t1-20261026-181233-5c26-a1",
+    "sha": "89e0c5c99337fefa081130b43222cb7ef5545be3",
+    "baseline_only": 29,
+    "ref_only": 2,
+    "commits_not_in_baseline": [
+      "89e0c5c99337fefa081130b43222cb7ef5545be3 aido(T1): Neue Zeitachsenereignisse deutsch beschreiben und testen [correct attempt 2]",
+      "75fa5bad0130abb8fc8e664d2312e58415fd27ac aido(T1): Neue Zeitachsenereignisse deutsch beschreiben und testen [implement attempt 1]"
+    ]
+  },
+  {
+    "ref": "refs/heads/aido/task/t1-20261026-183155-33b2-a3",
+    "sha": "807fa8b3c2bb77abcae4f44d9d2d1a0d1c5f74a4",
+    "baseline_only": 27,
+    "ref_only": 1,
+    "commits_not_in_baseline": [
+      "807fa8b3c2bb77abcae4f44d9d2d1a0d1c5f74a4 aido(T1): Neue Zeitachsenereignisse deutsch beschreiben und testen [implement attempt 3]"
+    ]
+  },
+  {
+    "ref": "refs/heads/docs/shared-agent-instructions-20261028",
+    "sha": "2fe55ae80c74fa6deb255f869dc1ea10cc628253",
+    "baseline_only": 0,
+    "ref_only": 1,
+    "commits_not_in_baseline": [
+      "2fe55ae80c74fa6deb255f869dc1ea10cc628253 docs: share development instructions between Codex and Claude"
+    ]
+  },
+  {
+    "ref": "refs/heads/feat/autonomous-orchestrator",
+    "sha": "599a189e6046bbb8d51960a0d2722aa94ab82e12",
+    "baseline_only": 64,
+    "ref_only": 0,
+    "commits_not_in_baseline": []
+  },
+  {
+    "ref": "refs/heads/feat/phase3-autonomy",
+    "sha": "133b1cc7b362adc9ed5873e088b7b72d687211b6",
+    "baseline_only": 48,
+    "ref_only": 0,
+    "commits_not_in_baseline": []
+  },
+  {
+    "ref": "refs/heads/feat/phase4-github-selfdev",
+    "sha": "4cc49d127a545ee5cffda9020931de090909880a",
+    "baseline_only": 44,
+    "ref_only": 0,
+    "commits_not_in_baseline": []
+  },
+  {
+    "ref": "refs/heads/feat/phase5-routing-updater",
+    "sha": "10fc9e39766df0e93c94415d5070a5d42c3edc9c",
+    "baseline_only": 17,
+    "ref_only": 0,
+    "commits_not_in_baseline": []
+  },
+  {
+    "ref": "refs/heads/fix/phase5-closeout",
+    "sha": "49af1fbeec714c0b5541f84b7d590b8b8f3c985e",
+    "baseline_only": 4,
+    "ref_only": 0,
+    "commits_not_in_baseline": []
+  },
+  {
+    "ref": "refs/heads/fix/update-write-coordination",
+    "sha": "84210634dac2513fb025eee784fa0eabbd789105",
+    "baseline_only": 0,
+    "ref_only": 0,
+    "commits_not_in_baseline": []
+  },
+  {
+    "ref": "refs/heads/main",
+    "sha": "7f876b345ed52bf40d21e22df2c29cad9d489224",
+    "baseline_only": 82,
+    "ref_only": 0,
+    "commits_not_in_baseline": []
+  },
+  {
+    "ref": "refs/remotes/origin/HEAD",
+    "sha": "7f876b345ed52bf40d21e22df2c29cad9d489224",
+    "baseline_only": 82,
+    "ref_only": 0,
+    "commits_not_in_baseline": []
+  },
+  {
+    "ref": "refs/remotes/origin/feat/autonomous-orchestrator",
+    "sha": "599a189e6046bbb8d51960a0d2722aa94ab82e12",
+    "baseline_only": 64,
+    "ref_only": 0,
+    "commits_not_in_baseline": []
+  },
+  {
+    "ref": "refs/remotes/origin/feat/phase3-autonomy",
+    "sha": "133b1cc7b362adc9ed5873e088b7b72d687211b6",
+    "baseline_only": 48,
+    "ref_only": 0,
+    "commits_not_in_baseline": []
+  },
+  {
+    "ref": "refs/remotes/origin/feat/phase4-github-selfdev",
+    "sha": "4cc49d127a545ee5cffda9020931de090909880a",
+    "baseline_only": 44,
+    "ref_only": 0,
+    "commits_not_in_baseline": []
+  },
+  {
+    "ref": "refs/remotes/origin/feat/phase5-routing-updater",
+    "sha": "10fc9e39766df0e93c94415d5070a5d42c3edc9c",
+    "baseline_only": 17,
+    "ref_only": 0,
+    "commits_not_in_baseline": []
+  },
+  {
+    "ref": "refs/remotes/origin/fix/phase5-closeout",
+    "sha": "49af1fbeec714c0b5541f84b7d590b8b8f3c985e",
+    "baseline_only": 4,
+    "ref_only": 0,
+    "commits_not_in_baseline": []
+  },
+  {
+    "ref": "refs/remotes/origin/main",
+    "sha": "7f876b345ed52bf40d21e22df2c29cad9d489224",
+    "baseline_only": 82,
+    "ref_only": 0,
+    "commits_not_in_baseline": []
+  }
+]
