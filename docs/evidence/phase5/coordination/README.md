@@ -128,6 +128,12 @@ Windows-Sicherheitseinstellungen, keine Installation weiterer Sandbox-Systeme.
 Notwendige Git-Ref-Änderungen und Host-Tests wurden über die vorhandene Freigabegrenze
 angefordert. Kurze pytest-Pfade `.pt`/`.p2` vermeiden die dokumentierten Git-Pfadprobleme.
 
+Der abschließende Host-Testaufruf auf `3bef448` wurde am 27.10. von der automatischen
+Freigabeprüfung **nicht ausgeführt**, weil deren Nutzungslimit erreicht war
+(`Automatic approval review failed: You've hit your usage limit`). Dies war keine
+Sicherheitsbewertung des Befehls. Keine Umgehung und kein Wiederholungsversuch am
+selben Tag. Der am 28.10. erneut autorisierte Aufruf wurde regulär gestartet.
+
 Zwischenläufe wurden ausgewertet: falscher Testdatenpfad, nicht geschlossene SQLite-
 Testverbindung und die Unterscheidung zwischen Windows-venv-Starter und tatsächlichem
 Prozess beim Crash-Test wurden korrigiert. Die Crash-Probe verwendet den tatsächlichen
@@ -170,8 +176,17 @@ durch Überspringen des Tests verdeckt.
   Engine-Erweiterung, Updater und Serverstart): **126 passed, 1 skipped**, 168,27 s;
   Host-Lauf mit lokalen HTTP-Verbindungen, JUnit lokal
   `.agent-output/coordination-r1-targeted.xml`. Ruff, Formatprüfung und Diffprüfung sauber.
-* Abschließender vollständiger Lauf und unabhängige Nachprüfung der Korrektur folgen.
-  Kein erster Fehllauf wird als bestanden gezählt.
+* Unabhängige [Nachprüfung R2](review-r2.md) auf **`3bef448`**: **APPROVED**,
+  A/B/F1/F2 **FIXED**, keine offenen Befunde. Eigene zusätzliche Mehrprozessprobe
+  schützt lebenden Planer vor Recovery; alte Generation wird abgewiesen.
+* Vollständiger Lauf am 28.10. auf `3bef448` nach einem Fehler vorzeitig beendet,
+  daher kein vollständiges Ergebnis: bestehender Test
+  `test_period_report_keeps_the_historical_correction_count` mischte die feste
+  Testuhr (25.10.) mit einem Berichtsfenster ab realem Heute minus zwei Tagen.
+  Seit 28.10. fiel der Run aus dem Fenster (`StopIteration`). Testuhr nur in diesem
+  Test auf dessen Echtzeitfenster ausgerichtet; Produktcode unverändert.
+  Gezielte Prüfung danach: **1 passed**, 7,29 s. Keine Tests entfernt/übersprungen.
+* Abschließender vollständiger Lauf folgt. Kein erster Fehllauf wird als bestanden gezählt.
 
 ## Betrieb und verbleibende Einschränkungen
 
@@ -209,3 +224,7 @@ Wiederaufnahme laut Uhrwerkzeug: **2026-10-27 18:49:58 UTC**. Der exakte Beginn 
 Limitunterbrechung wurde nicht gemessen. Eine Nettoarbeitszeit ohne diese Pause lässt
 sich daher nicht belastbar ausweisen; die Gesamtdifferenz darf nicht als aktive
 Bearbeitungs- oder Modellrechenzeit bezeichnet werden.
+
+Weitere Wiederaufnahme: **2026-10-28 16:56:14 UTC** (Uhrwerkzeug). Die aktuelle
+Hauptsitzung ist laut Sitzungsanweisung GPT-6.1 Sol; der Nutzer nennt High Effort.
+Für diese Fortsetzung werden ebenfalls keine Token- oder Kontingentzähler angeboten.

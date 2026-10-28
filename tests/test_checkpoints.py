@@ -258,6 +258,9 @@ def test_period_report_keeps_the_historical_correction_count(tmp_path: Path) -> 
     from aido.engine import handoff
 
     env = make_env(tmp_path)
+    # Keep persisted engine timestamps inside the wall-clock report window,
+    # regardless of how old the shared fixture's fixed date has become.
+    env.clock.now = datetime.now(UTC)
     env.store.create_task(
         env.project_id, title="A", description="[mock-review:changes=1]", acceptance="-"
     )
