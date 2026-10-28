@@ -1,0 +1,27 @@
+# Geplante Erweiterungen
+
+## Ollama im Heimnetz (vorgemerkt am 28.10.2026)
+
+In einer späteren Sitzung sollen lokale Modelle eines Ollama-Servers zusätzlich zu
+Claude und Codex als Planer, Worker und Reviewer nutzbar werden. Heute wurde nichts
+davon implementiert, konfiguriert, installiert oder aufgerufen. Konkrete Produktanforderungen,
+Modellnamen, Endpunkte und Abnahmekriterien bleiben offen.
+
+Für spätere Architekturarbeit festhalten:
+
+- Rollen-/Adaptergrenzen aus `aido/agents/` und manuelle Anbieter-/Modellwahl beibehalten;
+  Fähigkeiten lokaler Modelle nicht mit den heutigen CLI-Werkzeugen gleichsetzen.
+- Erreichbarkeit, Datenschutz, Authentifizierung und eng begrenzte Netzfreigaben zum
+  Heimnetzserver gesondert entwerfen. Die heutige Sandbox-/Loopback-Sperre bleibt bestehen;
+  der AIDO-Webserver wird deshalb nicht im Heimnetz freigegeben.
+- Reproduzierbare Aufgaben unterschiedlicher Schwierigkeit mit eingefrorener Aufgaben-
+  und Bewertungsversion; Qualität anhand Tests/Review, Geschwindigkeit anhand gemessener
+  Zeit ermitteln. Modellversion, Quantisierung, Hardware, Kontext, Parameter, warme/kalte
+  Starts, Wiederholungen und Fehler für Vergleichbarkeit dokumentieren.
+- Vergleich für Planer, Worker und Reviewer getrennt; Review-Unabhängigkeit, vollständiger
+  Kontext, unveränderte SHA-Bindung und deterministische Gates bleiben Anforderungen.
+- Empfehlungen später mit Messgrundlage/Stichprobengröße in AIDO zeigen. Sie dürfen die
+  manuelle Modellwahl weder einschränken noch automatisch Anbieter wechseln. Unbekannte
+  Werte nicht als Messung ausgeben; bestehende Lernregeln erst nach eigener Auswertung erweitern.
+
+Diese Notiz ist eine Architekturvormerkung, kein freigegebener Implementierungsauftrag.

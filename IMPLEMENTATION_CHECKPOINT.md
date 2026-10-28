@@ -1,4 +1,29 @@
-# Aktueller Arbeitsstand: Update-Koordination (28.10.2026)
+# Aktueller Arbeitsstand: Git-/Release-Vorbereitung (28.10.2026)
+
+**Vorbereitung abgeschlossen; ausdrückliche Freigabe für main ausstehend.**
+Aktiver Branch `prep/main-release-20261028`; genaue Abschluss-SHA: `git log -1`.
+main lokal/remote bleibt `7f876b3`. Keine Branches gelöscht, nichts gepusht,
+kein Tag/Release, stabile Installation unverändert.
+
+Zentrale direkte Projektanweisungen: `AGENTS.md`; Claude importiert `@AGENTS.md`.
+Migration separat gesichert (`2fe55ae`). Vorbereitung enthält die gesamte Entwicklung
+8421063 plus freigegebenen Selbstentwicklungscommit 807fa8b (erhaltender Merge 1bbc247)
+und Versionskennzeichnung 0.2.0 (a807d24). Release-Gates auf a807d24: **679 passed,
+28 skipped** (A 488, B 191, beide Host), Ruff/Format bestanden. Wheel-Bau und
+nicht editierbarer Paket-/Versions-Smoke bestanden; kein neuer Gesamtreview.
+Abschlusscommit danach ausschließlich Dokumentation.
+
+Vollständige Branch-/Commitliste, wiedergefundene WIP-Archive, Test-/Reviewumfänge,
+Backupnachweise und konkreter Fast-Forward-Vorschlag: `docs/GIT_CONSOLIDATION.md`.
+Noch nötige Release-/Offline-Einführungsentscheidungen: `docs/RELEASE_PREPARATION.md`.
+Ollama nur vorgemerkt: `docs/FUTURE_DEVELOPMENT.md`. Ohne separate Zustimmung keine
+main-Änderung, Branch-Löschung, Veröffentlichung oder Änderung der stabilen Installation.
+
+Die folgenden Abschnitte sind historische Nachweise und keine neuen Arbeitsaufträge.
+
+---
+
+# Historischer Arbeitsstand: Update-Koordination (28.10.2026)
 
 Neuer Branch `fix/update-write-coordination` auf verifiziertem `49af1fb`. Die beiden
 Major-Risiken werden durch gemeinsame OS-Operationssperren, eine dauerhafte Datenbarriere

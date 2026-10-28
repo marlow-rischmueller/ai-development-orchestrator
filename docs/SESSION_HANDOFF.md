@@ -1,4 +1,35 @@
-# Aktueller Arbeitsstand: Update-Koordination (28.10.2026)
+# Aktuelle Übergabe: Git-/Release-Vorbereitung (28.10.2026)
+
+**Am ausdrücklichen main-Freigabepunkt angehalten.** Erst `AGENTS.md`,
+`docs/GIT_CONSOLIDATION.md`, `docs/RELEASE_PREPARATION.md` und den aktuellen Eintrag
+in `IMPLEMENTATION_CHECKPOINT.md` lesen. Der Vorbereitungsbranch heißt
+`prep/main-release-20261028`; seine genaue Spitze zeigt `git log -1`.
+
+main lokal/remote weiterhin `7f876b3`; alle ursprünglichen Branchspitzen unverändert.
+Keine PRs/Releases/Tags auf GitHub bei Live-Abfrage. 807fa8b in der Vorbereitung
+konfliktfrei mit Historie integriert; abgebrochener erster Versuch bleibt eigenständig.
+Drei wiedergefundene WIP-Sicherungen über `archive/recovered-wip-20261028-*` erhalten.
+Zwei bestehende externe Taskworktrees sauber und unverändert, nicht entfernt.
+
+Neue Commits: 2fe55ae (gemeinsame Anweisungen), 1bbc247 (Selbstentwicklungsmerge),
+a807d24 (Versionsquelle 0.2.0/Inventar), nachfolgender reiner Dokumentationsabschluss.
+Release-Vorprüfung auf a807d24 erfolgreich: A **488 passed, 28 skipped**, B **191 passed**,
+Ruff und Format sauber (Host, keine realen Modelle). Wheel 0.2.0 gebaut; Import aus dem
+entpackten Paket und CLI-Smoke mit vorhandenen Abhängigkeiten erfolgreich. Kein neuer unabhängiger
+Gesamtreview und kein neuer Sandbox-A-Lauf. Bestehende Reviews bleiben umfangsgebunden.
+
+Nach Freigabe Kandidaten-SHA und lokale/remote main-SHA erneut prüfen, nur Fast-Forward
+und gegebenenfalls separat genehmigten normalen main-Push durchführen. Branch-Löschungen,
+offizielles Tag/Release und Offline-Einführung der alten stabilen Installation bleiben
+getrennte Entscheidungen. Lokales vollständiges Git-Bundle/Manifest unter `.agent-output/`;
+kein Backup der Benutzerdaten. Vor Veröffentlichung Gates auf exakter finaler SHA erneut.
+Ollama ist nur unter `docs/FUTURE_DEVELOPMENT.md` dokumentiert, nicht implementiert.
+
+Die folgenden Abschnitte beschreiben historische Sitzungen, keine aktuellen Blocker/Aufträge.
+
+---
+
+# Historischer Arbeitsstand: Update-Koordination (28.10.2026)
 
 Neuer Branch `fix/update-write-coordination` auf verifiziertem `49af1fb`. Die beiden
 Major-Risiken werden durch gemeinsame OS-Operationssperren, eine dauerhafte Datenbarriere

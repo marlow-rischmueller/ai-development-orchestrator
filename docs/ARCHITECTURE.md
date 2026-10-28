@@ -211,3 +211,10 @@ must restart after a generation change. No TTL or PID observation releases the d
 Protocol-incompatible update targets are refused. See
 [`coordination/README.md`](evidence/phase5/coordination/README.md) for reasoning, tests and
 the offline introduction requirement for installations with older processes.
+
+## Future work (not implemented)
+
+A future Ollama server on the home network may supply planner, worker and reviewer models.
+Reproducible quality/speed comparisons should inform visible recommendations while preserving
+manual model choice and the existing trust boundaries. No adapter or network permission has
+been added. Scope notes: [`FUTURE_DEVELOPMENT.md`](FUTURE_DEVELOPMENT.md).
