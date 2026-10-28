@@ -1,10 +1,13 @@
-# Aktueller Arbeitsstand: Update-Koordination (27.10.2026)
+# Aktueller Arbeitsstand: Update-Koordination (28.10.2026)
 
 Neuer Branch `fix/update-write-coordination` auf verifiziertem `49af1fb`. Die beiden
 Major-Risiken werden durch gemeinsame OS-Operationssperren, eine dauerhafte Datenbarriere
 und Generationserkennung behoben. Technische Begründung, Testarten, Einführungsvoraussetzungen
 und Reviewstatus: `docs/evidence/phase5/coordination/README.md` (ab Repositorywurzel).
-Vollständige Tests und unabhängige Review werden dort abschließend protokolliert.
+Produktstand `3bef448` unabhängig freigegeben (R2: APPROVED; A/B/F1/F2 FIXED).
+`e357032` ergänzt ausschließlich einen unabhängig geprüften Datumstest-Fix und Nachweise.
+Abschließende vollständige Suite auf `e357032`: **674 passed, 28 skipped**, 601,24 s.
+Bereit für separate Git-Konsolidierung; danach ausschließlich Dokumentationsabschluss.
 Keine Änderung an main, kein Merge/Push/Release und keine Git-Bereinigung.
 
 Die nachfolgenden Abschnitte dokumentieren den historischen Abschlussstand vor dieser Korrektur.

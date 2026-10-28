@@ -1,4 +1,4 @@
-# Update-Koordination – Sicherheitskorrektur vom 27.10.2026
+# Update-Koordination – Sicherheitskorrektur vom 27.–28.10.2026
 
 Arbeitsbranch: `fix/update-write-coordination`, Ausgangspunkt **49af1fb** auf
 `fix/phase5-closeout`. Ausgangsarbeitsbaum sauber. `main` = `7f876b3`, bestehende
@@ -186,7 +186,38 @@ durch Überspringen des Tests verdeckt.
   Seit 28.10. fiel der Run aus dem Fenster (`StopIteration`). Testuhr nur in diesem
   Test auf dessen Echtzeitfenster ausgerichtet; Produktcode unverändert.
   Gezielte Prüfung danach: **1 passed**, 7,29 s. Keine Tests entfernt/übersprungen.
-* Abschließender vollständiger Lauf folgt. Kein erster Fehllauf wird als bestanden gezählt.
+* **Abschließender vollständiger Host-Lauf auf `e357032`: 674 passed, 28 skipped,
+  3 warnings**, 601,24 s (28.10.). JUnit lokal
+  `.agent-output/coordination-e357032.xml`: 702 Fälle, keine Fehler/Failures.
+  Übersprungen: 19 POSIX-Berechtigungsfälle, 9 hier nicht erlaubte Symlink-Fälle.
+  Warnungen: bestehende Starlette/httpx-Abkündigung und zweimal Nicht-Sammeln der
+  Datenklasse `TestRecord`; kein neuer Produktbefund. Keine Produkt-/Teständerung
+  während des Laufs; danach ausschließlich Dokumentationsabschluss.
+  Kein erster Fehllauf wird als bestanden gezählt.
+
+## Abschluss und Git-Stand
+
+**Bereit für die anschließende Git-Konsolidierung in einer separaten Sitzung.**
+Keine offenen Befunde aus R2; vollständige Suite erfolgreich. Dies ist keine
+Bereitstellung in der stabilen Installation. Die untenstehenden Einführungsvoraussetzungen
+und Grenzen bleiben gültig.
+
+* Verifizierte Basis: `49af1fbeec714c0b5541f84b7d590b8b8f3c985e`.
+* Koordinationsimplementierung: `ed75e58cfddda323b998f8bf0dd0be848f7c48fb`.
+* Unabhängig freigegebener Produktstand: `3bef44845029e47d334b8f013372b3951e96f422`.
+* Vollständig getesteter Stand einschließlich unabhängig geprüfter Testkorrektur:
+  `e357032a2d4eae4351de87c5611cd2138514c540`. Produktdiff gegenüber `3bef448` leer.
+* Branch bleibt `fix/update-write-coordination`; nachfolgender Abschlusscommit enthält
+  ausschließlich Dokumentation. Aktuellen Dokumentations-HEAD zeigt `git log -1`.
+* `main` bleibt `7f876b345ed52bf40d21e22df2c29cad9d489224`, `fix/phase5-closeout`
+  bleibt `49af1fb`, die bestehenden Entwicklungs-/Integrationsbranches bleiben erhalten.
+  Kein Merge, Push, Release oder Branch-Löschen.
+
+Die Architektur ergänzt einen gemeinsamen Synchronisationsmechanismus ohne Dependency
+oder Schemaänderung. Das vergrößert den stdlib-Launcher, hält das Protokoll aber an
+einer Stelle. Normale API-Operationen bleiben parallel; Wartungswechsel erfordern eine
+freie exklusive Sperre. Für die Zusatzkosten im Normalbetrieb wurde kein gesonderter
+Performancebenchmark durchgeführt.
 
 ## Betrieb und verbleibende Einschränkungen
 
@@ -212,9 +243,13 @@ durch Überspringen des Tests verdeckt.
 
 ## Messdaten
 
-Messbeginn der Sitzung laut Uhrwerkzeug: **2026-10-27 12:32:10 UTC**. Abschlusszeit und
-gemessene Differenz werden ergänzt. Die Zeit enthält Analyse, Ausführung, Wartezeiten
-und Freigaben, keine separat gemessene reine Modellrechenzeit. Tokenzahlen und
+Messbeginn der Sitzung laut Uhrwerkzeug: **2026-10-27 12:32:10 UTC**.
+Messpunkt nach erfolgreicher Abschlusssuite: **2026-10-28 17:10:07 UTC**.
+Differenz: **28 h 37 min 57 s**, einschließlich der langen Limitunterbrechungen,
+Analyse, Ausführung, Wartezeiten und Freigaben; keine aktive Arbeits- oder Modellrechenzeit.
+Die Fortsetzung am 28.10. bis zu diesem Messpunkt umfasst **13 min 53 s**.
+Der anschließende Dokumentationscommit ist in diesem Messintervall nicht enthalten.
+Tokenzahlen und
 ChatGPT-Plus-Kontingentverbrauch sind für diese Hauptsitzung über die verfügbaren
 Werkzeuge nicht ausgewiesen; keine Schätzung als Messwert. Die Modellkennung der
 laufenden Hauptsitzung ist ebenfalls nicht als unabhängig ablesbarer Messwert vorhanden.
