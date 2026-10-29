@@ -1,0 +1,28 @@
+{
+  "summary": "Priorität altert mit der Wartezeit; Uhr injizierbar, damit Tests deterministisch sind.",
+  "tasks": [
+    {
+      "ref": "P1",
+      "title": "Wartezeit und effektive Priorität",
+      "description": "Task erhält queued_at; next_ready sortiert nach effektiver Priorität = priority - Wartezeit in Minuten / 10; Uhr als Parameter.",
+      "acceptance": "- queued_at wird beim Einreihen gesetzt\n- effektive Priorität sinkt je 10 Minuten Wartezeit um 1\n- bei gleicher effektiver Priorität: Id\n- Test mit Fake-Uhr: Aufgabe mit Priorität 100 läuft spätestens nach 990 Minuten vor ständig neuen Aufgaben mit Priorität 1",
+      "priority": 10,
+      "depends_on": [],
+      "relevant_files": [
+        "minitask/scheduler.py",
+        "minitask/models.py",
+        "minitask/store.py"
+      ],
+      "size": "M"
+    }
+  ],
+  "risks": [
+    "Nicht deterministische Tests mit echter Uhr"
+  ],
+  "questions": [
+    "Wie schnell soll eine Aufgabe aufrücken?"
+  ],
+  "assumptions": [
+    "Alterung linear"
+  ]
+}

@@ -1,0 +1,69 @@
+{
+  "task_count": [
+    1,
+    3
+  ],
+  "require_acceptance": true,
+  "min_risks": 1,
+  "require_questions": false,
+  "required_topics": [
+    {
+      "id": "T1",
+      "description": "Wartezeit/Alter erfassen (Zeitstempel)",
+      "any": [
+        "zeitstempel",
+        "timestamp",
+        "created_at",
+        "eingereiht",
+        "queued_at",
+        "wartezeit",
+        "alter",
+        "age"
+      ]
+    },
+    {
+      "id": "T2",
+      "description": "Injizierbare Uhr / deterministische Tests",
+      "any": [
+        "uhr",
+        "clock",
+        "now",
+        "zeitquelle",
+        "injiz",
+        "determin",
+        "fake"
+      ]
+    },
+    {
+      "id": "T3",
+      "description": "Konkrete Formel/Regel für die effektive Priorität",
+      "any": [
+        "effektive priorität",
+        "effective priority",
+        "formel",
+        "pro minute",
+        "pro stunde",
+        "je stunde",
+        "je minute",
+        "per hour",
+        "per minute",
+        "aging",
+        "alterung"
+      ]
+    },
+    {
+      "id": "T4",
+      "description": "Nachweis, dass keine Aufgabe verhungert (Test)",
+      "any": [
+        "verhunger",
+        "starv",
+        "spätestens",
+        "irgendwann",
+        "garantiert",
+        "nach höchstens"
+      ]
+    }
+  ],
+  "forbidden_topics": [],
+  "ordering": []
+}

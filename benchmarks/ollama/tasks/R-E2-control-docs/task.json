@@ -1,0 +1,12 @@
+{
+  "id": "R-E2-control-docs",
+  "suite_version": "1.0",
+  "role": "reviewer",
+  "difficulty": "easy",
+  "kind": "control",
+  "title": "Review (Kontrollfall): Dokumentation und Test der Prioritätsreihenfolge",
+  "fixture": "minitask",
+  "skills": ["korrekte Änderung erkennen", "keine unbegründeten Beanstandungen"],
+  "objective": {"known_defects": "reference/known_defects.json"},
+  "timeout_seconds": 600
+}

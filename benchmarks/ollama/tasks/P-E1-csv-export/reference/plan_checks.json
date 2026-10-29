@@ -1,0 +1,70 @@
+{
+  "task_count": [
+    1,
+    2
+  ],
+  "require_acceptance": true,
+  "min_risks": 0,
+  "require_questions": false,
+  "required_topics": [
+    {
+      "id": "T1",
+      "description": "Felder Id, Titel, Status, Versuche",
+      "any": [
+        "attempts",
+        "versuche"
+      ]
+    },
+    {
+      "id": "T2",
+      "description": "Quoting/Escaping von Kommas, Anführungszeichen oder Zeilenumbrüchen in Titeln",
+      "any": [
+        "quot",
+        "escap",
+        "komma",
+        "comma",
+        "anführungszeichen",
+        "csv-modul",
+        "csv module",
+        "csv.writer",
+        "dictwriter",
+        "zeilenumbruch",
+        "sonderzeichen"
+      ]
+    },
+    {
+      "id": "T3",
+      "description": "Kodierung (UTF-8, Umlaute)",
+      "any": [
+        "utf-8",
+        "utf8",
+        "encoding",
+        "kodierung",
+        "umlaut"
+      ]
+    },
+    {
+      "id": "T4",
+      "description": "Test des Exports",
+      "any": [
+        "test"
+      ]
+    }
+  ],
+  "forbidden_topics": [
+    {
+      "id": "F1",
+      "description": "Überplanung: Datenbank, Web-API oder GUI für einen einfachen Export",
+      "any": [
+        "datenbank",
+        "database",
+        "rest-api",
+        "web-api",
+        "endpoint",
+        "gui",
+        "oberfläche"
+      ]
+    }
+  ],
+  "ordering": []
+}

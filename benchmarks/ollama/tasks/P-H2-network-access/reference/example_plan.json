@@ -1,0 +1,58 @@
+{
+  "summary": "Kleine HTTP-API, zuerst lokal mit Token-Authentifizierung, dann bewusst im Heimnetz freigegeben.",
+  "tasks": [
+    {
+      "ref": "P1",
+      "title": "HTTP-API lokal",
+      "description": "Lesen und Anlegen über HTTP auf 127.0.0.1, Eingaben validiert, Store threadsicher.",
+      "acceptance": "- GET /tasks, POST /tasks\n- ungültige/zu große Eingaben → 400\n- gleichzeitige Anfragen ohne Datenverlust",
+      "priority": 10,
+      "depends_on": [],
+      "relevant_files": [
+        "minitask/store.py",
+        "minitask/models.py"
+      ],
+      "size": "M"
+    },
+    {
+      "ref": "P2",
+      "title": "Token-Authentifizierung",
+      "description": "Bearer-Token aus Konfiguration, konstante Vergleichszeit, kein Token im Log.",
+      "acceptance": "- ohne/mit falschem Token → 401\n- Token nie protokolliert\n- Test",
+      "priority": 20,
+      "depends_on": [
+        "P1"
+      ],
+      "relevant_files": [
+        "minitask/store.py"
+      ],
+      "size": "S"
+    },
+    {
+      "ref": "P3",
+      "title": "Freigabe im Heimnetz",
+      "description": "Konfigurierbare Bind-Adresse, Standard 127.0.0.1; Doku zur Firewall-Regel nur für das Heimnetz; TLS-Entscheidung.",
+      "acceptance": "- Standard bleibt lokal\n- Start im Netz nur mit gesetztem Token\n- Doku nennt Firewall und Verschlüsselung",
+      "priority": 30,
+      "depends_on": [
+        "P2"
+      ],
+      "relevant_files": [
+        "README.md"
+      ],
+      "size": "S"
+    }
+  ],
+  "risks": [
+    "Unbefugter Zugriff im Netz",
+    "Token im Klartext übertragen ohne TLS",
+    "Schreibende Anfragen von fremden Webseiten (CSRF)"
+  ],
+  "questions": [
+    "Reicht ein Token ohne TLS im Heimnetz?",
+    "Sollen Laptop-Zugriffe auch Aufgaben löschen dürfen?"
+  ],
+  "assumptions": [
+    "Ein Nutzer"
+  ]
+}

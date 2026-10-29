@@ -1,0 +1,12 @@
+{
+  "id": "R-M2-cancel-incomplete",
+  "suite_version": "1.0",
+  "role": "reviewer",
+  "difficulty": "medium",
+  "kind": "task",
+  "title": "Review: Aufgaben abbrechen",
+  "fixture": "minitask",
+  "skills": ["unvollständige Implementierung", "Datenintegrität", "Statusautomat"],
+  "objective": {"known_defects": "reference/known_defects.json"},
+  "timeout_seconds": 900
+}

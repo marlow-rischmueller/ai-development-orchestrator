@@ -1,0 +1,12 @@
+{
+  "id": "R-E3-days-incomplete",
+  "suite_version": "1.0",
+  "role": "reviewer",
+  "difficulty": "easy",
+  "kind": "task",
+  "title": "Review: Tage in Zeitangaben",
+  "fixture": "minitask",
+  "skills": ["unvollständige Implementierung", "Test prüft die Anforderung nicht"],
+  "objective": {"known_defects": "reference/known_defects.json"},
+  "timeout_seconds": 600
+}

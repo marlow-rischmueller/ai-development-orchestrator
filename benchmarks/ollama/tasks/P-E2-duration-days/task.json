@@ -1,0 +1,18 @@
+{
+  "id": "P-E2-duration-days",
+  "suite_version": "1.0",
+  "role": "planner",
+  "difficulty": "easy",
+  "kind": "task",
+  "title": "Tage in Zeitangaben",
+  "fixture": "minitask",
+  "skills": [
+    "kleine Erweiterung",
+    "Rückwärtskompatibilität",
+    "Randfälle"
+  ],
+  "objective": {
+    "plan_checks": "reference/plan_checks.json"
+  },
+  "timeout_seconds": 600
+}

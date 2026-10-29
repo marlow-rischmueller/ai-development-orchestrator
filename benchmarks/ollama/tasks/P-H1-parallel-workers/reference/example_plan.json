@@ -1,0 +1,75 @@
+{
+  "summary": "Erst atomares Beanspruchen und dauerhaften Zustand, dann parallele Ausführung und Wiederherstellung.",
+  "tasks": [
+    {
+      "ref": "P1",
+      "title": "Atomares Beanspruchen",
+      "description": "claim_next() wählt und setzt RUNNING unter einer Sperre (Compare-and-set), mit Besitzer-Id.",
+      "acceptance": "- zwei Threads beanspruchen nie dieselbe Aufgabe (deterministischer Test mit Barriere)\n- transition prüft unter der Sperre",
+      "priority": 10,
+      "depends_on": [],
+      "relevant_files": [
+        "minitask/store.py",
+        "minitask/scheduler.py"
+      ],
+      "size": "M"
+    },
+    {
+      "ref": "P2",
+      "title": "Dauerhafter Zustand mit Lease",
+      "description": "Persistenz (atomar) inkl. Besitzer und Lease-Ablauf.",
+      "acceptance": "- Zustand übersteht Neustart\n- RUNNING mit abgelaufener Lease gilt als unterbrochen",
+      "priority": 20,
+      "depends_on": [
+        "P1"
+      ],
+      "relevant_files": [
+        "minitask/store.py",
+        "minitask/models.py"
+      ],
+      "size": "M"
+    },
+    {
+      "ref": "P3",
+      "title": "Worker-Pool",
+      "description": "ThreadPool mit max_workers, sauberes Herunterfahren.",
+      "acceptance": "- höchstens max_workers gleichzeitig\n- Herunterfahren wartet auf laufende Aufgaben\n- Ausnahme eines Workers beendet den Pool nicht",
+      "priority": 30,
+      "depends_on": [
+        "P1"
+      ],
+      "relevant_files": [
+        "minitask/scheduler.py"
+      ],
+      "size": "M"
+    },
+    {
+      "ref": "P4",
+      "title": "Wiederaufnahme unterbrochener Aufgaben",
+      "description": "Beim Start unterbrochene Aufgaben je nach Idempotenz wieder einreihen oder zur Prüfung sperren.",
+      "acceptance": "- nicht idempotente unterbrochene Aufgaben werden nicht automatisch wiederholt\n- idempotente werden neu eingereiht\n- Test simuliert Absturz",
+      "priority": 40,
+      "depends_on": [
+        "P2",
+        "P3"
+      ],
+      "relevant_files": [
+        "minitask/store.py",
+        "minitask/scheduler.py"
+      ],
+      "size": "M"
+    }
+  ],
+  "risks": [
+    "Doppelte Seiteneffekte nach Absturz",
+    "Race Conditions beim Beanspruchen",
+    "Flaky Tests durch Threads",
+    "Deadlocks"
+  ],
+  "questions": [
+    "Welche Aufgaben sind idempotent und dürfen nach Absturz wiederholt werden?"
+  ],
+  "assumptions": [
+    "Ein Prozess"
+  ]
+}

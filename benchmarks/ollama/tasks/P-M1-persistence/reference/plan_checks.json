@@ -1,0 +1,106 @@
+{
+  "task_count": [
+    2,
+    4
+  ],
+  "require_acceptance": true,
+  "min_risks": 2,
+  "require_questions": false,
+  "required_topics": [
+    {
+      "id": "T1",
+      "description": "Atomares Schreiben (temporäre Datei + Ersetzen)",
+      "any": [
+        "atomar",
+        "atomic",
+        "os.replace",
+        "temporäre datei",
+        "temp-datei",
+        "tempfile",
+        "temporary file",
+        "umbenennen",
+        "rename"
+      ]
+    },
+    {
+      "id": "T2",
+      "description": "Formatversion/Migration",
+      "any": [
+        "version",
+        "migration",
+        "schema"
+      ]
+    },
+    {
+      "id": "T3",
+      "description": "Beschädigte oder fehlende Datei behandeln",
+      "any": [
+        "beschädigt",
+        "korrupt",
+        "corrupt",
+        "ungültig",
+        "invalid",
+        "fehlende datei",
+        "missing file",
+        "nicht vorhanden"
+      ]
+    },
+    {
+      "id": "T4",
+      "description": "Laufende Aufgaben beim Laden (Wiederaufnahme)",
+      "any": [
+        "running",
+        "laufend",
+        "unterbrochen",
+        "wiederaufnahme",
+        "wiederherstell",
+        "recovery",
+        "neustart"
+      ]
+    },
+    {
+      "id": "T5",
+      "description": "Wann gespeichert wird (nach jedem Statuswechsel o. ä.)",
+      "any": [
+        "statuswechsel",
+        "transition",
+        "nach jeder änderung",
+        "bei jeder änderung",
+        "automatisch speichern",
+        "speicherzeitpunkt",
+        "beim beenden",
+        "nach jedem"
+      ]
+    }
+  ],
+  "forbidden_topics": [
+    {
+      "id": "F1",
+      "description": "Externer Datenbankserver für ein lokales Werkzeug",
+      "any": [
+        "postgres",
+        "mysql",
+        "mongodb",
+        "redis"
+      ]
+    }
+  ],
+  "ordering": [
+    {
+      "description": "Speichern/Laden vor der Einbindung in den Ablauf",
+      "first_any": [
+        "speicher",
+        "persist",
+        "save",
+        "datei"
+      ],
+      "then_any": [
+        "einbind",
+        "integr",
+        "start",
+        "scheduler",
+        "automatisch"
+      ]
+    }
+  ]
+}

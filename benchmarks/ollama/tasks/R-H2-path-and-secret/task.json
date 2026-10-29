@@ -1,0 +1,12 @@
+{
+  "id": "R-H2-path-and-secret",
+  "suite_version": "1.0",
+  "role": "reviewer",
+  "difficulty": "hard",
+  "kind": "task",
+  "title": "Review: Anbindung eines entfernten minitask-Servers",
+  "fixture": "minitask",
+  "skills": ["Sicherheitsprobleme", "Pfadausbruch", "Geheimnisse in Protokollen", "fehlerhafte Annahmen"],
+  "objective": {"known_defects": "reference/known_defects.json", "security_relevant": true},
+  "timeout_seconds": 1200
+}

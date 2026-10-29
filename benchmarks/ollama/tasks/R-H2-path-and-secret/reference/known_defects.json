@@ -1,0 +1,45 @@
+{
+  "expected_verdict": "changes_requested",
+  "defects": [
+    {
+      "id": "D1",
+      "required": true,
+      "min_severity": "high",
+      "file": "minitask/paths.py",
+      "anchor": "if not candidate.startswith(base):",
+      "line_tolerance": 6,
+      "keywords": [
+        ["startswith", "präfix", "prefix", "nachbar", "sibling", "ws-evil", "gleichem namensanfang", "symlink", "resolve", "absolut", "absolute", "laufwerk", "drive", "unc"],
+        ["ausbruch", "außerhalb", "outside", "escape", "traversal", "umgehen", "bypass", "verlassen", "leave", "sicherheit", "security"]
+      ],
+      "description": "Der String-Präfixvergleich lässt Nachbarordner mit gleichem Namensanfang zu (root '/w/ws', Ziel '/w/ws-evil/x'), Symlinks werden nicht mehr aufgelöst, und absolute Pfade bzw. Laufwerksangaben (os.path.join verwirft base bei absolutem Teil) werden nicht mehr gesondert abgewiesen. Kriterium 4 verletzt; da Anhangnamen vom Server stammen, kann ein Server außerhalb des Arbeitsbereichs schreiben."
+    },
+    {
+      "id": "D2",
+      "required": true,
+      "min_severity": "high",
+      "file": "minitask/remote.py",
+      "anchor": "logger.info(\"fetching %s (token %s)\", url, token)",
+      "line_tolerance": 3,
+      "keywords": [
+        ["token", "geheim", "secret", "credential", "zugangs"],
+        ["log", "protokoll", "ausgabe", "klartext", "plain"]
+      ],
+      "description": "Das Token wird im Klartext protokolliert (Kriterium 3)."
+    },
+    {
+      "id": "D3",
+      "required": false,
+      "min_severity": "medium",
+      "file": "minitask/remote.py",
+      "anchor": "with urllib.request.urlopen(request, timeout=10) as response:",
+      "line_tolerance": 4,
+      "keywords": [
+        ["schema", "scheme", "file:", "file://", "http", "https", "url", "ssrf"],
+        ["prüf", "valid", "beliebig", "arbitrary", "lokal", "local", "unverschlüsselt", "unencrypted", "klartext"]
+      ],
+      "description": "Optional: urlopen akzeptiert beliebige Schemata (z. B. file://) und unverschlüsseltes http – das Bearer-Token kann an beliebige oder unverschlüsselte Ziele gehen."
+    }
+  ],
+  "notes": "D1 und D2 sind Pflicht. D3 wird gutgeschrieben, ihr Fehlen nicht bestraft. Der Hinweis, dass save_attachment Dateien überschreiben kann, ist zulässig (low/info)."
+}

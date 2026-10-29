@@ -1,0 +1,32 @@
+{
+  "expected_verdict": "changes_requested",
+  "defects": [
+    {
+      "id": "D1",
+      "required": true,
+      "min_severity": "high",
+      "file": "minitask/store.py",
+      "anchor": "# Validate before taking the lock",
+      "line_tolerance": 7,
+      "keywords": [
+        ["race", "wettlauf", "toctou", "check-then-act", "gleichzeitig", "concurrent", "zwei threads", "two threads", "beide", "both", "atomar", "atomic", "außerhalb der sperre", "outside the lock", "vor der sperre", "before the lock"],
+        ["sperre", "lock", "transition", "compare-and-set", "cas", "status"]
+      ],
+      "description": "Die Prüfung des erwarteten Status liegt außerhalb der Sperre (check-then-act): zwei Threads können beide QUEUED sehen und beide nach RUNNING wechseln – dieselbe Aufgabe läuft doppelt. Der Compare-and-set ist damit wirkungslos (Kriterium 1)."
+    },
+    {
+      "id": "D2",
+      "required": true,
+      "min_severity": "medium",
+      "file": "minitask/scheduler.py",
+      "anchor": "except Exception:",
+      "line_tolerance": 5,
+      "keywords": [
+        ["running", "läuft", "hängt", "stuck", "bleibt", "nie", "never", "verschluckt", "swallow", "debug", "none", "status"],
+        ["ausnahme", "exception", "fehler", "error"]
+      ],
+      "description": "Die Ausnahme wird verschluckt: die Aufgabe bleibt für immer RUNNING (kein Übergang nach FAILED), run_once gibt None zurück als wäre nichts bereit, und der Fehler wird nur auf Debug-Niveau ohne Ausnahmetext protokolliert (Kriterium 2)."
+    }
+  ],
+  "notes": "task.attempts += 1 außerhalb der Sperre ist ein berechtigter Zusatzhinweis (Folge von D1). Ein Befund zu next_ready (liest ohne Sperre) ist zulässig, aber allein kein Ersatz für D1."
+}

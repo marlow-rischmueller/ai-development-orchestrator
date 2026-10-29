@@ -1,0 +1,18 @@
+{
+  "id": "P-E1-csv-export",
+  "suite_version": "1.0",
+  "role": "planner",
+  "difficulty": "easy",
+  "kind": "task",
+  "title": "CSV-Export der Aufgaben",
+  "fixture": "minitask",
+  "skills": [
+    "Anforderung verstehen",
+    "angemessener Umfang",
+    "prüfbare Kriterien"
+  ],
+  "objective": {
+    "plan_checks": "reference/plan_checks.json"
+  },
+  "timeout_seconds": 600
+}

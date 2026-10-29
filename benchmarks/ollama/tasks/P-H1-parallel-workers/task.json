@@ -1,0 +1,20 @@
+{
+  "id": "P-H1-parallel-workers",
+  "suite_version": "1.0",
+  "role": "planner",
+  "difficulty": "hard",
+  "kind": "task",
+  "title": "Parallele Worker mit Absturzwiederherstellung",
+  "fixture": "minitask",
+  "skills": [
+    "Nebenläufigkeit",
+    "Idempotenz",
+    "Wiederherstellung",
+    "Abhängigkeiten",
+    "Risiken"
+  ],
+  "objective": {
+    "plan_checks": "reference/plan_checks.json"
+  },
+  "timeout_seconds": 1200
+}

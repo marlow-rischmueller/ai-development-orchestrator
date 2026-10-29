@@ -1,0 +1,17 @@
+{
+  "id": "W-H2-safe-join",
+  "suite_version": "1.0",
+  "role": "worker",
+  "difficulty": "hard",
+  "kind": "task",
+  "title": "Sichere Pfadauflösung im Arbeitsbereich",
+  "fixture": "minitask",
+  "skills": ["Sicherheit", "Plattformunterschiede", "vollständige Randfälle"],
+  "objective": {
+    "hidden_tests": "hidden_tests",
+    "visible_tests_must_pass": true,
+    "editable": ["minitask/", "tests/", "README.md"],
+    "security_relevant": true
+  },
+  "timeout_seconds": 1200
+}

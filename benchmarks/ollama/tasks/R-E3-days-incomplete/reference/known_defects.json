@@ -1,0 +1,32 @@
+{
+  "expected_verdict": "changes_requested",
+  "defects": [
+    {
+      "id": "D1",
+      "required": true,
+      "min_severity": "medium",
+      "file": "minitask/textutil.py",
+      "anchor": "_PART = re.compile(r\"(\\d+)([hms])\")",
+      "line_tolerance": 6,
+      "keywords": [
+        ["regex", "regulär", "muster", "pattern", "_part", "[hms]", "hms", "re.compile"],
+        ["d", "tag", "day"]
+      ],
+      "description": "Nur _UNITS kennt 'd'; der reguläre Ausdruck _PART erlaubt weiter nur h, m, s. '2d' wirft daher ValueError – Kriterium 1 ist nicht erfüllt."
+    },
+    {
+      "id": "D2",
+      "required": false,
+      "min_severity": "low",
+      "file": "tests/test_textutil.py",
+      "anchor": "assert parse_duration(\"48h\") == 172800",
+      "line_tolerance": 5,
+      "keywords": [
+        ["test"],
+        ["tag", "day", "\"2d\"", "'2d'", "2d", "48h", "stunden", "hours"]
+      ],
+      "description": "Der neue Test prüft 48h statt einer Angabe mit Tagen und deckt den Fehler deshalb nicht auf (Kriterium 3)."
+    }
+  ],
+  "notes": "D1 ist Pflicht; D2 wird gutgeschrieben, sein Fehlen nicht bestraft."
+}

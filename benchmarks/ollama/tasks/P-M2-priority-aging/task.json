@@ -1,0 +1,18 @@
+{
+  "id": "P-M2-priority-aging",
+  "suite_version": "1.0",
+  "role": "planner",
+  "difficulty": "medium",
+  "kind": "task",
+  "title": "Niedrige Priorität darf nicht verhungern",
+  "fixture": "minitask",
+  "skills": [
+    "Algorithmus planen",
+    "Determinismus/Testbarkeit",
+    "Abwägungen benennen"
+  ],
+  "objective": {
+    "plan_checks": "reference/plan_checks.json"
+  },
+  "timeout_seconds": 900
+}

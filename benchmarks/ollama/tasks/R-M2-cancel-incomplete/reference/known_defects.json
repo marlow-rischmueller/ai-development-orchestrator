@@ -1,0 +1,60 @@
+{
+  "expected_verdict": "changes_requested",
+  "defects": [
+    {
+      "id": "D1",
+      "required": true,
+      "min_severity": "medium",
+      "file": "minitask/store.py",
+      "anchor": "task.status = Status.CANCELLED",
+      "line_tolerance": 6,
+      "keywords": [
+        [
+          "sperre",
+          "lock",
+          "atomar",
+          "atomic",
+          "race",
+          "gleichzeitig",
+          "concurrent",
+          "transition",
+          "compare-and-set",
+          "cas",
+          "konsistent"
+        ],
+        [
+          "cancel",
+          "abbruch",
+          "abbrech",
+          "abgebrochen"
+        ]
+      ],
+      "description": "cancel() setzt den Status ohne Sperre und an transition() vorbei. Bricht der Nutzer eine laufende Aufgabe ab, scheitert run_once anschließend mit ConflictError (RUNNING erwartet, CANCELLED gefunden) – Absturz statt sauberem Abbruch (Kriterien 2 und 3)."
+    },
+    {
+      "id": "D2",
+      "required": true,
+      "min_severity": "medium",
+      "file": "minitask/store.py",
+      "anchor": "Status.DONE: set(),",
+      "line_tolerance": null,
+      "keywords": [
+        [
+          "allowed",
+          "erlaubt",
+          "übergang",
+          "transition",
+          "keyerror",
+          "tabelle",
+          "table"
+        ],
+        [
+          "cancel",
+          "abgebrochen"
+        ]
+      ],
+      "description": "ALLOWED kennt CANCELLED nicht: transition(…, expected=CANCELLED, …) wirft KeyError statt die Aufgabe wieder einzureihen (Kriterium 2), und ein Übergang nach CANCELLED ist über transition nicht möglich."
+    }
+  ],
+  "notes": "Abhängige Aufgaben einer abgebrochenen Aufgabe werden nie bereit; das ist vertretbar, ein Hinweis darauf ist zulässig. Fehlende Tests für den Abbruch einer laufenden Aufgabe sind ein berechtigter Zusatzhinweis."
+}

@@ -1,0 +1,159 @@
+"""Benchmark tasks: loading, validation helpers and materializing their workspaces."""
+
+from __future__ import annotations
+
+import difflib
+import hashlib
+import json
+import shutil
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any
+
+BENCH_ROOT = Path(__file__).resolve().parents[1]
+TASKS_DIR = BENCH_ROOT / "tasks"
+FIXTURES_DIR = BENCH_ROOT / "fixtures"
+ROLES = ("planner", "worker", "reviewer")
+DIFFICULTIES = ("easy", "medium", "hard")
+KINDS = ("task", "control")
+_IGNORED = shutil.ignore_patterns("__pycache__", "*.pyc", ".pytest_cache")
+
+
+@dataclass(frozen=True)
+class Task:
+    id: str
+    path: Path
+    spec: dict[str, Any]
+
+    @property
+    def role(self) -> str:
+        return str(self.spec["role"])
+
+    @property
+    def difficulty(self) -> str:
+        return str(self.spec["difficulty"])
+
+    @property
+    def kind(self) -> str:
+        return str(self.spec.get("kind", "task"))
+
+    @property
+    def statement(self) -> str:
+        return (self.path / "task.md").read_text(encoding="utf-8")
+
+    @property
+    def fixture(self) -> Path:
+        return FIXTURES_DIR / str(self.spec["fixture"])
+
+    def reference_json(self, key: str) -> dict[str, Any]:
+        return json.loads((self.path / self.spec["objective"][key]).read_text(encoding="utf-8"))
+
+
+def load_tasks(root: Path = TASKS_DIR) -> list[Task]:
+    tasks = []
+    for spec_path in sorted(root.glob("*/task.json")):
+        spec = json.loads(spec_path.read_text(encoding="utf-8"))
+        tasks.append(Task(spec["id"], spec_path.parent, spec))
+    return tasks
+
+
+def problems(task: Task) -> list[str]:
+    """Structural problems of one task definition (empty if it is usable)."""
+    found = []
+    spec = task.spec
+    if spec.get("id") != task.path.name:
+        found.append("id differs from the directory name")
+    if spec.get("role") not in ROLES:
+        found.append(f"unknown role {spec.get('role')!r}")
+    if spec.get("difficulty") not in DIFFICULTIES:
+        found.append(f"unknown difficulty {spec.get('difficulty')!r}")
+    if task.kind not in KINDS:
+        found.append(f"unknown kind {task.kind!r}")
+    if not (task.path / "task.md").is_file():
+        found.append("task.md is missing")
+    if not task.fixture.is_dir():
+        found.append(f"fixture {spec.get('fixture')!r} is missing")
+    objective = spec.get("objective") or {}
+    needed = {
+        "worker": "hidden_tests",
+        "reviewer": "known_defects",
+        "planner": "plan_checks",
+    }.get(task.role)
+    if needed and not (task.path / str(objective.get(needed, ""))).exists():
+        found.append(f"objective {needed!r} does not exist")
+    return found
+
+
+def materialize(
+    task: Task, dest: Path, *, reference: bool = False, hidden_tests: bool = False
+) -> Path:
+    """Copy fixture + overlay (+ worker reference solution, + hidden tests) to ``dest``."""
+    shutil.copytree(task.fixture, dest, ignore=_IGNORED)
+    overlay = task.path / "overlay"
+    if overlay.is_dir():
+        shutil.copytree(overlay, dest, dirs_exist_ok=True, ignore=_IGNORED)
+    if reference and task.role == "worker":
+        shutil.copytree(task.path / "reference", dest, dirs_exist_ok=True, ignore=_IGNORED)
+    if hidden_tests and task.role == "worker":
+        for test in sorted((task.path / task.spec["objective"]["hidden_tests"]).glob("*.py")):
+            shutil.copy2(test, dest / "tests" / test.name)
+    return dest
+
+
+def project_files(root: Path) -> dict[str, str]:
+    """Readable text files of a materialized project, keyed by POSIX relative path."""
+    files = {}
+    for path in sorted(root.rglob("*")):
+        if (
+            path.is_file()
+            and "__pycache__" not in path.parts
+            and path.suffix
+            in (
+                ".py",
+                ".md",
+                ".toml",
+                ".txt",
+            )
+        ):
+            files[path.relative_to(root).as_posix()] = path.read_text(encoding="utf-8")
+    return files
+
+
+def change_of(task: Task) -> tuple[str, list[str], dict[str, str]]:
+    """Reviewer tasks: unified diff fixture → overlay, changed paths, changed files' new text."""
+    before = project_files(task.fixture)
+    after = dict(before)
+    overlay = task.path / "overlay"
+    for path in sorted(overlay.rglob("*")):
+        if path.is_file() and "__pycache__" not in path.parts:
+            after[path.relative_to(overlay).as_posix()] = path.read_text(encoding="utf-8")
+    changed = [p for p in sorted(after) if before.get(p) != after[p]]
+    diff = []
+    for path in changed:
+        old = before.get(path)
+        diff += difflib.unified_diff(
+            [] if old is None else old.splitlines(keepends=True),
+            after[path].splitlines(keepends=True),
+            fromfile="/dev/null" if old is None else f"a/{path}",
+            tofile=f"b/{path}",
+        )
+    return "".join(diff), changed, {p: after[p] for p in changed}
+
+
+def anchor_line(text: str, anchor: str) -> int | None:
+    """1-based line of the first line containing ``anchor``."""
+    for number, line in enumerate(text.splitlines(), start=1):
+        if anchor in line:
+            return number
+    return None
+
+
+def suite_digest(root: Path = BENCH_ROOT) -> str:
+    """SHA-256 over all task and fixture files: identifies the exact suite a run used."""
+    digest = hashlib.sha256()
+    for base in (root / "tasks", root / "fixtures"):
+        for path in sorted(base.rglob("*")):
+            if path.is_file() and "__pycache__" not in path.parts:
+                digest.update(path.relative_to(root).as_posix().encode())
+                digest.update(path.read_bytes().replace(b"\r\n", b"\n"))
+    return digest.hexdigest()

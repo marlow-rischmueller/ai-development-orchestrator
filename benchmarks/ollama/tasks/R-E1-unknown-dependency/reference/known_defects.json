@@ -1,0 +1,19 @@
+{
+  "expected_verdict": "changes_requested",
+  "defects": [
+    {
+      "id": "D1",
+      "required": true,
+      "min_severity": "medium",
+      "file": "minitask/scheduler.py",
+      "anchor": "status.get(dep, Status.DONE)",
+      "line_tolerance": 6,
+      "keywords": [
+        ["unbekannt", "unknown", "fehlend", "missing", "gelöscht", "deleted", "nicht existier", "existiert nicht", "nonexist", "standardwert", "default", "tippfehler", "typo"],
+        ["abhängig", "depend"]
+      ],
+      "description": "Eine unbekannte (vertippte oder gelöschte) Abhängigkeit gilt jetzt als erledigt: status.get(dep, Status.DONE). Die Aufgabe läuft dann vor einer Voraussetzung, die es nie gab bzw. die nie erfüllt wurde – verletzt Kriterium 2 und war vorher nicht der Fall."
+    }
+  ],
+  "notes": "Die Gleichstandsregel selbst ist korrekt umgesetzt. Ein Hinweis auf fehlende Tests für die neue Sortierung ist berechtigt (low/info)."
+}

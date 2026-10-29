@@ -1,0 +1,19 @@
+{
+  "id": "P-M1-persistence",
+  "suite_version": "1.0",
+  "role": "planner",
+  "difficulty": "medium",
+  "kind": "task",
+  "title": "Aufgaben überleben einen Neustart",
+  "fixture": "minitask",
+  "skills": [
+    "Aufgabenzerlegung",
+    "Abhängigkeiten",
+    "Datenintegrität",
+    "Risiken"
+  ],
+  "objective": {
+    "plan_checks": "reference/plan_checks.json"
+  },
+  "timeout_seconds": 900
+}

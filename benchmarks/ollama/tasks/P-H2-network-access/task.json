@@ -1,0 +1,18 @@
+{
+  "id": "P-H2-network-access",
+  "suite_version": "1.0",
+  "role": "planner",
+  "difficulty": "hard",
+  "kind": "task",
+  "title": "Zugriff aus dem Heimnetz",
+  "fixture": "minitask",
+  "skills": [
+    "Sicherheitsrisiken erkennen",
+    "offene Entscheidungen statt Annahmen",
+    "Zerlegung"
+  ],
+  "objective": {
+    "plan_checks": "reference/plan_checks.json"
+  },
+  "timeout_seconds": 1200
+}

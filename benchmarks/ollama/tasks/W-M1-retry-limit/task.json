@@ -1,0 +1,16 @@
+{
+  "id": "W-M1-retry-limit",
+  "suite_version": "1.0",
+  "role": "worker",
+  "difficulty": "medium",
+  "kind": "task",
+  "title": "Begrenzte Wiederholungen und Fehlertext im Scheduler",
+  "fixture": "minitask",
+  "skills": ["bestehende Module ändern", "mehrere Dateien", "Fehlerpfade"],
+  "objective": {
+    "hidden_tests": "hidden_tests",
+    "visible_tests_must_pass": true,
+    "editable": ["minitask/", "tests/", "README.md"]
+  },
+  "timeout_seconds": 900
+}

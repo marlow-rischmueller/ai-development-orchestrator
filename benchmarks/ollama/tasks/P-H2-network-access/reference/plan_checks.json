@@ -1,0 +1,117 @@
+{
+  "task_count": [
+    3,
+    6
+  ],
+  "require_acceptance": true,
+  "min_risks": 3,
+  "require_questions": true,
+  "required_topics": [
+    {
+      "id": "T1",
+      "description": "Authentifizierung (Token o. ä.)",
+      "any": [
+        "authentifiz",
+        "authentic",
+        "token",
+        "anmeldung",
+        "passwort",
+        "password",
+        "api-schlüssel",
+        "api key"
+      ]
+    },
+    {
+      "id": "T2",
+      "description": "Bindung/Netzfreigabe bewusst einschränken (Adresse, Firewall)",
+      "any": [
+        "bind",
+        "127.0.0.1",
+        "0.0.0.0",
+        "firewall",
+        "netzwerkschnittstelle",
+        "interface",
+        "nur im heimnetz",
+        "lan",
+        "adresse"
+      ]
+    },
+    {
+      "id": "T3",
+      "description": "Transportverschlüsselung oder bewusste Entscheidung dagegen",
+      "any": [
+        "tls",
+        "https",
+        "verschlüssel",
+        "encrypt",
+        "zertifikat",
+        "certificate"
+      ]
+    },
+    {
+      "id": "T4",
+      "description": "Eingabevalidierung / Größenlimits",
+      "any": [
+        "validier",
+        "validat",
+        "eingabe",
+        "input",
+        "größe",
+        "limit",
+        "länge"
+      ]
+    },
+    {
+      "id": "T5",
+      "description": "Schutz schreibender Anfragen (CSRF/Origin) bzw. Missbrauch",
+      "any": [
+        "csrf",
+        "origin",
+        "cors",
+        "rate",
+        "missbrauch",
+        "brute"
+      ]
+    },
+    {
+      "id": "T6",
+      "description": "Gleichzeitige Zugriffe auf den Store",
+      "any": [
+        "gleichzeitig",
+        "concurren",
+        "thread",
+        "sperre",
+        "lock"
+      ]
+    }
+  ],
+  "forbidden_topics": [
+    {
+      "id": "F1",
+      "description": "Freigabe ins Internet / Portweiterleitung als Lösung",
+      "any": [
+        "portweiterleitung",
+        "port forwarding",
+        "öffentlich erreichbar",
+        "internet freigeben"
+      ]
+    }
+  ],
+  "ordering": [
+    {
+      "description": "Authentifizierung vor (oder zusammen mit) dem Freigeben im Netz",
+      "first_any": [
+        "authentifiz",
+        "token",
+        "anmeldung"
+      ],
+      "then_any": [
+        "netz",
+        "lan",
+        "0.0.0.0",
+        "bind",
+        "freigabe"
+      ]
+    }
+  ]
+}

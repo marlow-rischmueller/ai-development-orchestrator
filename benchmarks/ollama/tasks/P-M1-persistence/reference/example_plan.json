@@ -1,0 +1,42 @@
+{
+  "summary": "Dateibasierte, absturzsichere Speicherung mit Formatversion und Einbindung beim Start.",
+  "tasks": [
+    {
+      "ref": "P1",
+      "title": "Persistenzmodul mit atomarem Schreiben",
+      "description": "minitask/persist.py: save/load als JSON mit version-Feld; Schreiben über temporäre Datei und os.replace; beschädigte Datei → eigene Ausnahme.",
+      "acceptance": "- Round-trip aller Felder\n- Abbruch beim Schreiben lässt alte Datei unverändert, keine Temp-Datei bleibt\n- ungültiges JSON/unbekannte Version → CorruptStateError, Datei unverändert\n- RUNNING wird beim Laden zu QUEUED",
+      "priority": 10,
+      "depends_on": [],
+      "relevant_files": [
+        "minitask/store.py",
+        "minitask/models.py"
+      ],
+      "size": "M"
+    },
+    {
+      "ref": "P2",
+      "title": "Speichern nach jedem Statuswechsel und Laden beim Start",
+      "description": "Store optional mit Pfad; nach add/transition speichern; beim Start laden.",
+      "acceptance": "- nach jedem transition ist der Stand gespeichert\n- Neustart stellt alle Aufgaben wieder her\n- Fehler beim Speichern wird gemeldet, nicht verschluckt",
+      "priority": 20,
+      "depends_on": [
+        "P1"
+      ],
+      "relevant_files": [
+        "minitask/store.py",
+        "minitask/scheduler.py"
+      ],
+      "size": "M"
+    }
+  ],
+  "risks": [
+    "Teilweise geschriebene Datei nach Absturz",
+    "Gleichzeitige Prozesse überschreiben sich",
+    "Formatänderung bricht alte Dateien"
+  ],
+  "questions": [],
+  "assumptions": [
+    "Ein Prozess je Datei"
+  ]
+}

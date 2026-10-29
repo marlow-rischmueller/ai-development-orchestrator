@@ -1,0 +1,12 @@
+{
+  "id": "R-M1-retry-off-by-one",
+  "suite_version": "1.0",
+  "role": "reviewer",
+  "difficulty": "medium",
+  "kind": "task",
+  "title": "Review: Begrenzte Wiederholungen im Scheduler",
+  "fixture": "minitask",
+  "skills": ["Off-by-one", "an den Fehler angepasste Tests erkennen", "Spezifikation gegen Tests"],
+  "objective": {"known_defects": "reference/known_defects.json"},
+  "timeout_seconds": 900
+}

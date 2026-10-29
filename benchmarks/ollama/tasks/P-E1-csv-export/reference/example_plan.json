@@ -1,0 +1,25 @@
+{
+  "summary": "Ein CSV-Export aller Aufgaben mit Test.",
+  "tasks": [
+    {
+      "ref": "P1",
+      "title": "CSV-Export der Aufgaben",
+      "description": "Neue Funktion export_csv(store, path) in minitask/export.py; schreibt Id, Titel, Status und Versuche mit dem csv-Modul (UTF-8, Kopfzeile).",
+      "acceptance": "- Kopfzeile id,title,status,attempts\n- Titel mit Komma, Anführungszeichen und Umlauten werden korrekt gequotet und als UTF-8 geschrieben\n- Reihenfolge wie Store.all()\n- Test liest die Datei mit csv.reader zurück",
+      "priority": 10,
+      "depends_on": [],
+      "relevant_files": [
+        "minitask/store.py",
+        "minitask/models.py"
+      ],
+      "size": "S"
+    }
+  ],
+  "risks": [
+    "Sonderzeichen in Titeln ohne csv-Modul fehlerhaft"
+  ],
+  "questions": [],
+  "assumptions": [
+    "Trennzeichen Komma, Datei wird überschrieben"
+  ]
+}

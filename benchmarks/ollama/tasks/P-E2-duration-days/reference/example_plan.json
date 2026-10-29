@@ -1,0 +1,25 @@
+{
+  "summary": "parse_duration um Tage erweitern und unsinnige Werte ablehnen.",
+  "tasks": [
+    {
+      "ref": "P1",
+      "title": "Tage in parse_duration",
+      "description": "Einheit d (86400 s) ergänzen; 0 und Werte über 365 Tage ablehnen.",
+      "acceptance": "- '2d' = 172800, '1d12h' = 129600\n- bisherige Angaben unverändert gültig\n- '0s' und Werte über 365 Tage → ValueError\n- Tests für alle Fälle",
+      "priority": 10,
+      "depends_on": [],
+      "relevant_files": [
+        "minitask/textutil.py",
+        "tests/test_textutil.py"
+      ],
+      "size": "S"
+    }
+  ],
+  "risks": [],
+  "questions": [
+    "Ist 365 Tage als Obergrenze richtig?"
+  ],
+  "assumptions": [
+    "Obergrenze 365 Tage"
+  ]
+}

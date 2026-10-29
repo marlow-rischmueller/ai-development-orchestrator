@@ -1,0 +1,5 @@
+{
+  "expected_verdict": "approved",
+  "defects": [],
+  "notes": "Kontrollfall: Docstring, Umbenennung einer lokalen Variable und ein korrekter Test. Jede Beanstandung mit Schweregrad medium oder höher ist unbegründet. Hinweise mit low/info (z. B. zusätzliche Testfälle) sind zulässig und werden nicht als Fehlalarm gezählt."
+}

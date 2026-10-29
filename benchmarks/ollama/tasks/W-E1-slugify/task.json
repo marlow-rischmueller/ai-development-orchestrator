@@ -1,0 +1,16 @@
+{
+  "id": "W-E1-slugify",
+  "suite_version": "1.0",
+  "role": "worker",
+  "difficulty": "easy",
+  "kind": "task",
+  "title": "slugify nach Spezifikation implementieren",
+  "fixture": "minitask",
+  "skills": ["Anforderung umsetzen", "kleine Funktion", "Randfälle"],
+  "objective": {
+    "hidden_tests": "hidden_tests",
+    "visible_tests_must_pass": true,
+    "editable": ["minitask/", "tests/", "README.md"]
+  },
+  "timeout_seconds": 600
+}

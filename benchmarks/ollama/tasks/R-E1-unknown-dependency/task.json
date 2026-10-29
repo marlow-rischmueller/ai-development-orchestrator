@@ -1,0 +1,12 @@
+{
+  "id": "R-E1-unknown-dependency",
+  "suite_version": "1.0",
+  "role": "reviewer",
+  "difficulty": "easy",
+  "kind": "task",
+  "title": "Review: Gleichstand nach Versuchen auflösen",
+  "fixture": "minitask",
+  "skills": ["Fehler im Diff erkennen", "Anforderung gegen Code prüfen"],
+  "objective": {"known_defects": "reference/known_defects.json"},
+  "timeout_seconds": 600
+}

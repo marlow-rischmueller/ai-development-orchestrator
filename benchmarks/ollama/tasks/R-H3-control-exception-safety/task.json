@@ -1,0 +1,12 @@
+{
+  "id": "R-H3-control-exception-safety",
+  "suite_version": "1.0",
+  "role": "reviewer",
+  "difficulty": "hard",
+  "kind": "control",
+  "title": "Review (Kontrollfall): Keine hängenden Aufgaben nach Worker-Ausnahmen",
+  "fixture": "minitask",
+  "skills": ["korrekte nebenläufigkeitsnahe Änderung erkennen", "keine unbegründeten Beanstandungen"],
+  "objective": {"known_defects": "reference/known_defects.json"},
+  "timeout_seconds": 1200
+}

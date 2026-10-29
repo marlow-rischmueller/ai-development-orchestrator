@@ -1,0 +1,16 @@
+{
+  "id": "W-M2-dependency-graph",
+  "suite_version": "1.0",
+  "role": "worker",
+  "difficulty": "medium",
+  "kind": "task",
+  "title": "Abhängigkeitsgraph prüfen: Zyklen und unbekannte Abhängigkeiten",
+  "fixture": "minitask",
+  "skills": ["neues Modul", "Algorithmus", "Integration in bestehende Klasse"],
+  "objective": {
+    "hidden_tests": "hidden_tests",
+    "visible_tests_must_pass": true,
+    "editable": ["minitask/", "tests/", "README.md"]
+  },
+  "timeout_seconds": 900
+}

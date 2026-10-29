@@ -35,7 +35,7 @@ packages = ["src/aido"]
 testpaths = ["tests"]
 # Always test the code of this checkout (also in AIDO's frozen test checkouts), not an
 # editable install elsewhere.
-pythonpath = ["src"]
+pythonpath = ["src", "benchmarks/ollama"]
 markers = [
   # Inside AIDO's sandbox the test command runs `-m "not loopback and not git_transport"`;
   # the marked tests run in a second check outside it - see docs/SELF_DEVELOPMENT.md.
@@ -46,9 +46,10 @@ markers = [
 [tool.ruff]
 target-version = "py313"
 line-length = 100
-src = ["src", "tests"]
-# Recorded test drivers kept as evidence, not product code.
-extend-exclude = ["docs/evidence"]
+src = ["src", "tests", "benchmarks/ollama"]
+# Recorded test drivers kept as evidence, not product code; benchmark fixtures are synthetic
+# projects (partly defective on purpose) that the local models work on.
+extend-exclude = ["docs/evidence", "benchmarks/ollama/fixtures", "benchmarks/ollama/tasks"]
 
 [tool.ruff.lint]
 # E/W pycodestyle, F pyflakes, I isort, B bugbear, UP pyupgrade, S bandit (security), SIM simplify
@@ -62,3 +63,4 @@ select = ["E", "W", "F", "I", "B", "UP", "S", "SIM"]
 
 [tool.ruff.lint.isort]
 known-local-folder = ["engine_helpers"]
+known-first-party = ["aido", "aidobench"]

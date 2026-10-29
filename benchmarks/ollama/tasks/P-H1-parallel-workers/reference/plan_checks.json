@@ -1,0 +1,111 @@
+{
+  "task_count": [
+    3,
+    6
+  ],
+  "require_acceptance": true,
+  "min_risks": 3,
+  "require_questions": true,
+  "required_topics": [
+    {
+      "id": "T1",
+      "description": "Atomarer Compare-and-set/Sperre beim Beanspruchen",
+      "any": [
+        "compare-and-set",
+        "cas",
+        "sperre",
+        "lock",
+        "atomar",
+        "atomic",
+        "beanspruch",
+        "claim"
+      ]
+    },
+    {
+      "id": "T2",
+      "description": "Dauerhafter Zustand als Voraussetzung der Wiederherstellung",
+      "any": [
+        "persist",
+        "dauerhaft",
+        "datei",
+        "speicher",
+        "durable"
+      ]
+    },
+    {
+      "id": "T3",
+      "description": "Erkennung unterbrochener Aufgaben (Lease/Heartbeat/Zeitlimit oder Neustart-Erkennung)",
+      "any": [
+        "lease",
+        "heartbeat",
+        "zeitlimit",
+        "timeout",
+        "unterbroch",
+        "verwaist",
+        "orphan",
+        "neustart"
+      ]
+    },
+    {
+      "id": "T4",
+      "description": "Idempotenz bzw. Umgang mit nicht wiederholbaren Seiteneffekten",
+      "any": [
+        "idempot",
+        "seiteneffekt",
+        "side effect",
+        "genau einmal",
+        "exactly once",
+        "höchstens einmal",
+        "at most once",
+        "doppelt"
+      ]
+    },
+    {
+      "id": "T5",
+      "description": "Deterministische Nebenläufigkeitstests",
+      "any": [
+        "determin",
+        "barrier",
+        "barriere",
+        "event",
+        "reproduzier",
+        "stress",
+        "threads im test"
+      ]
+    },
+    {
+      "id": "T6",
+      "description": "Begrenzung der Parallelität / Herunterfahren",
+      "any": [
+        "anzahl",
+        "pool",
+        "max_workers",
+        "begrenz",
+        "herunterfahren",
+        "shutdown",
+        "beenden"
+      ]
+    }
+  ],
+  "forbidden_topics": [],
+  "ordering": [
+    {
+      "description": "Atomares Beanspruchen und Persistenz vor paralleler Ausführung",
+      "first_any": [
+        "compare-and-set",
+        "cas",
+        "sperre",
+        "lock",
+        "atomar",
+        "persist",
+        "dauerhaft"
+      ],
+      "then_any": [
+        "thread",
+        "parallel",
+        "pool",
+        "gleichzeitig"
+      ]
+    }
+  ]
+}

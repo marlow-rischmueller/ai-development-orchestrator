@@ -1,0 +1,12 @@
+{
+  "id": "R-H1-race-and-swallow",
+  "suite_version": "1.0",
+  "role": "reviewer",
+  "difficulty": "hard",
+  "kind": "task",
+  "title": "Review: Mehrere Worker-Threads und robuste Fehlerbehandlung",
+  "fixture": "minitask",
+  "skills": ["Race Conditions", "verschluckte Fehler", "Zustandskonsistenz"],
+  "objective": {"known_defects": "reference/known_defects.json"},
+  "timeout_seconds": 1200
+}

@@ -1,0 +1,60 @@
+{
+  "task_count": [
+    1,
+    2
+  ],
+  "require_acceptance": true,
+  "min_risks": 0,
+  "require_questions": false,
+  "required_topics": [
+    {
+      "id": "T1",
+      "description": "Einheit d = 86400 s, Kombinationen",
+      "any": [
+        "86400",
+        "86 400",
+        "1d12h",
+        "einheit d",
+        "'d'",
+        "\"d\"",
+        "tage",
+        "days"
+      ]
+    },
+    {
+      "id": "T2",
+      "description": "Bisherige Angaben bleiben gültig (Kompatibilität)",
+      "any": [
+        "bisherig",
+        "kompatib",
+        "unverändert",
+        "weiterhin",
+        "regression",
+        "bestehende"
+      ]
+    },
+    {
+      "id": "T3",
+      "description": "Grenze für zu große Werte bzw. 0 ablehnen konkret festgelegt",
+      "any": [
+        "obergrenze",
+        "maximal",
+        "maximum",
+        "höchstens",
+        "grenze",
+        "limit",
+        "0s",
+        "null"
+      ]
+    },
+    {
+      "id": "T4",
+      "description": "Tests",
+      "any": [
+        "test"
+      ]
+    }
+  ],
+  "forbidden_topics": [],
+  "ordering": []
+}

@@ -1,0 +1,389 @@
+"""Command line of the benchmark (``python -m aidobench <command>`` from benchmarks/ollama).
+
+validate   check all task definitions (no network)
+prepare    render every prompt and schema into a run directory (no network)
+inventory  list the server's models with details (network, no generation)
+run        call the models (network; needs --endpoint and --confirm-model-calls)
+score      objective scoring of all answers of a run (local tests, no network)
+blind      anonymized packages for the two independent evaluators
+aggregate  combine objective scores, evaluations and timings into a summary
+
+Raw files are written once: an existing result directory is never overwritten.
+"""
+
+from __future__ import annotations
+
+import argparse
+import datetime as dt
+import difflib
+import json
+import random
+import re
+import sys
+import tempfile
+from pathlib import Path
+from typing import Any
+
+from aidobench import SUITE_VERSION
+from aidobench.aggregate import recommendation_text, summarize
+from aidobench.ollama_client import (
+    OllamaClient,
+    OllamaError,
+    OllamaUnavailable,
+    Transport,
+    is_cloud_model,
+)
+from aidobench.prompts import EDITABLE, render
+from aidobench.protocol import apply_edits
+from aidobench.scoring import parse_answer, score
+from aidobench.suite import Task, load_tasks, materialize, problems, project_files, suite_digest
+
+DEFAULT_OPTIONS = {"num_ctx": 32768, "temperature": 0.2, "top_p": 0.9}
+# Tests inject a fake transport here; None = real HTTP (urllib, no system proxy).
+TRANSPORT: Transport | None = None
+
+
+def _now() -> str:
+    return dt.datetime.now(dt.UTC).isoformat(timespec="milliseconds")
+
+
+def _slug(text: str) -> str:
+    return re.sub(r"[^A-Za-z0-9._-]+", "_", text).strip("_")
+
+
+def _write_new(path: Path, text: str) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with path.open("x", encoding="utf-8", newline="\n") as handle:  # never overwrite raw data
+        handle.write(text)
+
+
+def _dump(data: Any) -> str:
+    return json.dumps(data, ensure_ascii=False, indent=2) + "\n"
+
+
+def _select(tasks: list[Task], ids: str | None) -> list[Task]:
+    if not ids:
+        return tasks
+    wanted = set(ids.split(","))
+    return [t for t in tasks if t.id in wanted]
+
+
+def cmd_validate(_: argparse.Namespace) -> int:
+    tasks = load_tasks()
+    bad = {t.id: problems(t) for t in tasks if problems(t)}
+    counts: dict[str, int] = {}
+    for t in tasks:
+        counts[f"{t.role}/{t.difficulty}"] = counts.get(f"{t.role}/{t.difficulty}", 0) + 1
+    print(_dump({"tasks": len(tasks), "cells": counts, "problems": bad, "digest": suite_digest()}))
+    return 1 if bad else 0
+
+
+def cmd_prepare(args: argparse.Namespace) -> int:
+    out = Path(args.out)
+    for task in _select(load_tasks(), args.tasks):
+        prompt, schema = render(task, numbered_files=args.numbered_files)
+        base = out / "prompts" / task.id
+        _write_new(base / "prompt.md", prompt)
+        _write_new(base / "schema.json", _dump(schema))
+        _write_new(base / "task.json", _dump(task.spec))
+    _write_new(
+        out / "prepared.json",
+        _dump({"suite_version": SUITE_VERSION, "suite_digest": suite_digest(), "at": _now()}),
+    )
+    print(f"prompts written to {out / 'prompts'}")
+    return 0
+
+
+def cmd_inventory(args: argparse.Namespace) -> int:
+    client = OllamaClient(args.endpoint, transport=TRANSPORT, timeout=60)
+    models = client.models()
+    details = {}
+    for entry in models:
+        name = entry.get("name") or entry.get("model")
+        info = client.show(str(name))
+        details[str(name)] = {
+            "cloud": is_cloud_model(entry, info),
+            "digest": entry.get("digest"),
+            "size": entry.get("size"),
+            "details": info.get("details"),
+            "capabilities": info.get("capabilities"),
+            "parameters": info.get("parameters"),
+            "model_info_context_length": next(
+                (
+                    v
+                    for k, v in (info.get("model_info") or {}).items()
+                    if k.endswith("context_length")
+                ),
+                None,
+            ),
+        }
+    report = {
+        "endpoint": client.endpoint,
+        "version": client.version(),
+        "at": _now(),
+        "models": details,
+    }
+    if args.out:
+        _write_new(
+            Path(args.out) / "environment" / f"inventory-{_slug(_now())}.json", _dump(report)
+        )
+    print(_dump(report))
+    return 0
+
+
+def cmd_run(args: argparse.Namespace) -> int:
+    if not args.confirm_model_calls:
+        print("refusing: model calls need --confirm-model-calls", file=sys.stderr)
+        return 2
+    client = OllamaClient(args.endpoint, transport=TRANSPORT)
+    out = Path(args.out)
+    tasks = _select(load_tasks(), args.tasks)
+    options = {**DEFAULT_OPTIONS, **json.loads(args.options or "{}")}
+    inventory = {str(m.get("name") or m.get("model")): m for m in client.models()}
+    run_meta = {
+        "suite_version": SUITE_VERSION,
+        "suite_digest": suite_digest(),
+        "endpoint": client.endpoint,
+        "ollama_version": client.version(),
+        "options": options,
+        "repetitions": args.repetitions,
+        "started_at": _now(),
+        "hardware_note": args.hardware_note,
+    }
+    _write_new(out / "runs" / f"run-{_slug(run_meta['started_at'])}.json", _dump(run_meta))
+    for model in args.models.split(","):
+        entry = inventory.get(model)
+        if entry is None:
+            print(f"skipping {model}: not installed on the server", file=sys.stderr)
+            continue
+        details = client.show(model)
+        if is_cloud_model(entry, details):
+            print(f"skipping {model}: cloud model (not local)", file=sys.stderr)
+            continue
+        _write_new(
+            out / "environment" / _slug(model) / f"show-{_slug(_now())}.json",
+            _dump({"tags_entry": entry, "show": details}),
+        )
+        for loaded in client.loaded():  # cold start for the first call of every model
+            client.unload(str(loaded.get("name") or loaded.get("model")))
+        order = [(t, r) for r in range(1, args.repetitions + 1) for t in tasks]
+        # Same reproducible order for every model of this run (not security relevant).
+        random.Random(args.seed).shuffle(order)  # noqa: S311
+        first = True
+        for task, rep in order:
+            target = out / "results" / _slug(model) / task.id / f"r{rep}"
+            if target.exists():
+                continue  # resume an interrupted run without touching finished results
+            try:
+                _one(client, model, task, rep, options | {"seed": args.seed + rep}, target, first)
+            except OllamaUnavailable as exc:
+                print(f"server unavailable, stopping: {exc}", file=sys.stderr)
+                return 3
+            first = False
+    return 0
+
+
+def _one(
+    client: OllamaClient,
+    model: str,
+    task: Task,
+    rep: int,
+    options: dict[str, Any],
+    target: Path,
+    cold: bool,
+) -> None:
+    prompt, schema = render(task)
+    meta: dict[str, Any] = {
+        "test_id": f"{task.id}/{model}/r{rep}",
+        "task": task.id,
+        "role": task.role,
+        "difficulty": task.difficulty,
+        "kind": task.kind,
+        "model": model,
+        "repetition": rep,
+        "options": options,
+        "cold_start": cold,
+        "suite_version": SUITE_VERSION,
+        "started_at": _now(),
+    }
+    _write_new(target / "prompt.md", prompt)
+    before = client.loaded()
+    started = dt.datetime.now(dt.UTC)
+    try:
+        request, result = client.chat(model, prompt, schema=schema, options=options)
+    except OllamaUnavailable:
+        raise
+    except OllamaError as exc:
+        meta.update(finished_at=_now(), status="error", error=str(exc))
+        _write_new(target / "meta.json", _dump(meta))
+        return
+    wall = (dt.datetime.now(dt.UTC) - started).total_seconds()
+    after = client.loaded()
+    _write_new(target / "request.json", _dump(request))
+    _write_new(target / "response.raw.json", _dump(result.raw))
+    _write_new(target / "output.md", result.content)
+    if result.thinking:
+        _write_new(target / "thinking.md", result.thinking)
+    meta.update(
+        finished_at=_now(),
+        wall_seconds=round(wall, 3),
+        status="complete" if result.complete else "truncated",
+        done_reason=result.done_reason,
+        timings=result.timings,
+        loaded_before=before,
+        loaded_after=after,
+    )
+    _write_new(target / "meta.json", _dump(meta))
+
+
+def _results(run: Path) -> list[tuple[Task, Path, dict[str, Any]]]:
+    tasks = {t.id: t for t in load_tasks()}
+    found = []
+    for meta_path in sorted(run.glob("results/*/*/r*/meta.json")):
+        meta = json.loads(meta_path.read_text(encoding="utf-8"))
+        if meta["task"] in tasks:
+            found.append((tasks[meta["task"]], meta_path.parent, meta))
+    return found
+
+
+def cmd_score(args: argparse.Namespace) -> int:
+    for task, folder, meta in _results(Path(args.run)):
+        if (folder / "objective.json").exists() or meta.get("status") == "error":
+            continue
+        output = (folder / "output.md").read_text(encoding="utf-8")
+        objective = score(task, output)
+        if meta.get("status") == "truncated":
+            objective.update(passed=False, severe=True, reason="answer truncated")
+        _write_new(folder / "objective.json", _dump(objective))
+        if task.role == "worker":
+            _write_new(folder / "changes.diff", worker_diff(task, output))
+    return 0
+
+
+def worker_diff(task: Task, output: str) -> str:
+    answer, _ = parse_answer(output)
+    with tempfile.TemporaryDirectory() as tmp:
+        before = project_files(materialize(task, Path(tmp) / "a"))
+        root = materialize(task, Path(tmp) / "b")
+        if answer:
+            apply_edits(answer, root, EDITABLE, ["pyproject.toml"])
+        after = project_files(root)
+    lines: list[str] = []
+    for path in sorted(set(before) | set(after)):
+        lines += difflib.unified_diff(
+            before.get(path, "").splitlines(keepends=True),
+            after.get(path, "").splitlines(keepends=True),
+            fromfile=f"a/{path}",
+            tofile=f"b/{path}",
+        )
+    return "".join(lines)
+
+
+def cmd_blind(args: argparse.Namespace) -> int:
+    run = Path(args.run)
+    items = _results(run)
+    codes = list(range(1, len(items) + 1))
+    random.Random(args.seed).shuffle(codes)  # noqa: S311 - anonymous order, not a secret
+    mapping = {}
+    for (task, folder, _meta), number in zip(items, codes, strict=True):
+        code = f"B{number:03d}"
+        mapping[code] = str(folder.relative_to(run).as_posix())
+        base = run / "blind" / code
+        _write_new(base / "task.md", task.statement)
+        _write_new(base / "prompt.md", (folder / "prompt.md").read_text(encoding="utf-8"))
+        output = folder / "output.md"
+        _write_new(
+            base / "output.md", output.read_text(encoding="utf-8") if output.exists() else ""
+        )
+        if (folder / "changes.diff").exists():
+            _write_new(base / "changes.diff", (folder / "changes.diff").read_text(encoding="utf-8"))
+        _write_new(
+            base / "info.json",
+            _dump({"code": code, "role": task.role, "difficulty": task.difficulty}),
+        )
+    _write_new(run / "blind_mapping.json", _dump(mapping))  # keep away from the evaluators
+    print(f"{len(mapping)} blind packages in {run / 'blind'}")
+    return 0
+
+
+def _evaluation(run: Path, evaluator: str, code: str | None) -> float | None:
+    if code is None:
+        return None
+    path = run / "evaluations" / evaluator / f"{code}.json"
+    if not path.exists():
+        return None
+    return float(json.loads(path.read_text(encoding="utf-8"))["overall"])
+
+
+def cmd_aggregate(args: argparse.Namespace) -> int:
+    run = Path(args.run)
+    mapping_path = run / "blind_mapping.json"
+    reverse = {}
+    if mapping_path.exists():
+        reverse = {v: k for k, v in json.loads(mapping_path.read_text(encoding="utf-8")).items()}
+    rows = []
+    for task, folder, meta in _results(run):
+        objective_path = folder / "objective.json"
+        objective = (
+            json.loads(objective_path.read_text(encoding="utf-8"))
+            if objective_path.exists()
+            else {"score": 0, "passed": False, "severe": True}
+        )
+        code = reverse.get(folder.relative_to(run).as_posix())
+        rows.append(
+            {
+                "model": meta["model"],
+                "role": task.role,
+                "difficulty": task.difficulty,
+                "task": task.id,
+                "objective": objective,
+                "claude": _evaluation(run, "claude", code),
+                "codex": _evaluation(run, "codex", code),
+                "error": meta.get("error"),
+                "wall_seconds": meta.get("wall_seconds"),
+                "tokens_per_second": (meta.get("timings") or {}).get("tokens_per_second"),
+                "security_relevant": bool(task.spec["objective"].get("security_relevant")),
+            }
+        )
+    summary = summarize(rows)
+    lines = ["# Benchmark-Zusammenfassung", "", f"Erzeugt {_now()} aus {len(rows)} Läufen.", ""]
+    for cell in summary["cells"]:
+        lines.append(f"- **{cell['model']}** – {recommendation_text(cell)}")
+    target = run / "aggregate" / f"summary-{_slug(_now())}"
+    _write_new(target.with_suffix(".json"), _dump(summary))
+    _write_new(target.with_suffix(".md"), "\n".join(lines) + "\n")
+    print(f"summary written to {target}.md")
+    return 0
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(prog="aidobench", description=__doc__.splitlines()[0])
+    sub = parser.add_subparsers(dest="command", required=True)
+    sub.add_parser("validate").set_defaults(func=cmd_validate)
+    p = sub.add_parser("prepare")
+    p.add_argument("--out", required=True)
+    p.add_argument("--tasks")
+    p.add_argument("--numbered-files", action="store_true")
+    p.set_defaults(func=cmd_prepare)
+    p = sub.add_parser("inventory")
+    p.add_argument("--endpoint", required=True)
+    p.add_argument("--out")
+    p.set_defaults(func=cmd_inventory)
+    p = sub.add_parser("run")
+    p.add_argument("--endpoint", required=True)
+    p.add_argument("--models", required=True)
+    p.add_argument("--out", required=True)
+    p.add_argument("--tasks")
+    p.add_argument("--repetitions", type=int, default=3)
+    p.add_argument("--seed", type=int, default=20261029)
+    p.add_argument("--options", help="JSON object merged into the Ollama options")
+    p.add_argument("--hardware-note", default="")
+    p.add_argument("--confirm-model-calls", action="store_true")
+    p.set_defaults(func=cmd_run)
+    for name, func in (("score", cmd_score), ("blind", cmd_blind), ("aggregate", cmd_aggregate)):
+        p = sub.add_parser(name)
+        p.add_argument("--run", required=True)
+        p.add_argument("--seed", type=int, default=7)
+        p.set_defaults(func=func)
+    args = parser.parse_args(argv)
+    return int(args.func(args))
