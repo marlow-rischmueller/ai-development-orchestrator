@@ -15,7 +15,8 @@ lokalen, nicht versionierten Konfiguration `%LOCALAPPDATA%\AIDO\ollama-bench\aid
 | GUI/CLI | Anbieterwahl „Ollama (lokal)“ mit Profilen, Statuskarte (Server, Modelle, GPU laut Server, Eignung), Projektschalter; `aido ollama status`, `aido ollama import-assessments` |
 | Benchmark-Harness | Protokoll 2.0 (Einmal-Regel, A/B disjunkt, GPU-Gate, adaptive Stufen), blind/handoff/export |
 | Live-Benchmark | läuft (Kampagne `live-20261029b`), Details unten und in [LIVE_BENCHMARK_STATUS.md](LIVE_BENCHMARK_STATUS.md) |
-| Unabhängiger Codex-Review | Runde 1 auf `29d4ada`: **CHANGES_REQUESTED** (5 high, 9 medium) → alle in `72b0c03` behoben; Runde 2 auf `72b0c03` läuft (`docs/evidence/ollama-impl-20261029/`) |
+| Unabhängiger Codex-Review | Runde 1 (`29d4ada`): CHANGES_REQUESTED (5 high, 9 medium) → `72b0c03`; Runde 2 (`72b0c03`): CHANGES_REQUESTED (7/14 behoben, 7 teilweise; R2-1 high, R2-2…R2-8 medium) → `7500706`; Runde 3 auf `7500706` läuft (`docs/evidence/ollama-impl-20261029/`) |
+| Audit Live-Fälle (alte Harness) | 29.10. 17:40: 99 Fälle, **keine** Residenz-Auffälligkeit (Digest allein, Kontext = Profil, `size_vram == size`), **keine** Stufe ohne vollständig bewertete Vorstufe; Wiederholung nach Kampagnenende |
 | Laufender Stand für den Nutzer | `AKTUELLER_STAND.md` im externen Ergebnisordner (Wurzel und Kampagnenordner), alle 10 min ersetzt durch `%LOCALAPPDATA%\AIDO\ollama-bench\update-status.ps1` (Worktree `C:\Users\Darts\aost` @ `148c266`); Stopp: Datei `STOP-STATUS` neben dem Skript |
 | Sandbox | **BLOCKED** (Codex CLI 0.165.0), Worker-Testausführung/-Bewertung offen |
 

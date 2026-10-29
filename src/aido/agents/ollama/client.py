@@ -95,9 +95,12 @@ def http_transport(
     read_timeout: float,
     cancel: threading.Event | None,
 ) -> tuple[int, bytes]:
-    """One request over a direct connection (no proxy); cancel closes the connection."""
-    # One deadline for the whole exchange, connection included; a server trickling bytes
-    # cannot extend it.
+    """One request over a direct connection (no proxy) within one deadline.
+
+    Name resolution, connection, sending and the answer run in a worker thread; the caller
+    watches the deadline and the cancel event and closes the connection when either fires. A
+    result that arrives after the deadline is not used.
+    """
     deadline = time.monotonic() + read_timeout
     parts = urllib.parse.urlsplit(url)
     factory = http.client.HTTPSConnection if parts.scheme == "https" else http.client.HTTPConnection
@@ -105,17 +108,19 @@ def http_transport(
         parts.hostname or "", parts.port, timeout=max(0.1, min(connect_timeout, read_timeout))
     )
     target = parts.path + (f"?{parts.query}" if parts.query else "")
-    try:
-        connection.connect()
-    except (OSError, http.client.HTTPException) as exc:
-        connection.close()
-        raise OllamaUnavailable(f"{parts.hostname}:{parts.port}: {exc}") from exc
-    if connection.sock is not None:
-        connection.sock.settimeout(max(0.1, deadline - time.monotonic()))
     outcome: dict[str, Any] = {}
 
     def exchange() -> None:
         try:
+            try:
+                connection.connect()
+            except (OSError, http.client.HTTPException) as exc:
+                outcome["connect_error"] = exc
+                return
+            if time.monotonic() >= deadline:
+                return  # nothing is sent once the time is up
+            if connection.sock is not None:
+                connection.sock.settimeout(max(0.1, deadline - time.monotonic()))
             connection.request(
                 method, target, body=body, headers={"Content-Type": "application/json"}
             )
@@ -131,14 +136,19 @@ def http_transport(
             worker.join(0.2)
             if cancel is not None and cancel.is_set():
                 _close(connection)
-                worker.join(5)
+                worker.join(0.5)  # a hanging resolver or connect is abandoned
                 raise OllamaCancelled("request cancelled")
             if time.monotonic() > deadline and worker.is_alive():
                 _close(connection)
-                worker.join(5)
+                worker.join(0.5)  # a hanging resolver or connect is abandoned
                 raise OllamaTimeout(f"no complete answer within {read_timeout:.0f}s")
     finally:
         _close(connection)
+    if "connect_error" in outcome:
+        error = outcome["connect_error"]
+        raise OllamaUnavailable(f"{parts.hostname}:{parts.port}: {error}") from error
+    if time.monotonic() > deadline:
+        raise OllamaTimeout(f"no complete answer within {read_timeout:.0f}s")
     if "result" in outcome:
         return outcome["result"]  # type: ignore[no-any-return]
     error = outcome.get("error")
@@ -146,7 +156,7 @@ def http_transport(
         raise OllamaTimeout(f"no answer within {read_timeout:.0f}s") from error
     if isinstance(error, OSError | http.client.HTTPException):
         raise OllamaUnavailable(f"connection lost: {error}") from error
-    raise OllamaError(f"request failed: {error}")
+    raise OllamaTimeout(f"no complete answer within {read_timeout:.0f}s")
 
 
 def _close(connection: http.client.HTTPConnection) -> None:

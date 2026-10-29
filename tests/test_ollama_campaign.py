@@ -574,7 +574,7 @@ def test_a_second_runner_on_the_same_computer_is_refused(env: Any) -> None:
 
     fake = FakeOllama(two_models())
     env.init(fake)
-    held = runner_lock("http://192.0.2.10:11434", env.root / "locks")
+    held = runner_lock(env.root / "locks")
     try:
         assert env.run(fake) == 6
         assert not fake.chats

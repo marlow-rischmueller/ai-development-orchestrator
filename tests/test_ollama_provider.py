@@ -784,3 +784,50 @@ def test_one_deadline_covers_model_check_and_the_request(tmp_path: Path) -> None
     request = _review_request(tmp_path, timeout_seconds=2.0)
     OllamaReviewer(CONFIG, transport=slow).review(request)
     assert slow_calls[-1] < 1.0  # the chat got only what was left of the 2 s
+
+
+def test_shell_style_and_crlf_credential_lines_are_refused() -> None:
+    assert contains_secret("export DB_PASSWORD=ordinary-private-password;")
+    assert contains_secret("DB_PASSWORD=ordinary-private-password\r\nX=1")
+    assert not contains_secret('password = os.environ["X"];')
+
+
+def test_a_slow_connection_cannot_extend_the_deadline(monkeypatch: pytest.MonkeyPatch) -> None:
+    import http.client
+    import time as _time
+
+    from aido.agents.ollama.client import OllamaTimeout, http_transport
+
+    def slow_connect(self: Any) -> None:
+        _time.sleep(3.0)  # e.g. slow name resolution; nothing may be sent afterwards
+
+    sent: list[bool] = []
+    monkeypatch.setattr(http.client.HTTPConnection, "connect", slow_connect)
+    monkeypatch.setattr(http.client.HTTPConnection, "request", lambda *a, **k: sent.append(True))
+    started = _time.monotonic()
+    with pytest.raises(OllamaTimeout):
+        http_transport("POST", "http://10.0.0.9:11434/api/chat", b"{}", 5, 1.0, None)
+    assert _time.monotonic() - started < 2.5 and not sent
+    _time.sleep(1.2)
+    assert not sent  # the abandoned worker did not send after the deadline
+
+
+def test_importing_assessments_respects_update_coordination(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from typer.testing import CliRunner
+
+    from aido.cli import app
+    from aido.updater.launcher import CoordinationError, DataGate
+
+    monkeypatch.setenv("AIDO_HOME", str(tmp_path / "home"))
+    assess(tmp_path)
+    source = tmp_path / "assessment-source.json"
+
+    def blocked(self: Any, **_: Any) -> Any:
+        raise CoordinationError("Ein AIDO-Update läuft. Änderungen sind gesperrt.")
+
+    monkeypatch.setattr(DataGate, "operation", blocked)
+    result = CliRunner().invoke(app, ["ollama", "import-assessments", str(source)])
+    assert result.exit_code == 1 and "gesperrt" in result.output
+    assert not (tmp_path / "home" / "ollama-assessments.json").exists()

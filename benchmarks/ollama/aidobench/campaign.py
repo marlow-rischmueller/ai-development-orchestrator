@@ -405,9 +405,9 @@ class Runner:
         if self.plan.get("harness_digest") != harness_digest():
             self.log("refusing: the harness differs from the frozen plan (start a new campaign)")
             return 5
-        lock = runner_lock(self.client.endpoint, self.lock_folder)
+        lock = runner_lock(self.lock_folder)
         if lock is None:
-            self.log("refusing: another benchmark runner uses this GPU server")
+            self.log("refusing: another benchmark runner is active on this computer")
             return 6
         try:
             return self._run_locked()
@@ -713,17 +713,16 @@ def lock_dir() -> Path:
     return Path(base) / "AIDO" / "ollama-bench" / "locks"
 
 
-def runner_lock(endpoint: str, folder: Path | None = None) -> Any:
-    """Exclusive OS lock for one GPU server on this computer (None if another runner holds it).
+def runner_lock(folder: Path | None = None) -> Any:
+    """Exclusive OS lock: one benchmark runner per computer (None if another one holds it).
 
-    The lock is named after the server endpoint, so runners with different campaigns or
-    spool folders still cannot load models on the same GPU at the same time. Runners on
+    Independent of campaign, spool folder and how the endpoint is written, so two runners
+    can never load models on the same GPU at the same time from this computer. Runners on
     other computers are not covered (documented).
     """
     target = folder or lock_dir()
     target.mkdir(parents=True, exist_ok=True)
-    name = hashlib.sha256(endpoint.encode()).hexdigest()[:16]
-    handle = (target / f"server-{name}.lock").open("a+b")
+    handle = (target / "runner.lock").open("a+b")
     try:
         if sys.platform == "win32":
             import msvcrt

@@ -59,10 +59,15 @@ def ollama_import_assessments(
 ) -> None:
     """Replace the stored suitability assessments with a validated benchmark export."""
     from aido.agents.ollama.assessments import AssessmentError, import_file
+    from aido.updater.launcher import CoordinationError, DataGate
 
+    data_dir = default_paths().data_dir
     try:
-        count = import_file(source, default_paths().data_dir)
-    except (AssessmentError, ValueError, OSError) as exc:
+        data_dir.mkdir(parents=True, exist_ok=True)
+        # Like every write to the data directory: refused during an update/restore.
+        with DataGate(data_dir).operation():
+            count = import_file(source, data_dir)
+    except (AssessmentError, CoordinationError, ValueError, OSError) as exc:
         typer.echo(f"Error: {exc}", err=True)
         raise typer.Exit(code=1) from None
     typer.echo(f"{count} assessments imported")
