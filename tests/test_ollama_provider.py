@@ -1142,3 +1142,27 @@ def test_review_13_forms_lose_every_fragment(tmp_path: Path) -> None:
     for number in range(71, 76):
         assert f"pw{number}" not in sent, number
     assert "+const t: Promise<AccessToken> = load();" in sent and "+next: 1" in sent
+
+
+def test_review_14_forms_lose_every_fragment(tmp_path: Path) -> None:
+    lines = [
+        '+<add key="ClearTextPassword" value="first>gtpw81" />',
+        "+<root>text<password>mixedpw82</password></root>",
+        '+<property name="password">',
+        "+  <value>springpw83</value>",
+        "+</property>",
+        "+password: &db_password 'it''s",
+        "+  aposp84'",
+        "+const t: Promise<AccessToken> = load();",
+        "+<password>",
+        "+  excerptpw85",
+    ]
+    server = FakeServer()
+    OllamaReviewer(CONFIG, transport=server).review(
+        _review_request(tmp_path, diff="\n".join(["@@ -0,0 +1,10 @@", *lines]))
+    )
+    sent = server.chats[-1]["messages"][0]["content"]
+    for secret in ("gtpw81", "mixedpw82", "springpw83", "aposp84", "excerptpw85"):
+        assert secret not in sent, secret
+    assert "+const t: Promise<AccessToken> = load();" in sent
+    assert scrub("SELECT 'it''s' FROM t;") == ("SELECT 'it''s' FROM t;", 0)

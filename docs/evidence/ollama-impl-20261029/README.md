@@ -20,6 +20,7 @@ Branch `feat/ollama-integration-20261029`, Basis `8b1fdf5`. Status und Testläuf
 | `review-request-11.md` | `codex-review-11-2da2b3f.md` | CHANGES_REQUESTED: R8-4, R9-2, R10-2 behoben; R11-1 (Token-Sammlungen), R11-2 (Leerzeichen in Index-Klammern), R11-3 (.netrc account); sonst kein Blocker (erster Start scheiterte am Codex-Abo-Limit, nach Reset wiederholt) | Folgecommit |
 | `review-request-12.md` | `codex-review-12-5ebe7b7.md` | CHANGES_REQUESTED: R10-1, R10-3, R10-4, R11-1…R11-3 behoben; R12-1 (Token-Ausnahme), R12-2 (YAML-Anker/-Tags), R12-3 (XML-Felder); sonst kein Blocker | Folgecommit |
 | `review-request-13.md` | `codex-review-13-5e11314.md` | CHANGES_REQUESTED: R9-1, R12-1 behoben; R13-1 (YAML-Eigenschaften vor Anführungszeichen), R13-2 (XML-Attributreihenfolge/mehrzeilige Tags); sonst kein Blocker | Folgecommit: XML-Durchgang über den ganzen Text |
+| `review-request-14.md` | `codex-review-14-03c0700.md` | CHANGES_REQUESTED: R12-2, R13-1 behoben; R14-1 (XML-Tag-Grenzen), R14-2 (Kindwerte/unvollständige Ausschnitte), R14-3 (YAML ''); sonst kein Blocker | Folgecommit |
 
 In beiden Berichten wurden nachträglich nur Leerzeichen am Zeilenende entfernt
 (`git diff --check`); der Inhalt ist unverändert.

@@ -145,8 +145,9 @@ _SPACED_CREDENTIAL = (
 # whose attribute values is a credential name (<password>, key="ClearTextPassword"). Its
 # attributes go, and for a credential-named element everything up to the closing tag.
 _XML_TAG = re.compile(
-    # not right after an identifier: List<Token> / Promise<AccessToken> are generic types
-    r"(?<![A-Za-z0-9_$])<(?P<tag>[A-Za-z_][A-Za-z0-9_.:-]*)(?P<attrs>(?:\s[^<>]*?)?)(?P<close>/?)>",
+    # attribute values are skipped as a whole, so a ">" inside quotes does not end the tag
+    r"<(?P<tag>[A-Za-z_][A-Za-z0-9_.:-]*)"
+    r"(?P<attrs>(?:\s(?:[^<>\"']|\"[^\"]*\"|'[^']*')*?)?)(?P<close>/?)>",
     re.DOTALL,
 )
 _XML_ATTR_VALUE = re.compile(r"""=\s*(["'])(?P<value>[^"'<>]*)\1""")
@@ -198,6 +199,8 @@ def _scan(text: str, quote: str | None, depth: int) -> tuple[str | None, int]:
         if quote is not None:
             if char == "\\":
                 index += 2
+            elif quote == "'" and text.startswith("''", index):
+                index += 2  # YAML/SQL: a doubled apostrophe is one apostrophe in the string
             elif text.startswith(quote, index):
                 index += len(quote)
                 quote = None
@@ -254,24 +257,49 @@ def _scrub_xml(text: str) -> tuple[str, int]:
         name = tag.group("tag")
         named = _is_credential_name(name)
         values = [m.group("value") for m in _XML_ATTR_VALUE.finditer(tag.group("attrs"))]
-        if not (named or any(_is_credential_name(v) for v in values)):
+        owned = named or any(_is_credential_name(v) for v in values)
+        closing = re.compile(rf"</{re.escape(name)}\s*>", re.IGNORECASE)
+        end = None if tag.group("close") else closing.search(text, tag.end())
+        # Right after an identifier and never closed: a generic type such as List<Token>.
+        generic = (
+            tag.start() > 0
+            and (text[tag.start() - 1].isalnum() or text[tag.start() - 1] in "_$")
+            and end is None
+        )
+        if not owned or generic:
             parts.append(text[position : tag.end()])
             position = tag.end()
             continue
         count += 1
         parts.append(f"{text[position : tag.start()]}<{name} {REMOVED}{tag.group('close')}>")
         position = tag.end()
-        if named and not tag.group("close"):
-            end = re.compile(rf"</{re.escape(name)}\s*>", re.IGNORECASE).search(text, position)
-            if end is None:  # not closed in this text: the rest of this line goes
-                newline = text.find("\n", position)
-                parts.append(REMOVED)
-                position = len(text) if newline < 0 else newline
-            else:
-                parts.append(f"{REMOVED}</{name}>")
-                position = end.end()
+        if tag.group("close"):
+            continue
+        # The element's whole content belongs to the credential - also child elements such
+        # as <property name="password"><value>...</value></property>.
+        if end is not None:
+            parts.append(f"{REMOVED}</{name}>")
+            position = end.end()
+        else:  # not closed in this excerpt: the deeper indented / following content goes
+            position = _excerpt_end(text, tag.start(), tag.end())
+            parts.append(REMOVED)
     parts.append(text[position:])
     return "".join(parts), count
+
+
+def _excerpt_end(text: str, start: int, after: int) -> int:
+    """End of an unclosed element's content: the next line that starts a sibling or parent
+    (a tag at the same or a lower indentation), else the end of the text."""
+    line_start = text.rfind("\n", 0, start) + 1
+    base = _indent(_content(text[line_start:start]))
+    position = text.find("\n", after)
+    while position >= 0:
+        next_end = text.find("\n", position + 1)
+        line = _content(text[position + 1 : next_end if next_end >= 0 else len(text)])
+        if line.strip().startswith("<") and _indent(line) <= base:
+            return position
+        position = next_end
+    return len(text)
 
 
 def _scrub_assignments(text: str) -> tuple[str, int]:
