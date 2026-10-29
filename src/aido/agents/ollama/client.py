@@ -125,8 +125,13 @@ def http_transport(
                 or time.monotonic() >= deadline
             ):
                 return  # nothing is sent once the caller gave up or the time is up
+            # Never reconnect on its own: once the caller closes the socket (cancel or
+            # deadline), sending fails instead of opening a new connection.
+            connection.auto_open = 0
             if connection.sock is not None:
                 connection.sock.settimeout(max(0.1, deadline - time.monotonic()))
+            if abandoned.is_set() or connection.sock is None:
+                return
             connection.request(
                 method, target, body=body, headers={"Content-Type": "application/json"}
             )

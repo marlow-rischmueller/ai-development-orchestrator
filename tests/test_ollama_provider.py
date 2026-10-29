@@ -863,3 +863,44 @@ def test_a_cancelled_request_never_sends_after_returning(monkeypatch: pytest.Mon
     release.set()
     _time.sleep(0.5)
     assert not sent
+
+
+def test_windows_set_assignments_are_refused_but_keyword_arguments_are_not() -> None:
+    assert contains_secret('set "DB_PASSWORD=ordinary-private-password"')
+    assert contains_secret('set "DB_PASSWORD=ordinary-private-password" && python app.py')
+    assert contains_secret("set db_password=ordinary-private-password")
+    assert not contains_secret('set "DB_PASSWORD=%DB_PASSWORD%"')
+    assert not contains_secret("client = Client(api_key=settings.api_key)")
+    assert not contains_secret("connect(password=password_value)")
+    assert not contains_secret("API_KEY=settings.api_key")
+
+
+def test_a_closed_connection_is_never_reopened_to_send(monkeypatch: pytest.MonkeyPatch) -> None:
+    import http.client
+    import socket as _socket
+
+    from aido.agents.ollama.client import OllamaError, http_transport
+
+    reconnects: list[bool] = []
+
+    def connect(self: Any) -> None:
+        if getattr(self, "_connected_once", False):
+            reconnects.append(True)
+        self._connected_once = True
+        self.sock = _socket.socket()  # never connected; closed by the caller
+
+    def slow_settimeout(*_: Any) -> None:
+        cancel.set()  # the caller gives up right before the request is sent
+        import time as _time
+
+        _time.sleep(0.6)
+
+    cancel = threading.Event()
+    monkeypatch.setattr(http.client.HTTPConnection, "connect", connect)
+    monkeypatch.setattr(_socket.socket, "settimeout", slow_settimeout)
+    with pytest.raises(OllamaError):
+        http_transport("POST", "http://10.0.0.9:11434/api/chat", b"{}", 5, 30, cancel)
+    import time as _time
+
+    _time.sleep(1.0)
+    assert not reconnects

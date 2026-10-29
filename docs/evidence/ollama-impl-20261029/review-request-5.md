@@ -6,7 +6,7 @@ the network, start any model, server or AIDO instance, or call paid APIs.
 
 ## Scope
 
-1. Verify the fixes of the open round-3 findings
+1. Verify the fixes of the open round-4 findings
    (`docs/evidence/ollama-impl-20261029/codex-review-4-606ab85.md`: R2-1 high, R4-1 medium) in
    `606ab85..HEAD` (`git diff 606ab85 HEAD`). For each state FIXED,
    PARTIALLY FIXED or NOT FIXED with evidence.

@@ -100,12 +100,34 @@ _ASSIGNED_SECRET = re.compile(
     + r"[^\s\"'#,;&|()\[\]{}]{8,}[ \t]*(?:(?:[;#|]|&&)[^\n]*)?$)",
     re.MULTILINE,
 )
-# Shell style without spaces around "=" (``export KEY=value && cmd``, ``KEY=value cmd``): the
-# value ends at whitespace or a shell separator, whatever follows.
+_NAMES = (
+    r"(?:PASSWORD|PASSWD|PWD|PASSPHRASE|SECRET|TOKEN|API_?KEY|PRIVATE_?KEY|CREDENTIALS?|"
+    r"ACCESS_?KEY)"
+)
+# A value that is not a reference: no $VAR/%VAR%/(...)/[...], no dotted identifier chain.
+_LITERAL = r"(?![\"'$%({\[])(?![A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)+(?:$|[\s;&|)]))"
+# Shell style (``export KEY=value && cmd``, ``KEY=value cmd``): environment names are upper
+# case and stand at the start of a command - unlike keyword arguments such as
+# ``Client(api_key=...)`` in program code.
 _SHELL_SECRET = re.compile(
-    r"(?i)(?:^|[\s;&|(])(?:export\s+|set\s+)?[A-Z0-9_]*(?:PASSWORD|PASSWD|PWD|PASSPHRASE|"
-    r"SECRET|TOKEN|API_?KEY|PRIVATE_?KEY|CREDENTIALS?|ACCESS_?KEY)[A-Z0-9_]*="
-    r"(?![\"'$%({\[])[^\s\"';&|()\[\]{}]{8,}(?=$|[\s;&|)])",
+    r"(?:^|[\s;&|])(?:export\s+)?[A-Z0-9_]*"
+    + _NAMES
+    + r"[A-Z0-9_]*="
+    + _LITERAL
+    + r"[^\s\"';&|()\[\]{}]{8,}(?=$|[\s;&|])",
+    re.MULTILINE,
+)
+# Windows cmd: ``set KEY=value`` and ``set "KEY=value"`` (names in any case).
+_CMD_SECRET = re.compile(
+    r"(?i)(?:^|[\s;&|(])set\s+(?:\"[A-Z0-9_]*"
+    + _NAMES
+    + r"[A-Z0-9_]*="
+    + _LITERAL
+    + r"[^\"\n]{6,}\"|[A-Z0-9_]*"
+    + _NAMES
+    + r"[A-Z0-9_]*="
+    + _LITERAL
+    + r"[^\s\"&|]{8,})",
     re.MULTILINE,
 )
 _URL_CREDENTIALS = re.compile(r"(?i)\b[a-z][a-z0-9+.-]*://[^\s/@:]+:[^\s/@]+@")
@@ -119,6 +141,7 @@ def contains_secret(text: str) -> bool:
         or bool(_PRIVATE_KEY.search(text))
         or bool(_ASSIGNED_SECRET.search(text))
         or bool(_SHELL_SECRET.search(text))
+        or bool(_CMD_SECRET.search(text))
         or bool(_URL_CREDENTIALS.search(text))
     )
 
