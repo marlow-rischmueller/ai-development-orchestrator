@@ -43,7 +43,7 @@ def evaluate_run_gate(
     branch_tip: str | None,
     tests: Sequence[TestRecord],
     reviews: Sequence[ReviewRecord],
-    binding_local_reviewers: frozenset[tuple[str, str]] = frozenset(),
+    binding_local_reviewers: frozenset[str] = frozenset(),
 ) -> GateDecision:
     """Apply the frozen run policy at both task approval and final transfer boundaries."""
     allowed = set(run.settings.review_check_ids)
@@ -83,7 +83,7 @@ def evaluate_gate(
     agent_mode: str,
     settings_version: int,
     required_checks: Sequence[str] = (),
-    binding_local_reviewers: frozenset[tuple[str, str]] = frozenset(),
+    binding_local_reviewers: frozenset[str] = frozenset(),
 ) -> GateDecision:
     if branch_tip != sha:
         return GateDecision(
@@ -132,7 +132,8 @@ def evaluate_gate(
         if local and review.verdict is Verdict.APPROVED and not blocking:
             # Local reviews are advisory: objections lead to corrections, an approval binds
             # only for an explicitly activated model version with a complete assessment.
-            if (review.observed_model, review.effort) not in binding_local_reviewers:
+            # observed_model = tag@digest/profile:fingerprint of the options used.
+            if review.observed_model not in binding_local_reviewers:
                 return GateDecision(
                     "blocked",
                     (

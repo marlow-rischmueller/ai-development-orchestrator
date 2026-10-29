@@ -25,6 +25,7 @@ from __future__ import annotations
 import datetime as dt
 import difflib
 import hashlib
+import os
 import re
 import secrets
 import sys
@@ -290,6 +291,7 @@ class Runner:
     cases_run: int = 0
     # Models whose load hung in this session: skipped until the next start of the runner.
     load_timeouts: set[str] = field(default_factory=set)
+    lock_folder: Path | None = None  # tests only; default: lock_dir()
 
     def __post_init__(self) -> None:
         self.tasks = {t.id: t for t in load_tasks()}
@@ -372,8 +374,19 @@ class Runner:
             return str(claim["case"])
         return self.case_rel(model, task_id)
 
+    def other_task_version(self, model: dict[str, Any], task_id: str) -> bool:
+        """The ledger holds this task for the model, but measured with another task version."""
+        claim = self.store.claim_of(model["digest"], task_id)
+        return isinstance(claim, dict) and claim.get("task_hash") != self.plan["task_hashes"].get(
+            task_id
+        )
+
     def verdict(self, model: dict[str, Any], task_id: str) -> dict[str, Any] | None:
-        found = self.store.read_json(f"{self.actual_case_rel(model, task_id)}/verdict.json")
+        rel = self.actual_case_rel(model, task_id)
+        if self.other_task_version(model, task_id):
+            # Never reused for this plan (and never sent again: the claim stays).
+            return {"status": "OTHER_TASK_VERSION", "passed": None, "case": rel}
+        found = self.store.read_json(f"{rel}/verdict.json")
         return found if isinstance(found, dict) else None
 
     def case_state(self, model: dict[str, Any], task_id: str) -> dict[str, Any]:
@@ -392,9 +405,9 @@ class Runner:
         if self.plan.get("harness_digest") != harness_digest():
             self.log("refusing: the harness differs from the frozen plan (start a new campaign)")
             return 5
-        lock = runner_lock(self.store.spool)
+        lock = runner_lock(self.client.endpoint, self.lock_folder)
         if lock is None:
-            self.log("refusing: another benchmark runner is active on this computer")
+            self.log("refusing: another benchmark runner uses this GPU server")
             return 6
         try:
             return self._run_locked()
@@ -694,10 +707,23 @@ class Runner:
         self.log(f"{verdict['task']}: {status} ({exc}) - not repeated automatically")
 
 
-def runner_lock(spool: Path) -> Any:
-    """An exclusive OS lock on this computer (None if another runner holds it)."""
-    spool.mkdir(parents=True, exist_ok=True)
-    handle = (spool / "runner.lock").open("a+b")
+def lock_dir() -> Path:
+    """Per-user folder for runner locks, independent of campaign and spool settings."""
+    base = os.environ.get("LOCALAPPDATA") or str(Path.home() / ".local" / "state")
+    return Path(base) / "AIDO" / "ollama-bench" / "locks"
+
+
+def runner_lock(endpoint: str, folder: Path | None = None) -> Any:
+    """Exclusive OS lock for one GPU server on this computer (None if another runner holds it).
+
+    The lock is named after the server endpoint, so runners with different campaigns or
+    spool folders still cannot load models on the same GPU at the same time. Runners on
+    other computers are not covered (documented).
+    """
+    target = folder or lock_dir()
+    target.mkdir(parents=True, exist_ok=True)
+    name = hashlib.sha256(endpoint.encode()).hexdigest()[:16]
+    handle = (target / f"server-{name}.lock").open("a+b")
     try:
         if sys.platform == "win32":
             import msvcrt

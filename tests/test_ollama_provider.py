@@ -28,6 +28,7 @@ from aido.agents.ollama.assessments import (
     binding_local_reviewers,
     import_file,
     load,
+    profile_fingerprint,
     recommendations,
 )
 from aido.agents.ollama.client import (
@@ -36,7 +37,7 @@ from aido.agents.ollama.client import (
     validate_endpoint,
 )
 from aido.agents.ollama.edits import EditRejected, apply_edits, path_problem
-from aido.config import AidoConfig, OllamaConfig
+from aido.config import DEFAULT_OLLAMA_PROFILES, AidoConfig, OllamaConfig
 from aido.engine.factory import build_agents
 from aido.engine.gate import evaluate_gate
 from aido.engine.planning import PlanningService
@@ -58,6 +59,8 @@ DIGEST = "d" * 64
 TAG = "local-coder:7b"
 VERSION = f"{TAG}@{DIGEST}"
 CONFIG = OllamaConfig(endpoint="http://192.168.0.20:11434")
+# What a review with the built-in "standard" profile records as observed model.
+STANDARD = f"{VERSION}/standard:{profile_fingerprint(DEFAULT_OLLAMA_PROFILES['standard'])}"
 
 
 class FakeServer:
@@ -192,6 +195,7 @@ def assess(
             "aido_profile": profile,
             "status": status,
             "cases": 1,
+            "objective_passed": 1,
             "evaluations": {"objective": True, "claude": True, "codex": True},
         }
         for level in levels
@@ -216,7 +220,7 @@ def test_worker_and_reviewer_run_end_to_end_but_local_approval_is_advisory(
     assert task.status is TaskStatus.BLOCKED
     assert "advisory" in (task.status_reason or "")
     review = env.store.reviews(task_id=task.id, sha=task.head_sha)[-1]
-    assert review.harness == "ollama" and review.observed_model == VERSION
+    assert review.harness == "ollama" and review.observed_model == STANDARD
     assert review.coverage is not None  # the material was inline, coverage recorded
     prompts = [c["messages"][0]["content"] for c in server.chats]
     assert any("VALUE = 1" in p for p in prompts[1:])  # the reviewer saw the worker's change
@@ -251,7 +255,7 @@ def test_an_activated_and_assessed_local_reviewer_approves_after_a_correction(
 
 def test_a_provisional_or_incomplete_assessment_never_binds(tmp_path: Path) -> None:
     settings = ProjectSettings(ollama_binding_reviews=True, ollama_binding_review_models=[VERSION])
-    bound = {(VERSION, "standard")}
+    bound = {STANDARD}
     assess(tmp_path, status="PROVISIONAL")
     assert binding_local_reviewers(settings, load(tmp_path)) == frozenset()
     assess(tmp_path, levels=("easy", "medium"))  # hard not proven
@@ -259,7 +263,11 @@ def test_a_provisional_or_incomplete_assessment_never_binds(tmp_path: Path) -> N
     assess(tmp_path)
     assert binding_local_reviewers(settings, load(tmp_path)) == bound
     # Only for the assessed profile, and only while it keeps its built-in options.
-    assert binding_local_reviewers(settings, load(tmp_path), frozenset({"long"})) == frozenset()
+    assess(tmp_path, profile="long")  # assessed for another profile only
+    assert binding_local_reviewers(settings, load(tmp_path)) == {
+        f"{VERSION}/long:{profile_fingerprint(DEFAULT_OLLAMA_PROFILES['long'])}"
+    }
+    assess(tmp_path)
     # Malformed evidence is refused on import (no truthy strings, no zero cases).
     bad = {
         "model_version": VERSION,
@@ -586,7 +594,7 @@ def _records(verdict: Verdict, findings: list[Finding] | None = None) -> tuple[A
         "reviewer",
         "ollama",
         TAG,
-        VERSION,
+        STANDARD,
         "standard",
         None,
         sha,
@@ -616,9 +624,9 @@ def test_the_gate_treats_local_reviews_as_advisory_unless_bound() -> None:
     }
     advisory = evaluate_gate(**common)
     assert advisory.outcome == "blocked" and "advisory" in advisory.reasons[0]
-    bound = evaluate_gate(**common, binding_local_reviewers=frozenset({(VERSION, "standard")}))
+    bound = evaluate_gate(**common, binding_local_reviewers=frozenset({STANDARD}))
     other_profile = evaluate_gate(
-        **common, binding_local_reviewers=frozenset({(VERSION, "reasoning")})
+        **common, binding_local_reviewers=frozenset({STANDARD.replace("standard", "reasoning")})
     )
     assert other_profile.outcome == "blocked" and "advisory" in other_profile.reasons[0]
     assert bound.outcome in ("approved", "blocked")
@@ -707,3 +715,72 @@ def test_the_worker_context_never_follows_a_junction(tmp_path: Path) -> None:
     chosen, _, files = select_context(work, "leak.py bridge", 100_000)
     assert [p for p, _ in files] == ["main.py"]
     assert all("leak" not in p for p, _ in chosen)
+
+
+def test_a_review_with_changed_options_never_binds_even_after_restoring_them(
+    tmp_path: Path,
+) -> None:
+    server = FakeServer()
+    changed = OllamaConfig(
+        endpoint="http://192.168.0.20:11434", profiles={"standard": {"num_ctx": 2048}}
+    )
+    result = OllamaReviewer(changed, transport=server).review(_review_request(tmp_path))
+    assert result.observed_model != STANDARD and result.observed_model.startswith(VERSION)
+    assess(tmp_path)
+    settings = ProjectSettings(ollama_binding_reviews=True, ollama_binding_review_models=[VERSION])
+    assert result.observed_model not in binding_local_reviewers(settings, load(tmp_path))
+    normal = OllamaReviewer(CONFIG, transport=server).review(_review_request(tmp_path))
+    assert normal.observed_model == STANDARD
+
+
+def test_contradictory_pass_evidence_is_refused(tmp_path: Path) -> None:
+    entry = {
+        "model_version": VERSION,
+        "role": "reviewer",
+        "difficulty": "easy",
+        "aido_profile": "standard",
+        "status": "PASS",
+        "cases": 1,
+        "objective_passed": 0,
+        "evaluations": {"objective": True, "claude": True, "codex": True},
+    }
+    (tmp_path / "a.json").write_text(json.dumps({"assessments": [entry]}), encoding="utf-8")
+    with pytest.raises(ValueError, match="objectively passed"):
+        import_file(tmp_path / "a.json", tmp_path / "d")
+
+
+def test_unwritable_content_and_folder_conversions_change_nothing(tmp_path: Path) -> None:
+    (tmp_path / "a.py").write_text("old\n", encoding="utf-8")
+    (tmp_path / "pkg").write_text("file\n", encoding="utf-8")
+    surrogate = [
+        {"action": "write_file", "path": "a.py", "content": "new\n"},
+        {"action": "write_file", "path": "b.py", "content": "bad \ud800"},
+    ]
+    with pytest.raises(EditRejected):
+        apply_edits({"edits": surrogate}, tmp_path)
+    conversion = [
+        {"action": "delete_file", "path": "pkg"},
+        {"action": "write_file", "path": "pkg/file.py", "content": "x\n"},
+    ]
+    with pytest.raises(EditRejected):
+        apply_edits({"edits": conversion}, tmp_path)
+    assert (tmp_path / "a.py").read_text(encoding="utf-8") == "old\n"
+    assert (tmp_path / "pkg").read_text(encoding="utf-8") == "file\n"
+    assert not (tmp_path / "b.py").exists()
+
+
+def test_one_deadline_covers_model_check_and_the_request(tmp_path: Path) -> None:
+    import time as _time
+
+    server = FakeServer()
+    slow_calls: list[float] = []
+
+    def slow(method: str, url: str, body: Any, connect: float, read: float, cancel: Any) -> Any:
+        slow_calls.append(read)
+        if url.endswith("/api/tags"):
+            _time.sleep(1.2)
+        return server(method, url, body, connect, read, cancel)
+
+    request = _review_request(tmp_path, timeout_seconds=2.0)
+    OllamaReviewer(CONFIG, transport=slow).review(request)
+    assert slow_calls[-1] < 1.0  # the chat got only what was left of the 2 s

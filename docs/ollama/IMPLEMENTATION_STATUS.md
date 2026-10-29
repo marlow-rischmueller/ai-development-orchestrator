@@ -3,7 +3,29 @@
 **Zuerst lesen bei Wiederaufnahme:** lokaler Auftrag `docs/AIDO_Ollama_Claude_Auftrag_LAN_2026-10-29.md`
 (nur lokal, per `.git/info/exclude` von Git ausgeschlossen, enthält LAN-Adresse/Laufwerk),
 dann diese Datei, dann die Lauf-Manifeste im externen Ergebnisordner (Pfad steht in der
-lokalen, nicht versionierten Konfiguration `benchmarks/ollama/aidobench.local.json`).
+lokalen, nicht versionierten Konfiguration `%LOCALAPPDATA%\AIDO\ollama-bench\aidobench.local.json`).
+
+## Kurzstand (wird bei jedem Meilenstein aktualisiert)
+
+| Bereich | Stand |
+|---|---|
+| Produkt: Ollama als Anbieter für Planer/Worker/Reviewer | **implementiert**, Fake-Transport-Tests aller drei Rollen grün (`tests/test_ollama_provider.py`, `tests/test_ollama_web.py`) |
+| Gate | lokale Reviews beratend; bindend nur mit Schalter + `tag@digest` + PASS-Nachweis (objektiv + Claude + Codex) |
+| Warten auf Ollama | `RunState.WAITING_PROVIDER`, Backoff 1→15 min, `ollama.max_wait_minutes` (Std. 180, 0 = unbegrenzt), keine technischen Wiederholungen verbraucht |
+| GUI/CLI | Anbieterwahl „Ollama (lokal)“ mit Profilen, Statuskarte (Server, Modelle, GPU laut Server, Eignung), Projektschalter; `aido ollama status`, `aido ollama import-assessments` |
+| Benchmark-Harness | Protokoll 2.0 (Einmal-Regel, A/B disjunkt, GPU-Gate, adaptive Stufen), blind/handoff/export |
+| Live-Benchmark | läuft (Kampagne `live-20261029b`), Details unten und in [LIVE_BENCHMARK_STATUS.md](LIVE_BENCHMARK_STATUS.md) |
+| Unabhängiger Codex-Review | Runde 1 auf `29d4ada`: **CHANGES_REQUESTED** (5 high, 9 medium) → alle in `72b0c03` behoben; Runde 2 auf `72b0c03` läuft (`docs/evidence/ollama-impl-20261029/`) |
+| Laufender Stand für den Nutzer | `AKTUELLER_STAND.md` im externen Ergebnisordner (Wurzel und Kampagnenordner), alle 10 min ersetzt durch `%LOCALAPPDATA%\AIDO\ollama-bench\update-status.ps1` (Worktree `C:\Users\Darts\aost` @ `148c266`); Stopp: Datei `STOP-STATUS` neben dem Skript |
+| Sandbox | **BLOCKED** (Codex CLI 0.165.0), Worker-Testausführung/-Bewertung offen |
+
+### Bekannte Grenzen (bewusst, dokumentiert)
+
+- Ein beratendes lokales Review, das freigibt, hält die Aufgabe an (`blocked`, Grund im Gate); es gibt noch keinen Weg, eine solche Freigabe manuell zu bestätigen – Reviewer auf Claude/Codex stellen oder Modell nach Nachweis aktivieren.
+- Ein nicht erreichbarer Server beim **Planen** lässt den Plan mit Meldung scheitern (kein Warten); erneut planen.
+- Der Beginn eines Ausfalls wird aus den Run-Ereignissen gelesen (erste 5000 Ereignisse des Runs); bei extrem langen Runs kann die Höchstwartezeit dadurch neu beginnen (nie kürzer).
+- Worker-Kontext W1: im Auftrag genannte Dateien zuerst, dann kleinste Dateien im Budget des Profils; keine Werkzeugschleife (W2).
+- GPU-Nachweis nur über `/api/ps`; `nvidia-smi`/`ollama ps` sind vom AIDO-PC nicht abrufbar.
 
 Diese Datei enthält bewusst **keine** LAN-Adressen, Netzfreigabepfade, Prompts oder
 Modellantworten.
@@ -68,6 +90,15 @@ Vorgänger `live-20261029`: vor dem ersten bewerteten Aufruf abgebrochen (keine 
 
 - 29.10.2026: Branch angelegt; Live-Erstprüfung API/Inventar/Speicher; Sandbox-Befund dokumentiert.
 - 29.10.2026: Harness v2 + Protokoll; Live-Kampagne `live-20261029b` gestartet.
+- `1347975` Produkt: Adapter (client/edits/adapter/assessments), Konfiguration `ollama:`, Fähigkeiten, Fabrik, Gate, Wartezustand, Routing, Planer.
+- `3f4c46d` Tests Ende-zu-Ende (Scheduler, Gate, Korrektur, Warten, Planung, Edit-Protokoll, Konfiguration).
+- `dbabdda` GUI (Anbieterwahl, Statuskarte, Projektschalter) + Status-API.
+- `29d4ada` Benchmark: blinde Pakete, Review-Starttexte, Export; CLI `aido ollama …`.
+- `3072c66` Doku: Runbook, Entscheidungen, Review-Übergaben, SECURITY §22, ARCHITECTURE.
+- Tests auf `3072c66` (Host, Windows 11, Python 3.13, keine AIDO-Instanz): A **620 passed, 30 skipped**; B **213 passed**. Ein Host-Lauf von A ist kein Sandbox-Nachweis.
+- `148c266` `AKTUELLER_STAND.md` (Text + Tabellen) im Ergebnisordner.
+- `72b0c03` Korrekturen zu Review 1 (alle 14 Befunde) + Regressionstests. Der laufende Live-Lauf nutzt noch die alte Harness (`b1a6e1b`); seine Fälle werden nach Abschluss gegen die Befunde #4/#9/#10 geprüft (Residenz vor dem Senden, Kontextlänge, Stufenentscheidungen). Eine Nachfolgekampagne mit neuer Harness übernimmt alle Fälle über das Ledger (keine Doppelmessung).
+- Testläufe: vor `29d4ada` Umgebung A (Host) 587 passed, 29 skipped (auf `1347975`-Vorstand); Ollama-Tests gesamt 95 passed, 2 skipped. Vollständige A/B-Läufe auf `3072c66`: siehe unten (werden eingetragen).
 
 ## Offene Nutzerangaben
 
@@ -76,4 +107,6 @@ Vorgänger `live-20261029`: vor dem ersten bewerteten Aufruf abgebrochen (keine 
 
 ## Nächster ausführbarer Schritt
 
-Produktintegration (Adapter, Konfiguration, Fähigkeiten, Gate, Warten auf Ollama, GUI) parallel zum Live-Lauf.
+1. Ergebnis Codex-Review 1 (`docs/evidence/ollama-impl-20261029/codex-review-1-29d4ada.md`) auswerten, legitime Befunde beheben, Nachprüfung beauftragen.
+2. Live-Lauf überwachen; nach Abschluss `campaign status --public docs/ollama/LIVE_BENCHMARK_STATUS.md`, `campaign blind`, `campaign handoff`.
+3. Nutzerangaben (GPU-Bestätigung gemma4, Sandbox) einholen.

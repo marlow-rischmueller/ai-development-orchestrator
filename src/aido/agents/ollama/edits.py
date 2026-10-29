@@ -10,7 +10,6 @@ it unusable. In both cases nothing is written.
 
 from __future__ import annotations
 
-import contextlib
 import re
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -161,15 +160,29 @@ def apply_edits(answer: dict[str, Any], worktree: Path) -> EditOutcome:
         else:
             raise EditRejected(f"edit {index}: unknown action {action!r}", unsafe=False)
     _check_conflicts(base, planned)
-    # Apply; on any failure restore every file touched so far (no partial changes).
+    # Everything that can fail on content is checked before the first change: the final bytes
+    # of every file (no lone surrogates etc.).
+    payload: dict[str, bytes | None] = {}
+    for path, content in planned.items():
+        if content is None:
+            payload[path] = None
+            continue
+        text = content.replace(CRLF, LF)
+        if crlf[path]:
+            text = text.replace(LF, CRLF)
+        try:
+            payload[path] = text.encode("utf-8")
+        except UnicodeEncodeError as exc:
+            raise EditRejected(f"{path}: content cannot be written as UTF-8", unsafe=False) from exc
+    # Apply; on any failure undo everything in reverse order (no partial changes).
     originals: dict[str, bytes | None] = {}
     created_dirs: list[Path] = []
     outcome = EditOutcome()
     try:
-        for path, content in planned.items():
+        for path, data in payload.items():
             target = targets[path]
             originals[path] = target.read_bytes() if target.is_file() else None
-            if content is None:
+            if data is None:
                 target.unlink()
                 outcome.deleted.append(path)
                 continue
@@ -177,11 +190,15 @@ def apply_edits(answer: dict[str, Any], worktree: Path) -> EditOutcome:
             target.parent.mkdir(parents=True, exist_ok=True)
             created_dirs.extend(missing)
             _target(base, path)  # re-check after creating folders
-            text = content.replace(CRLF, LF)
-            target.write_text(text, encoding="utf-8", newline=CRLF if crlf[path] else LF)
+            target.write_bytes(data)
             outcome.written.append(path)
     except (OSError, EditRejected) as exc:
-        _restore(targets, originals, created_dirs)
+        problems = _restore(targets, originals, created_dirs)
+        if problems:
+            raise EditRejected(
+                f"writing failed ({exc}); undo INCOMPLETE for: {', '.join(problems)}",
+                unsafe=False,
+            ) from exc
         if isinstance(exc, EditRejected):
             raise
         raise EditRejected(f"writing failed, all changes undone: {exc}", unsafe=False) from exc
@@ -189,33 +206,44 @@ def apply_edits(answer: dict[str, Any], worktree: Path) -> EditOutcome:
 
 
 def _check_conflicts(base: Path, planned: dict[str, str | None]) -> None:
-    """A planned file must not be a folder of another planned file or below an existing file."""
+    """No file/folder conversions: a written file must not lie below another planned path
+    (written or deleted) or below an existing file, and no planned path may be an existing
+    folder."""
     written = {p for p, c in planned.items() if c is not None}
+    for path in planned:
+        if (base / path).is_dir():
+            raise EditRejected(f"{path}: is a folder", unsafe=False)
     for path in written:
         parts = path.split("/")
         for depth in range(1, len(parts)):
             prefix = "/".join(parts[:depth])
-            if prefix in written:
-                raise EditRejected(f"{path}: {prefix} is written as a file", unsafe=False)
-            if (base / prefix).is_file() and planned.get(prefix, "") is not None:
+            if prefix in planned:
+                raise EditRejected(f"{path}: {prefix} is also edited as a file", unsafe=False)
+            if (base / prefix).is_file():
                 raise EditRejected(f"{path}: {prefix} is an existing file", unsafe=False)
 
 
 def _restore(
     targets: dict[str, Path], originals: dict[str, bytes | None], created: list[Path]
-) -> None:
-    for path, data in originals.items():
+) -> list[str]:
+    """Undo in reverse order; returns the paths that could not be restored."""
+    problems: list[str] = []
+    for path in reversed(list(originals)):
         target = targets[path]
+        data = originals[path]
         try:
             if data is None:
                 target.unlink(missing_ok=True)
             else:
                 target.write_bytes(data)
         except OSError:
-            pass  # best effort; the worktree is AIDO's own task worktree
+            problems.append(path)
     for folder in reversed(created):
-        with contextlib.suppress(OSError):
+        try:
             folder.rmdir()
+        except OSError:
+            problems.append(folder.name + "/")
+    return problems
 
 
 def _read(target: Path) -> str | None:

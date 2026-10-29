@@ -127,7 +127,7 @@ def _verify_evidence(orch: Orchestrator, run: Run) -> None:
             tests=tests,
             reviews=reviews,
             binding_local_reviewers=binding_local_reviewers(
-                run.settings, load_assessments(orch.data_dir), orch.ollama_unchanged_profiles
+                run.settings, load_assessments(orch.data_dir)
             ),
         )
         if decision.outcome != "approved":

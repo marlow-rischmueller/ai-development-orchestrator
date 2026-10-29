@@ -39,6 +39,7 @@ from aido.agents.base import (
     WorkerResult,
 )
 from aido.agents.ollama import UNREACHABLE
+from aido.agents.ollama.assessments import profile_fingerprint
 from aido.agents.ollama.client import (
     ChatResult,
     OllamaCancelled,
@@ -85,10 +86,18 @@ def _endpoint_lock(endpoint: str) -> threading.Lock:
         return _ENDPOINT_LOCKS.setdefault(endpoint, threading.Lock())
 
 
+_CREDENTIAL_NAME = (  # a regular expression, not a credential
+    r"(?i)\b[A-Z0-9_.-]*(?:PASSWORD|PASSWD|PWD|PASSPHRASE|SECRET|TOKEN|API[_-]?KEY|"
+    r"PRIVATE[_-]?KEY|CREDENTIALS?|ACCESS[_-]?KEY)[A-Z0-9_.-]*[\"']?\s*[=:]\s*"
+)
 _ASSIGNED_SECRET = re.compile(
-    r"(?i)\b[A-Z0-9_.-]*(?:PASSWORD|PASSWD|PWD|SECRET|TOKEN|API[_-]?KEY|PRIVATE[_-]?KEY|"
-    r"CREDENTIALS?|ACCESS[_-]?KEY)[A-Z0-9_.-]*[\"']?\s*[=:]\s*(?:[\"'][^\"'\s]{6,}[\"']|"
-    r"(?![\"'$({\[])[^\s,;}\])(]{8,}\s*$)",
+    _CREDENTIAL_NAME
+    # a quoted literal (may contain spaces) ...
+    + r"(?:\"[^\"\n]{6,}\"|'[^'\n]{6,}'"
+    # ... or an unquoted value up to the end of the line or a comment, that is not code
+    # reading a variable (call, index, attribute chain, environment reference)
+    + r"|(?![\"'$%({\[])(?![A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)+\s*(?:#|$))"
+    + r"[^\s\"'#,;()\[\]{}]{8,}[ \t]*(?:#[^\n]*)?$)",
     re.MULTILINE,
 )
 _URL_CREDENTIALS = re.compile(r"(?i)\b[a-z][a-z0-9+.-]*://[^\s/@:]+:[^\s/@]+@")
@@ -151,12 +160,23 @@ class _OllamaBase:
                 options[key] = value
         return options, profile.think
 
-    def resolve_model(self, client: OllamaClient, model: str | None) -> tuple[str, str, list[str]]:
+    def resolve_model(
+        self, client: OllamaClient, model: str | None, deadline: float | None = None
+    ) -> tuple[str, str, list[str]]:
         """(tag, digest, capabilities) of an installed, local model; AgentError otherwise."""
         if not model:
             raise AgentError(ErrorCategory.POLICY_BLOCK, "Kein Ollama-Modell eingestellt.")
+
+        def budget() -> float:
+            if deadline is None:
+                return 10.0
+            left = deadline - time.monotonic()
+            if left <= 0:
+                raise AgentError(ErrorCategory.TIMEOUT, "Ollama: Zeitlimit vor dem Aufruf erreicht")
+            return min(10.0, left)
+
         try:
-            entries = client.models()
+            entries = client.models(timeout=budget())
         except OllamaUnavailable as exc:
             raise AgentError(
                 ErrorCategory.NETWORK_ERROR,
@@ -176,7 +196,7 @@ class _OllamaBase:
         # The model details decide too (an ordinary alias can point to a cloud model); without
         # them the model is not used (fail closed).
         try:
-            details = client.show(model)
+            details = client.show(model, timeout=budget())
         except OllamaUnavailable as exc:
             raise AgentError(
                 ErrorCategory.NETWORK_ERROR,
@@ -221,12 +241,13 @@ class _OllamaBase:
                 "AIDO sendet ihn nicht an das lokale Modell.",
             )
         client = self.client()
-        tag, digest, capabilities = self.resolve_model(client, model)
+        # One deadline for everything: model check, waiting for the server, connection, answer.
+        limit = min(timeout, self.config.request_timeout_seconds)
+        deadline = time.monotonic() + limit
+        tag, digest, capabilities = self.resolve_model(client, model, deadline)
         options, think = self.options(effort)
         think = model_think(tag, capabilities, think)
         lock = _endpoint_lock(client.endpoint)
-        limit = min(timeout, self.config.request_timeout_seconds)
-        deadline = time.monotonic() + limit  # waiting for the server counts against the limit
         while not lock.acquire(timeout=0.5):
             if cancel.is_set():
                 raise AgentError(ErrorCategory.CANCELLED, f"{what} was stopped")
@@ -245,7 +266,7 @@ class _OllamaBase:
                 keep_alive=self.config.keep_alive,
                 think=think,
                 cancel=cancel,
-                timeout=max(1.0, deadline - time.monotonic()),
+                timeout=max(0.1, deadline - time.monotonic()),
             )
         except OllamaCancelled as exc:
             raise AgentError(ErrorCategory.CANCELLED, f"{what} was stopped") from exc
@@ -276,7 +297,12 @@ class _OllamaBase:
             "wall_seconds": round(wall, 3),
             **result.timings,
         }
-        observed = f"{tag}@{digest.removeprefix('sha256:')}" if digest else tag
+        # The model version plus the exact profile options this call used: a binding review
+        # must have run with the assessed options (aido.agents.ollama.assessments).
+        profile_name = effort or "standard"
+        fingerprint = profile_fingerprint(self.config.profile(profile_name))
+        observed = f"{tag}@{digest.removeprefix('sha256:')}/{profile_name}:{fingerprint}"
+        usage["model_version"] = f"{tag}@{digest.removeprefix('sha256:')}"
         _write_log(log_path, what, observed, options, result)
         if not result.complete:
             raise AgentError(

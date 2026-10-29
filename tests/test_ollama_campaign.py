@@ -150,6 +150,12 @@ def two_models(**overrides: Any) -> dict[str, dict[str, Any]]:
     return models
 
 
+@pytest.fixture(autouse=True)
+def private_locks(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    # Runner locks of the tests never touch the user's real lock folder.
+    monkeypatch.setattr(campaign, "lock_dir", lambda: tmp_path / "locks")
+
+
 @pytest.fixture
 def env(tmp_path: Path) -> Any:
     config = {
@@ -568,7 +574,7 @@ def test_a_second_runner_on_the_same_computer_is_refused(env: Any) -> None:
 
     fake = FakeOllama(two_models())
     env.init(fake)
-    held = runner_lock(env.root / "spool")
+    held = runner_lock("http://192.0.2.10:11434", env.root / "locks")
     try:
         assert env.run(fake) == 6
         assert not fake.chats
@@ -615,3 +621,36 @@ def test_a_successor_campaign_sees_earlier_cases_through_the_ledger(env: Any) ->
     assert env.cli(fake, "status", "--id", "c2", "--public", str(env.root / "s2.md")) == 0
     status = (env.root / "s2.md").read_text(encoding="utf-8")
     assert "PROVISIONAL_PASS" in status and "INTERRUPTED" not in status
+
+
+def test_another_task_version_is_never_reused_or_sent_again(env: Any) -> None:
+    fake = FakeOllama(two_models())
+    env.init(fake, "c1")
+    env.run(fake, "c1")
+    env.init(fake, "c2")
+    store = env.store()
+    plan = store.read_json("campaigns/c2/plan.json")
+    plan["task_hashes"]["P-E1-csv-export"] = "0" * 64  # the task changed under the same id
+    client = OllamaClient("http://192.0.2.10:11434", transport=fake)
+    runner_ = Runner(store, client, plan, log=lambda _t: None)
+    model = runner_.models()[0]
+    assert runner_.verdict(model, "P-E1-csv-export")["status"] == "OTHER_TASK_VERSION"
+    from aidobench.review import export
+
+    rows = [
+        a
+        for a in export(runner_)["assessments"]
+        if a["role"] == "planner" and a["difficulty"] == "easy"
+    ]
+    assert all(a["source_campaigns"] == ["c1"] for a in rows)
+    assert sum(a["cases"] for a in rows if a["model_version"].startswith("fake-even")) == 1
+
+
+def test_records_spooled_outside_cases_are_recovered_but_derived_state_is_not(
+    tmp_path: Path,
+) -> None:
+    spool = tmp_path / "s"
+    write_new(spool / "campaigns" / "c" / "environment.json", "{}")
+    write_new(spool / "derived" / "campaigns" / "c" / "status.json", "{}")
+    write_new(spool / "campaigns" / "c" / "runner.pid", "1")
+    assert ResultStore(tmp_path / "r", spool).sync()["copied"] == ["campaigns/c/environment.json"]

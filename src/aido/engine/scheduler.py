@@ -109,11 +109,8 @@ class Orchestrator(RunStartChecks, WorkerSteps, VerificationSteps, TaskOutcomes)
         quota_reader: Any = None,  # aido.agents.codex_quota.CodexQuotaReader
         on_task_integrated: Callable[[Run], None] | None = None,
         ollama_max_wait_minutes: int = 180,
-        ollama_unchanged_profiles: frozenset[str] = frozenset({"standard", "long", "reasoning"}),
     ) -> None:
         self.store = store
-        # Ollama profiles still at their built-in options (only these can bind reviews).
-        self.ollama_unchanged_profiles = ollama_unchanged_profiles
         # How long a run waits for an unreachable Ollama server (None: until cancelled).
         self.ollama_max_wait = (
             timedelta(minutes=ollama_max_wait_minutes) if ollama_max_wait_minutes else None

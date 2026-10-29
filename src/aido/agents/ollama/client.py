@@ -96,9 +96,14 @@ def http_transport(
     cancel: threading.Event | None,
 ) -> tuple[int, bytes]:
     """One request over a direct connection (no proxy); cancel closes the connection."""
+    # One deadline for the whole exchange, connection included; a server trickling bytes
+    # cannot extend it.
+    deadline = time.monotonic() + read_timeout
     parts = urllib.parse.urlsplit(url)
     factory = http.client.HTTPSConnection if parts.scheme == "https" else http.client.HTTPConnection
-    connection = factory(parts.hostname or "", parts.port, timeout=connect_timeout)
+    connection = factory(
+        parts.hostname or "", parts.port, timeout=max(0.1, min(connect_timeout, read_timeout))
+    )
     target = parts.path + (f"?{parts.query}" if parts.query else "")
     try:
         connection.connect()
@@ -106,7 +111,7 @@ def http_transport(
         connection.close()
         raise OllamaUnavailable(f"{parts.hostname}:{parts.port}: {exc}") from exc
     if connection.sock is not None:
-        connection.sock.settimeout(read_timeout)
+        connection.sock.settimeout(max(0.1, deadline - time.monotonic()))
     outcome: dict[str, Any] = {}
 
     def exchange() -> None:
@@ -121,8 +126,6 @@ def http_transport(
 
     worker = threading.Thread(target=exchange, name="ollama-request", daemon=True)
     worker.start()
-    # One deadline for the whole exchange: a server trickling bytes cannot extend it.
-    deadline = time.monotonic() + read_timeout
     try:
         while worker.is_alive():
             worker.join(0.2)

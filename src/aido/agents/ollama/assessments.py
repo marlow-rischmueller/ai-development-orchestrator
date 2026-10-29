@@ -17,11 +17,13 @@ Uses:
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 from pathlib import Path
 from typing import Any
 
+from aido.config import DEFAULT_OLLAMA_PROFILES, OllamaProfile
 from aido.models import OLLAMA_MODEL_VERSION_RE, ProjectSettings
 
 FILE_NAME = "ollama-assessments.json"
@@ -72,6 +74,13 @@ def validate(data: Any) -> list[dict[str, Any]]:
             cases < 1 or not all(evaluations[k] is True for k in EVIDENCE)
         ):
             raise AssessmentError(f"entry {index}: PASS/FAIL needs cases and all evaluations")
+        passed = item.get("objective_passed")
+        if passed is not None and (
+            not isinstance(passed, int) or isinstance(passed, bool) or not 0 <= passed <= cases
+        ):
+            raise AssessmentError(f"entry {index}: objective_passed must be 0..cases")
+        if item["status"] == "PASS" and passed != cases:
+            raise AssessmentError(f"entry {index}: PASS needs every case objectively passed")
         profile = item.get("aido_profile")
         if profile is not None and profile not in AIDO_PROFILES:
             raise AssessmentError(f"entry {index}: unknown aido_profile {profile!r}")
@@ -101,6 +110,12 @@ def import_file(source: Path, data_dir: Path) -> int:
     return len(entries)
 
 
+def profile_fingerprint(profile: OllamaProfile) -> str:
+    """Short hash of a profile's options; reviews record it with the model version."""
+    data = json.dumps(profile.model_dump(), sort_keys=True).encode()
+    return hashlib.sha256(data).hexdigest()[:12]
+
+
 def qualifies_for_binding_review(item: dict[str, Any]) -> bool:
     evaluations = item.get("evaluations") or {}
     return (
@@ -109,19 +124,20 @@ def qualifies_for_binding_review(item: dict[str, Any]) -> bool:
         and item.get("aido_profile") in AIDO_PROFILES
         and isinstance(item.get("cases"), int)
         and item["cases"] >= 1
+        and item.get("objective_passed") == item["cases"]
         and all(evaluations.get(k) is True for k in EVIDENCE)
     )
 
 
 def binding_local_reviewers(
-    settings: ProjectSettings,
-    assessments: list[dict[str, Any]],
-    unchanged_profiles: frozenset[str] = AIDO_PROFILES,
-) -> frozenset[tuple[str, str]]:
-    """(``tag@digest``, profile) pairs whose review approvals count for this project.
+    settings: ProjectSettings, assessments: list[dict[str, Any]]
+) -> frozenset[str]:
+    """``tag@digest/profile:fingerprint`` values whose review approvals count here.
 
-    A pair qualifies only with PASS at every difficulty for that profile, and only while the
-    profile still has its built-in options (``unchanged_profiles``).
+    A model version and profile qualify only with PASS at every difficulty, and only for
+    reviews that ran with the profile's built-in options (the assessed ones): the review
+    records the fingerprint of the options it actually used, so a review made with changed
+    options never binds, even if the options are restored later.
     """
     if not settings.ollama_binding_reviews:
         return frozenset()
@@ -131,11 +147,9 @@ def binding_local_reviewers(
             key = (item["model_version"], item["aido_profile"])
             passed.setdefault(key, set()).add(item["difficulty"])
     return frozenset(
-        (version, profile)
+        f"{version}/{profile}:{profile_fingerprint(DEFAULT_OLLAMA_PROFILES[profile])}"
         for (version, profile), levels in passed.items()
-        if levels == DIFFICULTIES
-        and profile in unchanged_profiles
-        and version in settings.ollama_binding_review_models
+        if levels == DIFFICULTIES and version in settings.ollama_binding_review_models
     )
 
 

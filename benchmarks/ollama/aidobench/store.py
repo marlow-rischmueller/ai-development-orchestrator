@@ -29,6 +29,7 @@ import shutil
 from pathlib import Path, PurePosixPath
 from typing import Any
 
+LOCAL_ONLY = frozenset({"runner.pid", "STOP"})
 _PART = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._@+-]{0,120}$")
 _DIGEST = re.compile(r"^[0-9a-f]{64}$")
 
@@ -153,7 +154,8 @@ class ResultStore:
             replace_atomic(self.root.joinpath(*parts), data)
             return "primary"
         except OSError:
-            replace_atomic(self.spool.joinpath(*parts), data)
+            # Derived state goes to its own spool area: it is never synced as a raw record.
+            replace_atomic(self.spool.joinpath("derived", *parts), data)
             return "spool"
 
     def exists(self, rel: str) -> bool:
@@ -162,7 +164,7 @@ class ResultStore:
 
     def read_text(self, rel: str) -> str | None:
         parts = safe_rel(rel).parts
-        for base in (self.root, self.spool):
+        for base in (self.root, self.spool, self.spool / "derived"):
             target = base.joinpath(*parts)
             if target.is_file():
                 return target.read_text(encoding="utf-8")
@@ -249,19 +251,21 @@ class ResultStore:
         known = {e.get("rel") for e in entries}
         campaigns = self.spool / "campaigns"
         if campaigns.is_dir():
+            # Every file below campaigns/ written by put() is an immutable record; the runner's
+            # own logs, pid and stop files are local and never synced. Derived state that
+            # replace() spooled lives under derived/ and is not a record.
             for path in sorted(campaigns.rglob("*")):
-                if not path.is_file() or path.name.startswith("."):
-                    continue
-                rel = path.relative_to(self.spool).as_posix()
-                if rel in known or rel.split("/")[2:3] not in (
-                    ["cases"],
-                    ["gpu"],
-                    ["blind"],
-                    ["private"],
-                    ["evaluations"],
+                name = path.name
+                if (
+                    not path.is_file()
+                    or name.startswith(".")
+                    or name in LOCAL_ONLY
+                    or (name.startswith("runner") and name.endswith(".log"))
                 ):
                     continue
-                entries.append({"rel": rel, "sha256": sha256(path.read_bytes())})
+                rel = path.relative_to(self.spool).as_posix()
+                if rel not in known:
+                    entries.append({"rel": rel, "sha256": sha256(path.read_bytes())})
         return entries
 
     def sync(self) -> dict[str, list[str]]:

@@ -193,6 +193,8 @@ def export(runner: Runner) -> dict[str, Any]:
     cells: dict[tuple[str, str, str, str], list[dict[str, Any]]] = {}
     for model, task_id, verdict in _cases(runner):
         task = runner.tasks[task_id]
+        if verdict.get("status") == "OTHER_TASK_VERSION":
+            continue  # measured with another version of the task: never certified for this one
         if task.kind == "control" and verdict.get("status") not in ANSWERED:
             continue
         key = (f"{model['tag']}@{model['digest']}", task.role, task.difficulty, verdict["profile"])
@@ -207,6 +209,7 @@ def export(runner: Runner) -> dict[str, Any]:
                 "claude": _evaluation(runner, "claude", code),
                 "codex": _evaluation(runner, "codex", code),
                 "aido_profile": aido_profile(store.read_json(f"{case}/metrics.json")),
+                "campaign": case.split("/")[1],
             }
         )
     assessments = []
@@ -246,6 +249,7 @@ def export(runner: Runner) -> dict[str, Any]:
                 "median_wall_seconds": round(statistics.median(walls), 1) if walls else None,
                 "confidence": f"niedrig – Einzelmessung (n={len(rows)}), keine Wiederholung",
                 "campaign": runner.cid,
+                "source_campaigns": sorted({r["campaign"] for r in rows}),
                 "suite_digest": runner.plan["suite_digest"],
             }
         )

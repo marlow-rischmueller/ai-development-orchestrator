@@ -117,9 +117,6 @@ def build_orchestrator(config: AidoConfig, paths: AidoPaths, database: Database)
         self_test_bin=self_test_bin(),
         quota_reader=CodexQuotaReader(),
         ollama_max_wait_minutes=config.ollama.max_wait_minutes,
-        ollama_unchanged_profiles=frozenset(
-            {"standard", "long", "reasoning"} - set(config.ollama.profiles)
-        ),
     )
     from aido.engine.github import GitHubService
 
