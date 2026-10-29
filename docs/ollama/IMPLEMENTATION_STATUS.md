@@ -54,7 +54,7 @@ Modellantworten.
 | `2da2b3f` (eigener Worktree) | 650 passed, 30 skipped | 213 passed |
 | `5ebe7b7` (eigener Worktree) | 651 passed, 30 skipped | 213 passed |
 | `5e11314` (eigener Worktree) | 652 passed, 30 skipped | 213 passed |
-| `03c0700` (eigener Worktree) | 653 passed, 30 skipped | läuft |
+| `03c0700` (eigener Worktree) | 653 passed, 30 skipped | 213 passed |
 | `e2f08c0` (Code-Endstand) | ausstehend | ausstehend |
 
 **Wiederaufnahme:** Code-Stand `e2f08c0`; A/B darauf siehe Tabelle. Keine laufende Review-Runde. Nächste Schritte hängen an Nutzerangaben (unten). Eine spätere neue Review-Runde wäre mit `review-request-15.md` im Worktree `C:\Users\Darts\aorv` (auf `e2f08c0`) möglich.
