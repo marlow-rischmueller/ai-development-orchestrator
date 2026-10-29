@@ -3,7 +3,8 @@
 validate   check all task definitions (no network)
 prepare    render every prompt and schema into a run directory (no network)
 inventory  list the server's models with details (network, no generation)
-run        call the models (network; needs --endpoint and --confirm-model-calls)
+run        retired: repeated calls break the one-shot rule; use ``campaign run``
+campaign   init / run / status / sync of a one-shot campaign (docs/ollama/BENCHMARK_PROTOCOL.md)
 score      objective scoring of all answers of a run (local tests, no network)
 blind      anonymized packages for the two independent evaluators
 aggregate  combine objective scores, evaluations and timings into a summary
@@ -150,60 +151,13 @@ def cmd_inventory(args: argparse.Namespace) -> int:
     return 0
 
 
-def cmd_run(args: argparse.Namespace) -> int:
-    if not args.confirm_model_calls:
-        print("refusing: model calls need --confirm-model-calls", file=sys.stderr)
-        return 2
-    client = OllamaClient(args.endpoint, transport=TRANSPORT)
-    out = Path(args.out)
-    tasks = _select(load_tasks(), args.tasks)
-    options = {**DEFAULT_OPTIONS, **json.loads(args.options or "{}")}
-    inventory = {str(m.get("name") or m.get("model")): m for m in client.models()}
-    run_meta = {
-        "suite_version": SUITE_VERSION,
-        "suite_digest": suite_digest(),
-        "endpoint": client.endpoint,
-        "ollama_version": client.version(),
-        "options": options,
-        "repetitions": args.repetitions,
-        "started_at": _now(),
-        "hardware_note": args.hardware_note,
-    }
-    _write_new(out / "runs" / f"run-{_slug(run_meta['started_at'])}.json", _dump(run_meta))
-    for model in args.models.split(","):
-        entry = inventory.get(model)
-        if entry is None:
-            print(f"skipping {model}: not installed on the server", file=sys.stderr)
-            continue
-        details = client.show(model)
-        if is_cloud_model(entry, details):
-            print(f"skipping {model}: cloud model (not local)", file=sys.stderr)
-            continue
-        _write_new(
-            out / "environment" / _slug(model) / f"show-{_slug(_now())}.json",
-            _dump({"tags_entry": entry, "show": details}),
-        )
-        for loaded in client.loaded():  # cold start for the first call of every model
-            client.unload(str(loaded.get("name") or loaded.get("model")))
-        order = [(t, r) for r in range(1, args.repetitions + 1) for t in tasks]
-        # Same reproducible order for every model of this run (not security relevant).
-        random.Random(args.seed).shuffle(order)  # noqa: S311
-        first = True
-        for task, rep in order:
-            sample = out / "results" / _slug(model) / task.id / f"r{rep}"
-            attempts = sorted(sample.glob("a*/meta.json")) if sample.is_dir() else []
-            if any(_meta(m).get("status") in FINAL_STATES for m in attempts):
-                continue  # resume: finished samples are never repeated or touched
-            # Every try is its own immutable attempt folder; an interrupted one stays visible.
-            target = sample / f"a{len(list(sample.glob('a*'))) + 1 if sample.is_dir() else 1}"
-            options_rep = options | {"seed": args.seed + rep}
-            if not _one(client, model, task, rep, options_rep, target, first):
-                print(
-                    "server unavailable, stopping; run the same command to resume", file=sys.stderr
-                )
-                return 3
-            first = False
-    return 0
+def cmd_run(_: argparse.Namespace) -> int:
+    print(
+        "refusing: 'run' is retired - a task may be sent to a model version only once; "
+        "use 'campaign init' and 'campaign run' (docs/ollama/BENCHMARK_PROTOCOL.md)",
+        file=sys.stderr,
+    )
+    return 2
 
 
 FINAL_STATES = ("complete", "truncated", "error")
@@ -432,6 +386,115 @@ def cmd_aggregate(args: argparse.Namespace) -> int:
     return 0
 
 
+LOCAL_CONFIG = Path(__file__).resolve().parents[1] / "aidobench.local.json"
+
+
+def _config(path: str | None) -> dict[str, Any]:
+    """Local, untracked configuration: endpoint, results folder, spool, GPU attestations."""
+    source = Path(path) if path else LOCAL_CONFIG
+    if not source.is_file():
+        raise SystemExit(f"local configuration missing: {source} (see docs/ollama/RUNBOOK.md)")
+    data = json.loads(source.read_text(encoding="utf-8"))
+    for key in ("endpoint", "results_root", "spool_root"):
+        if not data.get(key):
+            raise SystemExit(f"local configuration lacks {key!r}")
+    data["results_root"] = Path(os.path.expandvars(data["results_root"]))
+    data["spool_root"] = Path(os.path.expandvars(data["spool_root"]))
+    return data
+
+
+def _campaign_parts(args: argparse.Namespace) -> tuple[dict[str, Any], Any, Any]:
+    from aidobench.campaign import REQUEST_TIMEOUT
+    from aidobench.store import ResultStore, safe_rel
+
+    config = _config(args.config)
+    safe_rel(args.id)
+    store = ResultStore(config["results_root"], config["spool_root"])
+    client = OllamaClient(config["endpoint"], transport=TRANSPORT, timeout=REQUEST_TIMEOUT)
+    return config, store, client
+
+
+def _git_commit() -> str:
+    head = Path(__file__).resolve().parents[3] / ".git"
+    try:
+        import subprocess
+
+        return subprocess.run(  # noqa: S603 - fixed argv, no shell
+            ["git", "-C", str(head.parent), "rev-parse", "HEAD"],  # noqa: S607
+            capture_output=True,
+            text=True,
+            check=True,
+        ).stdout.strip()
+    except (OSError, subprocess.CalledProcessError):
+        return "unknown"
+
+
+def cmd_campaign(args: argparse.Namespace) -> int:
+    from aidobench import report
+    from aidobench.campaign import Runner, build_plan
+    from aidobench.store import dump
+
+    config, store, client = _campaign_parts(args)
+    base = f"campaigns/{args.id}"
+    if args.action == "init":
+        store.check_writable()
+        if store.exists(f"{base}/plan.json"):
+            print(f"campaign {args.id} exists; its plan is frozen", file=sys.stderr)
+            return 1
+        plan, environment = build_plan(
+            client,
+            args.id,
+            [m for m in (args.models or "").split(",") if m],
+            include_new=args.include_new,
+            hardware_note=args.hardware_note or config.get("hardware_note", ""),
+            git_commit=_git_commit(),
+        )
+        store.put(f"{base}/plan.json", dump(plan))
+        store.put(f"{base}/environment.json", dump(environment))
+        for model in plan["models"]:
+            print(f"{model['index']:>2} {model['tag']:<40} {model['state']}")
+        return 0
+    plan = store.read_json(f"{base}/plan.json")
+    if not isinstance(plan, dict):
+        print(f"campaign {args.id} has no plan (run 'campaign init' first)", file=sys.stderr)
+        return 1
+    stop_files = [store.root / base / "STOP", store.spool / base / "STOP"]
+
+    def log(text: str) -> None:
+        print(f"{_now()} {text}", flush=True)
+
+    runner = Runner(
+        store,
+        client,
+        plan,
+        log=log,
+        stop_requested=lambda: any(p.exists() for p in stop_files),
+        attestations={k: list(v) for k, v in (config.get("gpu_attestations") or {}).items()},
+        max_wait_seconds=float(args.max_wait_minutes) * 60,
+    )
+    if args.action == "run":
+        if not args.confirm_model_calls:
+            print("refusing: model calls need --confirm-model-calls", file=sys.stderr)
+            return 2
+        local = store.spool / base
+        local.mkdir(parents=True, exist_ok=True)
+        (local / "runner.pid").write_text(str(os.getpid()), encoding="utf-8")
+        log(f"campaign {args.id}: pid {os.getpid()}, harness {plan['harness_digest'][:12]}")
+        code = runner.run()
+        log(f"campaign {args.id}: exit {code}")
+        return code
+    if args.action == "sync":
+        print(_dump(store.sync()))
+        return 0
+    text = report.markdown(runner, public=bool(args.public))
+    if args.public:
+        Path(args.public).write_text(text, encoding="utf-8", newline="\n")
+    else:
+        store.put(f"{base}/summaries/status-{_slug(_now())}.md", text)
+    print(text)
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="aidobench", description=__doc__.splitlines()[0])
     sub = parser.add_subparsers(dest="command", required=True)
@@ -446,16 +509,18 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--out")
     p.set_defaults(func=cmd_inventory)
     p = sub.add_parser("run")
-    p.add_argument("--endpoint", required=True)
-    p.add_argument("--models", required=True)
-    p.add_argument("--out", required=True)
-    p.add_argument("--tasks")
-    p.add_argument("--repetitions", type=int, default=3)
-    p.add_argument("--seed", type=int, default=20261029)
-    p.add_argument("--options", help="JSON object merged into the Ollama options")
-    p.add_argument("--hardware-note", default="")
-    p.add_argument("--confirm-model-calls", action="store_true")
     p.set_defaults(func=cmd_run)
+    p = sub.add_parser("campaign")
+    p.add_argument("action", choices=("init", "run", "status", "sync"))
+    p.add_argument("--id", required=True)
+    p.add_argument("--config")
+    p.add_argument("--models", help="comma-separated tags in plan order (init)")
+    p.add_argument("--include-new", action="store_true", help="add other local models (init)")
+    p.add_argument("--hardware-note")
+    p.add_argument("--max-wait-minutes", type=float, default=360)
+    p.add_argument("--public", help="write the data-poor status (no paths) to this file")
+    p.add_argument("--confirm-model-calls", action="store_true")
+    p.set_defaults(func=cmd_campaign)
     for name, func in (("score", cmd_score), ("blind", cmd_blind), ("aggregate", cmd_aggregate)):
         p = sub.add_parser(name)
         p.add_argument("--run", required=True)

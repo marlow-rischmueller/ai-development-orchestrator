@@ -27,6 +27,10 @@ class OllamaUnavailable(OllamaError):
     """The server cannot be reached (switched off, wrong address, timeout)."""
 
 
+class OllamaTimeout(OllamaUnavailable):
+    """No complete answer within the time limit (the request may have reached the server)."""
+
+
 def validate_endpoint(endpoint: str) -> str:
     """``http(s)://host[:port]`` without path, query or credentials; returns it normalized."""
     parts = urllib.parse.urlsplit(endpoint.strip())
@@ -51,7 +55,13 @@ def urllib_transport(
             return response.status, response.read()
     except urllib.error.HTTPError as exc:
         return exc.code, exc.read()
-    except (urllib.error.URLError, TimeoutError, ConnectionError) as exc:
+    except TimeoutError as exc:
+        raise OllamaTimeout(f"{url}: {exc}") from exc
+    except urllib.error.URLError as exc:
+        if isinstance(exc.reason, TimeoutError):
+            raise OllamaTimeout(f"{url}: {exc}") from exc
+        raise OllamaUnavailable(f"{url}: {exc}") from exc
+    except ConnectionError as exc:
         raise OllamaUnavailable(f"{url}: {exc}") from exc
 
 
@@ -146,6 +156,16 @@ class OllamaClient:
     def unload(self, model: str) -> None:
         self._call("POST", "/api/generate", {"model": model, "keep_alive": 0})
 
+    def preload(self, model: str, options: dict[str, Any], keep_alive: str) -> dict[str, Any]:
+        """Load ``model`` with ``options`` (e.g. ``num_ctx``) without generating anything."""
+        return dict(
+            self._call(
+                "POST",
+                "/api/generate",
+                {"model": model, "keep_alive": keep_alive, "options": options},
+            )
+        )
+
     def chat(
         self,
         model: str,
@@ -157,20 +177,13 @@ class OllamaClient:
         think: bool | str | None = None,
     ) -> tuple[dict[str, Any], ChatResult]:
         """One non-streaming chat call; returns (request body, result)."""
-        request: dict[str, Any] = {
-            "model": model,
-            "messages": [{"role": "user", "content": prompt}],
-            "stream": False,
-            "options": options,
-            "keep_alive": keep_alive,
-        }
-        if schema is not None:
-            request["format"] = schema
-        if think is not None:
-            request["think"] = think
+        request = chat_request(model, prompt, schema, options, keep_alive, think)
+        return request, self.send_chat(request)
+
+    def send_chat(self, request: dict[str, Any]) -> ChatResult:
         response = self._call("POST", "/api/chat", request)
         message = response.get("message") or {}
-        result = ChatResult(
+        return ChatResult(
             content=str(message.get("content") or ""),
             thinking=str(message.get("thinking") or ""),
             done=response.get("done") is True,
@@ -178,4 +191,26 @@ class OllamaClient:
             timings=timings(response),
             raw=response,
         )
-        return request, result
+
+
+def chat_request(
+    model: str,
+    prompt: str,
+    schema: dict[str, Any] | None,
+    options: dict[str, Any],
+    keep_alive: str,
+    think: bool | str | None,
+) -> dict[str, Any]:
+    """The exact non-streaming ``/api/chat`` body (stored before it is sent)."""
+    request: dict[str, Any] = {
+        "model": model,
+        "messages": [{"role": "user", "content": prompt}],
+        "stream": False,
+        "options": options,
+        "keep_alive": keep_alive,
+    }
+    if schema is not None:
+        request["format"] = schema
+    if think is not None:
+        request["think"] = think
+    return request
