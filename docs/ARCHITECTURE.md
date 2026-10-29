@@ -187,9 +187,8 @@ instead of comparing harness names: whether a harness may be the worker of an is
 project (Codex may not: `codex exec` cannot restrict reads), whether it reads files itself
 when isolated (otherwise AIDO puts review material or a project overview into the prompt),
 and whether it sandboxes its own commands. Unknown harnesses get the most restrictive answers;
-adapters keep enforcing their own limits as a second line. A new provider (e.g. Ollama; the
-preparation is on branch `prep/ollama-phase2-20261029`, `docs/ollama/`) is described there
-first.
+adapters keep enforcing their own limits as a second line. A new provider (e.g. Ollama, see
+[`ollama/README.md`](ollama/README.md)) is described there first.
 
 ## Isolation
 
@@ -254,6 +253,6 @@ the offline introduction requirement for installations with older processes.
 A future Ollama server on the home network may supply planner, worker and reviewer models.
 Reproducible quality/speed comparisons should inform visible recommendations while preserving
 manual model choice and the existing trust boundaries. No adapter or network permission has
-been added. Prepared architecture, implementation plan and benchmark: `docs/ollama/` on
-branch `prep/ollama-phase2-20261029`; earlier scope notes:
+been added. Prepared architecture, implementation plan and benchmark:
+[`ollama/README.md`](ollama/README.md); earlier scope notes:
 [`FUTURE_DEVELOPMENT.md`](FUTURE_DEVELOPMENT.md).
