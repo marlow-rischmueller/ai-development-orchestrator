@@ -1,0 +1,628 @@
+"""Ollama as AIDO provider (agents/ollama) - all three roles against a fake server.
+
+No model and no network: ``FakeServer`` stands in for the Ollama HTTP API at the transport
+level of ``OllamaClient``. Planner, worker and reviewer run through AIDO's real scheduler,
+gate, Git and planning service with temporary repositories.
+"""
+
+from __future__ import annotations
+
+import json
+import threading
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from aido.agents.base import AgentError, PlanRequest, ReviewRequest, WorkerRequest
+from aido.agents.capabilities import needs_inline_material, worker_isolation_problem
+from aido.agents.ollama import UNREACHABLE
+from aido.agents.ollama.adapter import (
+    OllamaPlanner,
+    OllamaReviewer,
+    OllamaWorker,
+    contains_secret,
+    select_context,
+)
+from aido.agents.ollama.assessments import (
+    binding_local_reviewers,
+    import_file,
+    load,
+    recommendations,
+)
+from aido.agents.ollama.client import (
+    OllamaCancelled,
+    OllamaClient,
+    OllamaUnavailable,
+    http_transport,
+    validate_endpoint,
+)
+from aido.agents.ollama.edits import EditRejected, apply_edits, path_problem
+from aido.config import AidoConfig, OllamaConfig
+from aido.engine.factory import build_agents
+from aido.engine.gate import evaluate_gate
+from aido.engine.planning import PlanningService
+from aido.engine.scheduler import AgentSet
+from aido.models import (
+    ErrorCategory,
+    Finding,
+    ProjectSettings,
+    ReviewRecord,
+    RunState,
+    TaskStatus,
+    TestRecord,
+    Verdict,
+)
+
+from engine_helpers import make_env
+
+DIGEST = "d" * 64
+TAG = "local-coder:7b"
+VERSION = f"{TAG}@{DIGEST}"
+CONFIG = OllamaConfig(endpoint="http://192.168.0.20:11434")
+
+
+class FakeServer:
+    """Ollama API at the transport level; answers by output schema."""
+
+    def __init__(self) -> None:
+        self.down = False
+        self.models = [{"name": TAG, "digest": DIGEST, "size": 1}]
+        self.chats: list[dict[str, Any]] = []
+        self.review_verdicts = ["approved"]
+        self.worker_edits: list[dict[str, Any]] = [
+            {"action": "write_file", "path": "feature.py", "content": "VALUE = 1\n"}
+        ]
+        self.done_reason = "stop"
+
+    def __call__(
+        self,
+        method: str,
+        url: str,
+        body: bytes | None,
+        connect_timeout: float,
+        read_timeout: float,
+        cancel: threading.Event | None,
+    ) -> tuple[int, bytes]:
+        if self.down:
+            raise OllamaUnavailable("connection refused")
+        path = url.split("11434", 1)[1]
+        request = json.loads(body) if body else {}
+        if path == "/api/tags":
+            return 200, json.dumps({"models": self.models}).encode()
+        if path == "/api/version":
+            return 200, b'{"version": "0.0-fake"}'
+        assert path == "/api/chat", path
+        self.chats.append(request)
+        properties = request["format"]["properties"]
+        if "verdict" in properties:
+            verdict = self.review_verdicts.pop(0) if self.review_verdicts else "approved"
+            findings = (
+                []
+                if verdict == "approved"
+                else [
+                    {
+                        "severity": "high",
+                        "file": "feature.py",
+                        "line": 1,
+                        "title": "Wert falsch",
+                        "explanation": "VALUE muss 2 sein.",
+                    }
+                ]
+            )
+            content: dict[str, Any] = {
+                "verdict": verdict,
+                "summary": "geprüft",
+                "findings": findings,
+                "requested_checks": [],
+                "context_complete": True,
+                "missing_context": [],
+            }
+        elif "edits" in properties:
+            content = {"summary": "Datei angelegt", "question": None, "edits": self.worker_edits}
+            self.worker_edits = [
+                {"action": "replace_text", "path": "feature.py", "old": "1", "new": "2"}
+            ]
+        else:
+            task = {
+                "ref": "P1",
+                "title": "CSV-Export",
+                "description": "Export bauen",
+                "acceptance": "Test grün",
+                "priority": 1,
+                "depends_on": [],
+                "relevant_files": [],
+                "size": "S",
+            }
+            content = {
+                "summary": "Plan",
+                "tasks": [task],
+                "risks": [],
+                "questions": [],
+                "assumptions": [],
+            }
+        answer = {
+            "message": {"content": json.dumps(content), "thinking": ""},
+            "done": True,
+            "done_reason": self.done_reason,
+            "total_duration": 2_000_000_000,
+            "eval_count": 20,
+            "eval_duration": 1_000_000_000,
+        }
+        return 200, json.dumps(answer).encode()
+
+
+def ollama_env(tmp_path: Path, server: FakeServer, **settings: Any) -> Any:
+    values = {
+        "agent_mode": "real",
+        "worker_harness": "ollama",
+        "worker_model": TAG,
+        "worker_effort": "standard",
+        "reviewer_harness": "ollama",
+        "reviewer_model": TAG,
+        "reviewer_effort": "standard",
+        "planner_harness": "ollama",
+        "planner_model": TAG,
+        "planner_effort": "standard",
+        **settings,
+    }
+    env = make_env(tmp_path, allow_real=True, **values)
+    agents = AgentSet(
+        worker=OllamaWorker(CONFIG, transport=server),
+        reviewer=OllamaReviewer(CONFIG, transport=server),
+        planner=OllamaPlanner(CONFIG, transport=server),
+    )
+    env.orchestrator._agents = lambda _settings: agents  # noqa: SLF001
+    return env
+
+
+def assess(data_dir: Path, status: str = "PASS", **evaluations: bool) -> None:
+    entry = {
+        "model_version": VERSION,
+        "role": "reviewer",
+        "difficulty": "medium",
+        "status": status,
+        "cases": 2,
+        "evaluations": evaluations or {"objective": True, "claude": True, "codex": True},
+    }
+    source = data_dir / "assessment-source.json"
+    source.write_text(json.dumps({"assessments": [entry]}), encoding="utf-8")
+    import_file(source, data_dir)
+
+
+# --- end to end through the scheduler -----------------------------------------------------
+
+
+def test_worker_and_reviewer_run_end_to_end_but_local_approval_is_advisory(
+    tmp_path: Path,
+) -> None:
+    server = FakeServer()
+    env = ollama_env(tmp_path, server)
+    env.store.create_task(env.project_id, title="Feature", description="feature.py", acceptance="-")
+    run = env.orchestrator.start_run(env.project_id)
+    env.run_all()
+    task = env.task("T1")
+    assert task.status is TaskStatus.BLOCKED
+    assert "advisory" in (task.status_reason or "")
+    review = env.store.reviews(task_id=task.id, sha=task.head_sha)[-1]
+    assert review.harness == "ollama" and review.observed_model == VERSION
+    assert review.coverage is not None  # the material was inline, coverage recorded
+    prompts = [c["messages"][0]["content"] for c in server.chats]
+    assert any("VALUE = 1" in p for p in prompts[1:])  # the reviewer saw the worker's change
+    assert not task.integrated_sha  # nothing was integrated on an advisory approval
+    assert env.store.get_run(run.id).state is not RunState.WAITING_PROVIDER
+
+
+def test_an_activated_and_assessed_local_reviewer_approves_after_a_correction(
+    tmp_path: Path,
+) -> None:
+    server = FakeServer()
+    server.review_verdicts = ["changes_requested", "approved"]
+    env = ollama_env(
+        tmp_path,
+        server,
+        ollama_binding_reviews=True,
+        ollama_binding_review_models=[VERSION],
+    )
+    assess(env.orchestrator.data_dir)
+    env.store.create_task(env.project_id, title="Feature", description="feature.py", acceptance="-")
+    run = env.orchestrator.start_run(env.project_id)
+    env.run_all()
+    assert env.task("T1").status is TaskStatus.COMPLETED
+    assert (env.repo / "feature.py").exists() is False  # integration branch, not the checkout
+    worker_prompts = [c for c in server.chats if "edits" in c["format"]["properties"]]
+    assert (
+        len(worker_prompts) == 2
+        and "VALUE muss 2 sein" in (worker_prompts[1]["messages"][0]["content"])
+    )
+    assert env.store.get_run(run.id).state is RunState.COMPLETED
+
+
+def test_a_provisional_or_incomplete_assessment_never_binds(tmp_path: Path) -> None:
+    settings = ProjectSettings(ollama_binding_reviews=True, ollama_binding_review_models=[VERSION])
+    assess(tmp_path, status="PROVISIONAL")
+    assert binding_local_reviewers(settings, load(tmp_path)) == frozenset()
+    assess(tmp_path, objective=True, claude=True)  # Codex evaluation missing
+    assert binding_local_reviewers(settings, load(tmp_path)) == frozenset()
+    assess(tmp_path)
+    assert binding_local_reviewers(settings, load(tmp_path)) == {VERSION}
+    off = settings.model_copy(update={"ollama_binding_reviews": False})
+    assert binding_local_reviewers(off, load(tmp_path)) == frozenset()
+    other = settings.model_copy(update={"ollama_binding_review_models": [f"{TAG}@{'e' * 64}"]})
+    assert binding_local_reviewers(other, load(tmp_path)) == frozenset()  # other digest
+    (tmp_path / "ollama-assessments.json").write_text("{broken", encoding="utf-8")
+    assert load(tmp_path) == []
+    assert recommendations([], "reviewer") == []
+
+
+def test_an_unreachable_server_waits_without_retries_and_resumes(tmp_path: Path) -> None:
+    server = FakeServer()
+    server.down = True
+    env = ollama_env(
+        tmp_path, server, ollama_binding_reviews=True, ollama_binding_review_models=[VERSION]
+    )
+    assess(env.orchestrator.data_dir)
+    env.store.create_task(env.project_id, title="Feature", description="feature.py", acceptance="-")
+    run = env.orchestrator.start_run(env.project_id)
+    env.run_all()
+    state = env.store.get_run(run.id)
+    assert state.state is RunState.WAITING_PROVIDER
+    first_resume = state.resume_at
+    assert env.task("T1").technical_retries == 0
+    env.clock.advance(minutes=1, seconds=5)
+    env.run_all()
+    state = env.store.get_run(run.id)
+    assert state.state is RunState.WAITING_PROVIDER and state.resume_at > first_resume
+    assert state.resume_at - env.clock.now >= first_resume - env.clock.now  # growing pause
+    assert env.task("T1").technical_retries == 0 and not server.chats
+    server.down = False
+    env.clock.advance(minutes=5)
+    env.run_all()
+    assert env.task("T1").status is TaskStatus.COMPLETED
+    assert len([c for c in server.chats if "edits" in c["format"]["properties"]]) == 1
+
+
+def test_the_wait_for_the_server_is_bounded(tmp_path: Path) -> None:
+    server = FakeServer()
+    server.down = True
+    env = ollama_env(tmp_path, server)
+    env.orchestrator.ollama_max_wait = __import__("datetime").timedelta(minutes=10)
+    env.store.create_task(env.project_id, title="Feature", description="x", acceptance="-")
+    run = env.orchestrator.start_run(env.project_id)
+    for _ in range(12):
+        env.run_all()
+        env.clock.advance(minutes=3)
+    state = env.store.get_run(run.id)
+    assert state.state is RunState.NEEDS_USER and "Höchstwartezeit" in (state.state_reason or "")
+
+
+def test_the_planner_plans_with_an_overview_through_the_planning_service(
+    tmp_path: Path,
+) -> None:
+    server = FakeServer()
+    env = ollama_env(tmp_path, server)
+    plan = PlanningService(env.orchestrator).start(env.project_id, "CSV-Export", wait=True)
+    assert plan["status"] == "ready", plan
+    assert plan["result"]["tasks"][0]["title"] == "CSV-Export"
+    prompt = server.chats[-1]["messages"][0]["content"]
+    assert "README.md" in prompt  # the overview was inline
+    assert server.chats[-1]["options"]["num_ctx"] == 16384
+
+
+# --- adapter rules ------------------------------------------------------------------------
+
+
+def _review_request(tmp_path: Path, **change: Any) -> ReviewRequest:
+    values: dict[str, Any] = {
+        "task_key": "T1",
+        "title": "t",
+        "description": "d",
+        "acceptance": "a",
+        "checkout": tmp_path,
+        "base_sha": "0" * 40,
+        "sha": "1" * 40,
+        "diff": "diff",
+        "diff_truncated": False,
+        "attempt": 1,
+        "test_summary": "ok",
+        "model": TAG,
+        "effort": "standard",
+        "can_read_files": False,
+        **change,
+    }
+    return ReviewRequest(**values)
+
+
+def test_missing_cloud_and_unconfigured_models_need_the_user(tmp_path: Path) -> None:
+    server = FakeServer()
+    reviewer = OllamaReviewer(CONFIG, transport=server)
+    with pytest.raises(AgentError) as missing:
+        reviewer.review(_review_request(tmp_path, model="other:1b"))
+    assert missing.value.category is ErrorCategory.POLICY_BLOCK
+    server.models.append({"name": "big:cloud", "digest": "x", "remote_host": "ollama.com"})
+    with pytest.raises(AgentError) as cloud:
+        reviewer.review(_review_request(tmp_path, model="big:cloud"))
+    assert cloud.value.category is ErrorCategory.POLICY_BLOCK
+    with pytest.raises(AgentError) as unconfigured:
+        OllamaReviewer(OllamaConfig(), transport=server).review(_review_request(tmp_path))
+    assert unconfigured.value.category is ErrorCategory.POLICY_BLOCK
+    server.down = True
+    with pytest.raises(AgentError) as down:
+        reviewer.review(_review_request(tmp_path))
+    assert down.value.category is ErrorCategory.NETWORK_ERROR
+    assert down.value.detail == UNREACHABLE
+    assert not server.chats
+
+
+def test_cut_off_answers_secrets_and_file_access_are_refused(tmp_path: Path) -> None:
+    server = FakeServer()
+    reviewer = OllamaReviewer(CONFIG, transport=server)
+    server.done_reason = "length"
+    with pytest.raises(AgentError) as cut:
+        reviewer.review(_review_request(tmp_path))
+    assert cut.value.category is ErrorCategory.BAD_OUTPUT
+    calls = len(server.chats)
+    with pytest.raises(AgentError) as secret:
+        reviewer.review(_review_request(tmp_path, diff="+TOKEN = 'ghp_" + "a" * 30 + "'"))
+    assert secret.value.category is ErrorCategory.POLICY_BLOCK
+    assert len(server.chats) == calls  # nothing was sent
+    with pytest.raises(AgentError):
+        reviewer.review(_review_request(tmp_path, can_read_files=True))
+    assert contains_secret("-----BEGIN RSA PRIVATE KEY-----") and not contains_secret("x = 1")
+    planner = OllamaPlanner(CONFIG, transport=server)
+    with pytest.raises(AgentError):
+        planner.plan(PlanRequest(project_name="p", repo=tmp_path, request_text="x"))
+
+
+def test_profiles_set_context_sampling_and_reasoning() -> None:
+    worker = OllamaWorker(CONFIG)
+    assert worker.options("standard") == (
+        {"num_ctx": 16384, "temperature": 0.2, "top_p": 0.9},
+        False,
+    )
+    assert worker.options("reasoning") == ({"num_ctx": 32768}, True)
+    custom = OllamaConfig(
+        endpoint="http://10.0.0.5:11434", profiles={"long": {"num_ctx": 65536, "think": True}}
+    )
+    assert OllamaWorker(custom).options("long") == ({"num_ctx": 65536}, True)
+    with pytest.raises(ValueError, match="unknown Ollama profile"):
+        OllamaConfig(profiles={"turbo": {"num_ctx": 4096}})
+
+
+def test_the_worker_sees_named_files_first_and_never_hidden_ones(tmp_path: Path) -> None:
+    (tmp_path / ".env").write_text("SECRET=1", encoding="utf-8")
+    (tmp_path / ".git").mkdir()
+    (tmp_path / ".git" / "config").write_text("x", encoding="utf-8")
+    (tmp_path / "big.py").write_text("x" * 5000, encoding="utf-8")
+    (tmp_path / "named.py").write_text("y = 1\n" * 300, encoding="utf-8")
+    (tmp_path / "small.py").write_text("z = 1\n", encoding="utf-8")
+    chosen, left_out, files = select_context(tmp_path, "Bitte named.py anpassen", 4000)
+    names = [p for p, _ in chosen]
+    assert names[0] == "named.py" and "small.py" in names and "big.py" in left_out
+    assert all(not p.startswith(".") for p, _ in files)
+
+
+def test_cancelling_closes_the_connection() -> None:
+    cancel = threading.Event()
+    cancel.set()
+    import socket
+
+    server = socket.socket()
+    server.bind(("127.0.0.1", 0))
+    server.listen(1)
+    port = server.getsockname()[1]
+    try:
+        with pytest.raises(OllamaCancelled):
+            http_transport("POST", f"http://127.0.0.1:{port}/api/chat", b"{}", 2, 30, cancel)
+    finally:
+        server.close()
+
+
+# --- edit protocol ------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        "../x.py",
+        "/abs.py",
+        "C:/x.py",
+        "a\\b.py",
+        ".git/config",
+        "src/.env",
+        ".github/workflows/x.yml",
+        "a/./b.py",
+        "nul.txt",
+        "file.py:stream",
+        "key.pem",
+        "secrets/x.py",
+        "trailing.py.",
+        "",
+    ],
+)
+def test_unsafe_paths_are_refused(path: str) -> None:
+    assert path_problem(path) is not None
+
+
+def test_edits_are_all_checked_before_anything_is_written(tmp_path: Path) -> None:
+    (tmp_path / "a.py").write_bytes(b"one\r\ntwo\r\n")
+    good = {"action": "replace_text", "path": "a.py", "old": "two", "new": "three"}
+    with pytest.raises(EditRejected) as unsafe:
+        apply_edits(
+            {"edits": [good, {"action": "write_file", "path": "../x", "content": ""}]}, tmp_path
+        )
+    assert unsafe.value.unsafe
+    assert (tmp_path / "a.py").read_bytes() == b"one\r\ntwo\r\n"  # nothing written
+    with pytest.raises(EditRejected) as unusable:
+        apply_edits({"edits": [{**good, "old": "missing"}]}, tmp_path)
+    assert not unusable.value.unsafe
+    outcome = apply_edits(
+        {"edits": [good, {"action": "write_file", "path": "pkg/new.py", "content": "n\n"}]},
+        tmp_path,
+    )
+    assert outcome.written == ["a.py", "pkg/new.py"]
+    assert (tmp_path / "a.py").read_bytes() == b"one\r\nthree\r\n"  # line endings kept
+
+
+def test_a_link_cannot_redirect_an_edit(tmp_path: Path) -> None:
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    work = tmp_path / "work"
+    work.mkdir()
+    try:
+        (work / "link").symlink_to(outside, target_is_directory=True)
+    except OSError:
+        pytest.skip("symlinks are not available here")
+    with pytest.raises(EditRejected) as rejected:
+        apply_edits(
+            {"edits": [{"action": "write_file", "path": "link/x.py", "content": "x"}]}, work
+        )
+    assert rejected.value.unsafe and not (outside / "x.py").exists()
+
+
+def test_an_unsafe_worker_answer_writes_nothing(tmp_path: Path) -> None:
+    server = FakeServer()
+    server.worker_edits = [{"action": "write_file", "path": "../escape.py", "content": "x"}]
+    request = WorkerRequest(
+        task_key="T1",
+        title="t",
+        description="d",
+        acceptance="a",
+        worktree=tmp_path,
+        branch="b",
+        attempt=1,
+        kind="implement",
+        model=TAG,
+        effort="standard",
+    )
+    with pytest.raises(AgentError) as failed:
+        OllamaWorker(CONFIG, transport=server).implement(request)
+    assert failed.value.category is ErrorCategory.BAD_OUTPUT
+    assert not (tmp_path.parent / "escape.py").exists()
+
+
+# --- configuration, capabilities, gate ----------------------------------------------------
+
+
+def test_the_endpoint_is_validated_and_only_local_http_is_allowed() -> None:
+    assert validate_endpoint("http://192.168.178.5:11434/") == "http://192.168.178.5:11434"
+    assert validate_endpoint("http://gpu-pc:11434") == "http://gpu-pc:11434"
+    for bad in (
+        "http://8.8.8.8:11434",
+        "http://ollama.example.com:11434",
+        "http://u:p@10.0.0.1:11434",
+        "http://10.0.0.1:11434/api",
+        "ftp://10.0.0.1",
+        "http://10.0.0.1:11434?x=1",
+    ):
+        with pytest.raises(ValueError):
+            validate_endpoint(bad)
+    assert validate_endpoint("https://ollama.example.com") == "https://ollama.example.com"
+    with pytest.raises(ValueError):
+        AidoConfig(ollama={"endpoint": "http://8.8.8.8:11434"})
+    assert AidoConfig().ollama.endpoint == ""
+
+
+def test_settings_require_a_chosen_local_model_and_valid_versions() -> None:
+    with pytest.raises(ValueError, match="no automatic choice"):
+        ProjectSettings(worker_harness="ollama", worker_model="auto", worker_effort="standard")
+    with pytest.raises(ValueError):
+        ProjectSettings(worker_harness="ollama", worker_model=TAG, worker_effort="high")
+    with pytest.raises(ValueError):
+        ProjectSettings(ollama_binding_review_models=["model-without-digest"])
+    settings = ProjectSettings(
+        reviewer_harness="ollama", reviewer_model=TAG, reviewer_effort="reasoning"
+    )
+    assert settings.reviewer_harness == "ollama"
+
+
+def test_capabilities_always_inline_material_for_local_models() -> None:
+    assert needs_inline_material("ollama", "none") and needs_inline_material("ollama", "sandbox")
+    assert not needs_inline_material("claude-code", "none")
+    assert worker_isolation_problem("ollama", "sandbox") is None
+
+
+def test_the_factory_builds_ollama_adapters_with_the_configuration() -> None:
+    settings = ProjectSettings(
+        agent_mode="real",
+        worker_harness="ollama",
+        worker_model=TAG,
+        worker_effort="long",
+        reviewer_harness="codex-cli",
+        planner_harness="ollama",
+        planner_model=TAG,
+        planner_effort="standard",
+    )
+    agents = build_agents(settings, True, CONFIG)
+    assert isinstance(agents.worker, OllamaWorker) and agents.worker.config is CONFIG
+    assert agents.reviewer.harness == "codex-cli"
+    assert isinstance(agents.planner, OllamaPlanner)
+
+
+def _records(verdict: Verdict, findings: list[Finding] | None = None) -> tuple[Any, Any]:
+    from datetime import UTC, datetime
+
+    now = datetime.now(UTC)
+    sha = "a" * 40
+    test = TestRecord(
+        "t", "task", "run", sha, "python-unittest", ["x"], "passed", 0, None, now, now
+    )
+    review = ReviewRecord(
+        "r",
+        "task",
+        "run",
+        1,
+        "reviewer",
+        "ollama",
+        TAG,
+        VERSION,
+        "standard",
+        None,
+        sha,
+        verdict,
+        "s",
+        findings or [],
+        "single-review",
+        1,
+        now,
+        context_complete=True,
+        coverage={"complete": True, "files": [], "missing": []},
+    )
+    return test, review
+
+
+def test_the_gate_treats_local_reviews_as_advisory_unless_bound() -> None:
+    test, review = _records(Verdict.APPROVED)
+    common = {
+        "sha": "a" * 40,
+        "branch_tip": "a" * 40,
+        "test_command_id": "python-unittest",
+        "tests": [test],
+        "reviews": [review],
+        "required_roles": ("reviewer",),
+        "agent_mode": "real",
+        "settings_version": 1,
+    }
+    advisory = evaluate_gate(**common)
+    assert advisory.outcome == "blocked" and "advisory" in advisory.reasons[0]
+    bound = evaluate_gate(**common, binding_local_reviewers=frozenset({VERSION}))
+    assert bound.outcome in ("approved", "blocked")
+    if bound.outcome == "blocked":  # only for a coverage reason, never for "advisory"
+        assert "advisory" not in bound.reasons[0]
+    _, objection = _records(
+        Verdict.CHANGES_REQUESTED, [Finding(severity="high", file="a.py", title="bug")]
+    )
+    rejected = evaluate_gate(**{**common, "reviews": [objection]})
+    assert rejected.outcome == "changes_requested"  # objections always count
+    mock = evaluate_gate(**{**common, "agent_mode": "mock"})
+    assert mock.outcome == "blocked" and "not accepted" in mock.reasons[0]
+
+
+def test_the_client_reads_server_errors_without_crashing() -> None:
+    def transport(*args: Any) -> tuple[int, bytes]:
+        return 404, b'{"error": "model \\"x\\" not found, try pulling it first"}'
+
+    from aido.agents.ollama.client import OllamaModelMissing
+
+    with pytest.raises(OllamaModelMissing):
+        OllamaClient("http://10.0.0.2:11434", transport=transport).show("x")

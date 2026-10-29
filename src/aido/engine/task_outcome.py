@@ -452,7 +452,12 @@ class TaskOutcomes:
                 streak.append(call)
             else:
                 break
-        since = min([c.started_at for c in streak] + [now])
+        since = now
+        if len(streak) > 1:  # the outage continues: keep the recorded start
+            for event in reversed(self.store.events(run_id=run.id, limit=5000)):
+                if event.type == "waiting_provider" and event.payload.get("task") == task.key:
+                    since = min(datetime.fromisoformat(str(event.payload["since"])), now)
+                    break
         limit = self.ollama_max_wait
         if limit is not None and now - since >= limit:
             reason = (
@@ -487,6 +492,7 @@ class TaskOutcomes:
                     f"{task.key}: Ollama-Server nicht erreichbar während {task.status}; "
                     f"nächste Prüfung {resume.isoformat()} (kein Anbieterwechsel)",
                     payload={
+                        "task": task.key,
                         "since": since.isoformat(),
                         "resume_at": resume.isoformat(),
                         "attempts": len(streak),
