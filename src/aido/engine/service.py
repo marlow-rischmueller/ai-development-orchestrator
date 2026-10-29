@@ -18,12 +18,13 @@ import sys
 import threading
 import time
 import uuid
-from datetime import timedelta
+from datetime import datetime, timedelta
 from typing import Any
 
 from aido.engine.scheduler import Orchestrator
 from aido.models import RunControl, RunState
 from aido.storage.database import StorageError, data_operation
+from aido.storage.engine import utcnow
 
 logger = logging.getLogger("aido.scheduler")
 
@@ -119,6 +120,32 @@ class SchedulerService:
         self.holds_lease = acquired
         return acquired
 
+    def lease_is_mine(self) -> bool:
+        """True while this service still holds an unexpired scheduler lease.
+
+        A process that was suspended longer than the lease lasts may meanwhile have lost it to
+        another AIDO process; from then on it must not take further steps.
+        """
+        try:
+            info = self.orchestrator.store.lease_info(LEASE_SCOPE)
+        except StorageError:
+            return False
+        mine = bool(info) and info["owner_id"] == self.owner_id  # type: ignore[index]
+        if mine and datetime.fromisoformat(info["expires_at"]) > utcnow():  # type: ignore[index]
+            return True
+        if self.holds_lease:
+            logger.error("the scheduler lease is no longer held by this process; pausing steps")
+            self.holds_lease = False
+        return False
+
+    def _renew(self) -> None:
+        """Heartbeat; if another process holds the lease now, cancel the running step."""
+        acquired, _ = self.orchestrator.store.acquire_lease(LEASE_SCOPE, self.owner_id, LEASE_TTL)
+        if not acquired:
+            logger.error("lost the scheduler lease to another process; cancelling the running step")
+            self.holds_lease = False
+            self._cancel.set()
+
     def _tick_all(self) -> bool:
         progressed = False
         for run in self.orchestrator.store.open_runs():
@@ -126,7 +153,9 @@ class SchedulerService:
                 break
             self._cancel.clear()
             try:
-                progressed |= self.orchestrator.tick(run.id, self._cancel)
+                progressed |= self.orchestrator.tick(
+                    run.id, self._cancel, holds_lease=self.lease_is_mine
+                )
             except StorageError as exc:
                 self.last_error = str(exc)
                 logger.error("storage error while processing run %s: %s", run.id, exc)
@@ -175,7 +204,7 @@ class SchedulerService:
             try:
                 now = time.monotonic()
                 if self.holds_lease and now - last_renewal >= HEARTBEAT_SECONDS:
-                    store.acquire_lease(LEASE_SCOPE, self.owner_id, LEASE_TTL)
+                    self._renew()
                     last_renewal = now
                 if any(r.control is RunControl.STOP_NOW for r in store.open_runs()):
                     self._cancel.set()

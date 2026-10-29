@@ -131,6 +131,16 @@ class EvidenceRecords:
             ).fetchone()
         return None if row is None else _call_from_row(row)
 
+    def interrupt_call(self, call_id: str, detail: str, now: datetime | None = None) -> bool:
+        """Mark one call ``interrupted`` only if it is still ``running``; True if it was."""
+        with self._tx() as conn:
+            changed = conn.execute(
+                "UPDATE agent_calls SET status = 'interrupted', error_category = 'tool_crash', "
+                "error_detail = ?, finished_at = ? WHERE id = ? AND status = 'running'",
+                (detail[:2000], _ts(now or utcnow()), call_id),
+            ).rowcount
+        return changed == 1
+
     def interrupt_running_calls(self, now: datetime | None = None) -> list[AgentCallRecord]:
         """Mark calls left ``running`` by a dead scheduler as ``interrupted``."""
         now = now or utcnow()

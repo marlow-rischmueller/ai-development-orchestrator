@@ -53,6 +53,8 @@ from aido.storage.store_base import (
     utcnow,
 )
 
+MAX_TITLE = 200  # kept importable for compatibility; titles are validated in the API/backlog
+
 _TASK_FIELDS = frozenset(
     {
         "title",
@@ -874,6 +876,7 @@ def _run_from_row(row: sqlite3.Row) -> Run:
 # Names importable from this module before the split into record modules stay importable.
 __all__ = [
     "MAX_TEXT",
+    "MAX_TITLE",
     "AgentCallRecord",
     "ConflictError",
     "EngineStore",

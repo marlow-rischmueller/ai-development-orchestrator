@@ -24,7 +24,7 @@ from aido.engine.routing import Decision, RoutingError
 from aido.git.repo import GitError
 from aido.models import ErrorCategory, Run, Task, TaskStatus
 from aido.sandbox.backend import SandboxError, SandboxSpec, runtime_read_roots
-from aido.storage.engine import AgentCallRecord, EngineStore, EventIn
+from aido.storage.engine import AgentCallRecord, ConflictError, EngineStore, EventIn
 
 logger = logging.getLogger("aido.engine")
 _Result = TypeVar("_Result", WorkerResult, ReviewResult)
@@ -263,20 +263,22 @@ class WorkerSteps:
     def _close_orphaned_calls(self, calls: list[AgentCallRecord]) -> None:
         """Treat a call of this attempt that is still recorded as running as crashed.
 
-        Steps run one at a time and recovery closes the calls of a dead process, so such a
-        record is not executing: its outcome could not be saved (e.g. a storage error). It
-        becomes a bounded technical retry instead of a silent new start of the agent.
+        Steps run one at a time in the process that holds the scheduler lease (``tick``
+        checks it), and taking over the lease interrupts the calls of the previous holder, so
+        such a record is not executing: its outcome could not be saved (e.g. a storage error).
+        It becomes a bounded technical retry instead of a silent new start of the agent. The
+        update is conditional: a call that finished meanwhile is left alone.
         """
         orphans = [c for c in calls if c.status == "running"]
         if not orphans:
             return
-        for orphan in orphans:
-            self.store.finish_agent_call(
-                orphan.id,
-                status="interrupted",
-                error_category=ErrorCategory.TOOL_CRASH.value,
-                error_detail="the outcome of this call was not recorded",
-            )
+        closed = [
+            c
+            for c in orphans
+            if self.store.interrupt_call(c.id, "the outcome of this call was not recorded")
+        ]
+        if len(closed) != len(orphans):
+            raise ConflictError("an agent call of this task changed meanwhile")
         raise AgentError(
             ErrorCategory.TOOL_CRASH,
             f"the outcome of the previous {orphans[0].role} call was not recorded",

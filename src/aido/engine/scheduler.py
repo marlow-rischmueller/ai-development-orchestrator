@@ -387,11 +387,23 @@ class Orchestrator(RunStartChecks, WorkerSteps, VerificationSteps, TaskOutcomes)
     # --- scheduling ----------------------------------------------------------
 
     @data_operation
-    def tick(self, run_id: str, cancel: threading.Event | None = None) -> bool:
-        """Perform at most one step of ``run_id``; return True if anything changed."""
+    def tick(
+        self,
+        run_id: str,
+        cancel: threading.Event | None = None,
+        *,
+        holds_lease: Callable[[], bool] | None = None,
+    ) -> bool:
+        """Perform at most one step of ``run_id``; return True if anything changed.
+
+        ``holds_lease`` (from the scheduler service) is asked first: a process that lost the
+        scheduler lease to another one - e.g. after being suspended - must not take a step.
+        """
         cancel = cancel or threading.Event()
         if self.maintenance:
             return False  # an update is being prepared; the run continues afterwards
+        if holds_lease is not None and not holds_lease():
+            return False
         run = self.store.get_run(run_id)
         if not run.is_open:
             return False

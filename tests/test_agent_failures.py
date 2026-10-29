@@ -199,6 +199,7 @@ def test_names_from_before_the_module_split_stay_importable() -> None:
     )
     from aido.storage.engine import (  # noqa: F401
         MAX_TEXT,
+        MAX_TITLE,
         AgentCallRecord,
         ConflictError,
         EngineStore,
@@ -207,3 +208,62 @@ def test_names_from_before_the_module_split_stay_importable() -> None:
         ValidationFailed,
         utcnow,
     )
+
+
+def test_an_orphan_that_finished_meanwhile_is_not_overwritten(tmp_path: Path) -> None:
+    from aido.storage.engine import ConflictError
+
+    env = make_env(tmp_path)
+    task = env.store.create_task(env.project_id, title="A", description="a", acceptance="-")
+    run = env.orchestrator.start_run(env.project_id)
+    env.orchestrator.tick(run.id)  # starts T1
+    call, _ = env.store.start_agent_call(
+        run_id=run.id,
+        task_id=task.id,
+        idempotency_key=f"{task.id}:a1:worker:n1",
+        role="worker",
+        harness="mock-worker",
+        requested_model=None,
+        effort=None,
+    )
+    snapshot = env.store.list_agent_calls(task_id=task.id)  # still says "running"
+    env.store.finish_agent_call(call.id, status="done")  # ... but the call finished meanwhile
+    with pytest.raises(ConflictError):
+        env.orchestrator._close_orphaned_calls(snapshot)  # noqa: SLF001
+    assert env.store.get_agent_call(call.id).status == "done"
+
+
+def test_a_scheduler_that_lost_its_lease_takes_no_further_step(tmp_path: Path) -> None:
+    from aido.engine.service import LEASE_SCOPE, LEASE_TTL
+
+    env = make_env(tmp_path)
+    env.store.create_task(env.project_id, title="A", description="a", acceptance="-")
+    run = env.orchestrator.start_run(env.project_id)
+    old = env.service()
+    assert old._acquire()  # noqa: SLF001
+    assert old.lease_is_mine()
+    # The old process is suspended past its lease; another process takes over.
+    env.store.acquire_lease(LEASE_SCOPE, old.owner_id, timedelta(seconds=-1))
+    acquired, previous = env.store.acquire_lease(LEASE_SCOPE, "other-process", LEASE_TTL)
+    assert acquired and previous == old.owner_id
+
+    assert not old._tick_all()  # noqa: SLF001
+    assert not old.holds_lease
+    assert env.store.get_run(run.id).active_task_id is None  # T1 was not started
+    assert env.task("T1").status is TaskStatus.QUEUED
+    assert not env.orchestrator.tick(run.id, holds_lease=lambda: False)
+
+
+def test_the_heartbeat_cancels_the_running_step_when_the_lease_is_gone(tmp_path: Path) -> None:
+    from aido.engine.service import LEASE_SCOPE, LEASE_TTL
+
+    env = make_env(tmp_path)
+    old = env.service()
+    assert old._acquire()  # noqa: SLF001
+    env.store.acquire_lease(LEASE_SCOPE, old.owner_id, timedelta(seconds=-1))
+    env.store.acquire_lease(LEASE_SCOPE, "other-process", LEASE_TTL)
+
+    old._renew()  # noqa: SLF001
+
+    assert old._cancel.is_set() and not old.holds_lease  # noqa: SLF001
+    assert env.store.lease_info(LEASE_SCOPE)["owner_id"] == "other-process"
