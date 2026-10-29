@@ -98,7 +98,7 @@ _CREDENTIAL_KEY = re.compile(
     r"TOKEN|API[_-]?KEY|PRIVATE[_-]?KEY|CREDENTIALS?|ACCESS[_-]?KEY|AUTH[_-]?KEY)"
     # name, optional closing quote/bracket (config["password"] = ...), then an assignment
     # operator: = := += ?= ||= => or ":" - but not a comparison (==)
-    r"[A-Za-z0-9_.-]*)[\"']?\]?\s*(?:=>|[:+?|&.]?=(?!=)|:(?!:))[ \t]*"
+    r"[A-Za-z0-9_.-]*)[\"']?\s*\]?\s*(?:=>|[:+?|&.]?=(?!=)|:(?!:))[ \t]*"
 )
 # Only what FOLLOWS the last credential word decides (``TOKEN_LIMIT``, ``PASSWORD_FILE``);
 # ``ID_TOKEN``, ``PASSWORD_RESET_TOKEN``, ``API_KEYS`` or ``secrets`` stay credentials.
@@ -112,7 +112,12 @@ _METADATA_SUFFIX = re.compile(
     r"(?i)^[_.-](?:COUNT|LIMIT|USAGE|BUDGET|LENGTH|SIZE|TYPE|FILE|PATH|DIR|NAME|URL|ENV|VAR|"
     r"ID|FIELD|HINT|POLICY|EXPIRES?|EXPIRY|TTL|TIMEOUT|PER)(?:$|[_.-])"
 )
-_TOKEN_COUNT_SUFFIX = re.compile(r"(?i)^S(?:$|[_.-])")
+# Language-model token counts by their usual names - not ACCESS_TOKENS or auth_tokens.
+_TOKEN_COUNT = re.compile(
+    r"(?i)^(?:[A-Za-z0-9]+[_.-])*?(?:max|min|prompt|completion|output|input|total|num|context|"
+    r"eval|used|remaining|cached|reasoning|thinking)[_.-]?tokens(?:$|[_.-])"
+    r"|^tokens(?:$|[_.-](?:per|used|count|limit|total|in|out|budget|max|min)(?:$|[_.-]))"
+)
 _JWT = re.compile(r"\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}")
 # Python string prefixes (r, b, f, u and pairs) and PowerShell here-strings (@" ... "@).
 _PREFIXED_QUOTE = re.compile(r'(?i)(?:[rbfu]{1,2}|\$?@\$?|\$)(?="""|\'\'\'|"|\')')
@@ -126,8 +131,9 @@ _SPACED_CREDENTIAL = (
     re.compile(r"(?i)^[ \t]*[+-]?[ \t]*(?:ENV|ARG)[ \t]+" + _MARKED_NAME + r"[ \t]+(?=\S)"),
     re.compile(r"(?i)(?:^|(?<=[\s(]))--?" + _MARKED_NAME + r"[ \t]+(?=[^\s-])"),
     re.compile(
-        r"(?i)^[ \t]*[+-]?[ \t]*(?:(?:machine[ \t]+\S+|default)[ \t]+)?"
-        r"(?:login[ \t]+\S+[ \t]+)?(?P<name>password)[ \t]+(?=\S)"
+        # .netrc: fields (machine, default, login, account, ...) in any order before it
+        r"(?i)^[ \t]*[+-]?[ \t]*(?:(?:machine|default|login|account)\b[^\n]*?[ \t]+)?"
+        r"(?P<name>password)[ \t]+(?=\S)"
     ),
     # key-value calls: set("password", "..."), os.environ.setdefault("API_KEY", "...")
     re.compile(r"(?i)[\"'](?!-)" + _MARKED_NAME + r"[\"']\s*,\s*"),  # not "--option"
@@ -217,8 +223,7 @@ def _credential_match(body: str) -> re.Match[str] | None:
         name = match.group("name")
         last = list(_MARKER.finditer(name))[-1]
         suffix = name[last.end() :]
-        tokens = last.group(0).upper() == "TOKEN" and _TOKEN_COUNT_SUFFIX.match(suffix)
-        if not (_METADATA_SUFFIX.match(suffix) or tokens):
+        if not (_METADATA_SUFFIX.match(suffix) or _TOKEN_COUNT.match(name)):
             return match
     return None
 

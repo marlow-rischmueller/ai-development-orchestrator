@@ -1068,3 +1068,24 @@ def test_review_10_forms_lose_every_fragment(tmp_path: Path) -> None:
     assert "+next: 1" in sent
     for keep in ("if password == other:", "max_tokens = 100", "prompt_tokens: 12"):
         assert scrub(keep) == (keep, 0), keep
+
+
+def test_review_11_forms_lose_every_fragment(tmp_path: Path) -> None:
+    lines = [
+        '+ACCESS_TOKENS = ["tokpw51"]',
+        '+auth_tokens: {alice: "tokpw52"}',
+        '+config["password" ] = "idxpw53"',
+        '+config[ "password" ] = """idxpw54',
+        '+idxpw55"""',
+        "+default login alice account app password netpw56",
+        "+machine h password netpw57 login bob",
+        "+max_tokens = 100",
+    ]
+    server = FakeServer()
+    OllamaReviewer(CONFIG, transport=server).review(
+        _review_request(tmp_path, diff="\n".join(["@@ -0,0 +1,8 @@", *lines]))
+    )
+    sent = server.chats[-1]["messages"][0]["content"]
+    for number in range(51, 58):
+        assert f"pw{number}" not in sent, number
+    assert "+max_tokens = 100" in sent
