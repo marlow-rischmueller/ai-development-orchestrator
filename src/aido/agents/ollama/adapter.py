@@ -86,14 +86,22 @@ def _endpoint_lock(endpoint: str) -> threading.Lock:
 
 
 # Credential-like values never leave the computer. After a credential-named key and its
-# "=" or ":" the REST OF THE LINE is replaced by [ENTFERNT] (also following lines of a YAML
-# block and backslash continuations) - no attempt to find where a value ends, so escaped
-# quotes, spaces or dots cannot leave fragments. Only pure variable references ($X, ${X},
-# %X%) stay. A false positive hides the rest of one line; nothing is refused because of it.
+# "=" or ":" the REST OF THE LINE is replaced by [ENTFERNT], and so is every following line
+# that still belongs to the value: an unclosed quote or bracket, a backslash continuation,
+# a YAML block (| or >) or a value on the deeper indented next lines (also inside a unified
+# diff, whose +/- markers are ignored for the indentation). There is no attempt to find
+# where a value ends inside a line, so escaped quotes, spaces or dots leave no fragments.
+# Only pure variable references ($X, ${X}, %X%) stay. A false positive hides the rest of a
+# line; nothing is refused because of it.
 _CREDENTIAL_KEY = re.compile(
-    r"(?i)(?<![A-Za-z0-9])[A-Za-z0-9_.-]*(?:PASSWORD|PASSWD|PASSPHRASE|SECRET(?:[_-]?KEY)?|"
+    r"(?i)(?<![A-Za-z0-9])(?P<name>[A-Za-z0-9_.-]*(?:PASSWORD|PASSWD|PWD|PASSPHRASE|SECRET|"
     r"TOKEN|API[_-]?KEY|PRIVATE[_-]?KEY|CREDENTIALS?|ACCESS[_-]?KEY|AUTH[_-]?KEY)"
-    r"[\"']?\s*(?:=|:(?!:))[ \t]*"
+    r"[A-Za-z0-9_.-]*)[\"']?\s*(?:=|:(?!:))[ \t]*"
+)
+# Names that contain a marker but describe something else (counts, limits, files, paths).
+_NOT_A_CREDENTIAL = re.compile(
+    r"(?i)(?:TOKENS|_PER_|(?:^|[_.-])(?:COUNT|LIMIT|USAGE|BUDGET|LENGTH|SIZE|TYPE|FILE|PATH|"
+    r"DIR|NAME|URL|ENV|VAR|ID|FIELD|HINT|POLICY|EXPIRES?|EXPIRY|TTL|TIMEOUT|RESET)(?:$|[_.-]))"
 )
 _REFERENCE_ONLY = re.compile(
     r"""^["']?(?:\$\{?[A-Za-z_][A-Za-z0-9_]*\}?|%[A-Za-z_][A-Za-z0-9_]*%)["']?"""
@@ -104,10 +112,58 @@ _PRIVATE_KEY_BLOCK = re.compile(
 )
 _URL_CREDENTIALS = re.compile(r"(?i)\b(?P<scheme>[a-z][a-z0-9+.-]*://)[^\s/@:]+:[^\s/@]+@")
 REMOVED = "[ENTFERNT]"
+_QUOTES = ('"""', "'''", '"', "'", "`")
+_OPENERS = frozenset(" \t=:([{,+")
+
+
+def _content(line: str) -> str:
+    """A line without a unified-diff marker (+ or -), for indentation and scanning."""
+    if line[:1] in "+-" and not line.startswith(("+++", "---")):
+        return line[1:]
+    return line
 
 
 def _indent(line: str) -> int:
     return len(line) - len(line.lstrip(" \t"))
+
+
+def _scan(text: str, quote: str | None, depth: int) -> tuple[str | None, int]:
+    """Open quote and bracket depth after ``text``, starting from the given state."""
+    index = 0
+    while index < len(text):
+        char = text[index]
+        if quote is not None:
+            if char == "\\":
+                index += 2
+                continue
+            if text.startswith(quote, index):
+                index += len(quote)
+                quote = None
+                continue
+            index += 1
+            continue
+        if char == "#":
+            break  # a comment: the rest of the line is no code
+        opener = next((q for q in _QUOTES if text.startswith(q, index)), None)
+        previous = text[:index].rstrip()[-1:] if text[:index].strip() else ""
+        # A quote opens a string only where a value or argument can start (not "it's").
+        if opener is not None and (previous == "" or previous in _OPENERS):
+            quote = opener
+            index += len(opener)
+            continue
+        if char in "([{":
+            depth += 1
+        elif char in ")]}":
+            depth = max(0, depth - 1)
+        index += 1
+    return quote, depth
+
+
+def _credential_match(body: str) -> re.Match[str] | None:
+    for match in _CREDENTIAL_KEY.finditer(body):
+        if not _NOT_A_CREDENTIAL.search(match.group("name")):
+            return match
+    return None
 
 
 def _scrub_assignments(text: str) -> tuple[str, int]:
@@ -120,29 +176,26 @@ def _scrub_assignments(text: str) -> tuple[str, int]:
         index += 1
         cr = "\r" if line.endswith("\r") else ""
         body = line[:-1] if cr else line
-        match = _CREDENTIAL_KEY.search(body)
+        match = _credential_match(body)
         rest = body[match.end() :] if match else ""
-        if match is None or _REFERENCE_ONLY.match(rest.strip() or "$X"):
+        value = rest.strip()
+        if match is None or (value and _REFERENCE_ONLY.match(value)):
             out.append(line)
             continue
         out.append(body[: match.end()] + REMOVED + cr)
         count += 1
-        value = rest.strip()
-        # A YAML block (| or >) or a value on the following, deeper indented lines, and
-        # backslash line continuations belong to the value: they are removed as well.
-        deeper = value == "" or value[:1] in "|>" or value.endswith(("(", "[", "{"))
+        quote, depth = _scan(rest, None, 0)
         continued = value.endswith("\\")
-        quote = next((q for q in ('"""', "'''") if value.count(q) % 2 == 1), None)
-        base = _indent(body)
+        deeper = value == "" or value[:1] in "|>"
+        base = _indent(_content(body))
         while index < len(lines):
-            following = lines[index].rstrip("\r")
-            if quote is not None:  # inside a triple-quoted string: up to its end
+            following = _content(lines[index].rstrip("\r"))
+            if quote is not None or depth > 0 or continued:
+                quote, depth = _scan(following, quote, depth)
+                continued = following.rstrip().endswith("\\")
                 index += 1
-                if quote in following:
-                    quote = None
                 continue
-            if continued or (deeper and (not following.strip() or _indent(following) > base)):
-                continued = following.endswith("\\")
+            if deeper and (not following.strip() or _indent(following) > base):
                 index += 1
                 continue
             break

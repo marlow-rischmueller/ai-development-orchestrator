@@ -964,3 +964,42 @@ def test_no_fragment_of_a_value_reaches_the_server(tmp_path: Path) -> None:
         assert piece not in sent, piece
     assert result.usage and result.usage["values_removed"] >= len(forms)
     assert "next: 1" in sent  # what follows a YAML block stays
+
+
+def test_review_8_forms_lose_every_fragment_inside_a_real_diff(tmp_path: Path) -> None:
+    fragments = ["quokkapw1", "zebrafishpw2", "lanternpw3", "marmaladepw4", "otterpw5"]
+    diff = "\n".join(
+        [
+            "diff --git a/config.yaml b/config.yaml",
+            "--- a/config.yaml",
+            "+++ b/config.yaml",
+            "@@ -1,2 +1,9 @@",
+            "+DB_PWD=quokkapw1",
+            "+API_KEY_PROD=zebrafishpw2",
+            "+password:",
+            "+  lanternpw3",
+            "+db_secret: |",
+            "+  marmaladepw4",
+            "+next: 1",
+            '+PASSWORD = ("first"',
+            '+    "otterpw5")',
+            " unchanged: true",
+        ]
+    )
+    server = FakeServer()
+    OllamaReviewer(CONFIG, transport=server).review(_review_request(tmp_path, diff=diff))
+    sent = server.chats[-1]["messages"][0]["content"]
+    for fragment in fragments:
+        assert fragment not in sent, fragment
+    assert "+next: 1" in sent and "unchanged: true" in sent
+
+
+def test_metric_and_file_names_are_not_treated_as_credentials() -> None:
+    for line in (
+        "tokens_per_second = 3",
+        "max_tokens = 4",
+        "PASSWORD_FILE = '/run/secrets/db'",
+        "token_limit: 100",
+        "prompt_tokens: 12",
+    ):
+        assert scrub(line) == (line, 0), line
