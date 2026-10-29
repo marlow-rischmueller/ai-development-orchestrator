@@ -17,6 +17,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+from aido.agents.capabilities import worker_isolation_problem
 from aido.agents.process import api_key_violations
 from aido.agents.transcript import token_totals
 from aido.engine.finalize import run_git_state
@@ -368,15 +369,15 @@ def attention(orch: Orchestrator, project_id: str) -> list[dict[str, Any]]:
                     ],
                 }
             )
-        if settings.isolation == "sandbox" and settings.worker_harness == "codex-cli":
-            from aido.agents.codex import NOT_ISOLATABLE
-
+        if refusal := worker_isolation_problem(settings.worker_harness, settings.isolation):
+            worker = harness(settings.worker_harness)
             items.append(
                 {
+                    # Historical, stable id; used for every provider that cannot be isolated.
                     "id": "codex-worker-isolation",
                     "severity": "action",
-                    "title": "Codex als Worker passt nicht zur Sandbox",
-                    "reason": NOT_ISOLATABLE,
+                    "title": f"{worker} als Worker passt nicht zur Sandbox",
+                    "reason": refusal,
                     "task": None,
                     "consequence": "Runs können nicht starten.",
                     "actions": [

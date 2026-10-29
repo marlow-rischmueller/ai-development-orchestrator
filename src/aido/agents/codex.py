@@ -44,6 +44,7 @@ from aido.agents.base import (
     WorkerRequest,
     WorkerResult,
 )
+from aido.agents.capabilities import CODEX_NOT_ISOLATABLE
 from aido.agents.limits import classify_failure, parse_reset_time
 from aido.agents.process import (
     LaunchError,
@@ -69,11 +70,7 @@ from aido.models import ErrorCategory, Finding, Verdict
 Runner = Callable[..., ProcessResult]
 EXTRA_TOOLS = ("browser_use", "computer_use", "in_app_browser", "apps", "plugins")
 _FEATURES: dict[tuple[str, ...], frozenset[str]] = {}
-NOT_ISOLATABLE = (
-    "Codex als Worker lässt sich auf diesem System nicht vollständig isolieren (Codex-CLI "
-    "0.164 kann das Lesen persönlicher Dateien in 'exec' nicht sperren). Bitte Claude Code "
-    "als Worker wählen oder für ein vertrauenswürdiges Projekt 'Ohne Isolation'."
-)
+NOT_ISOLATABLE = CODEX_NOT_ISOLATABLE
 
 
 class _CodexBase:

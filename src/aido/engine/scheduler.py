@@ -46,6 +46,11 @@ from aido.agents.base import (
     WorkerRequest,
     WorkerResult,
 )
+from aido.agents.capabilities import (
+    capabilities,
+    needs_inline_material,
+    worker_isolation_problem,
+)
 from aido.agents.limits import MAX_PLAUSIBLE_RESET, backoff_delay
 from aido.agents.process import LaunchError, api_key_violations, resolve_command
 from aido.agents.rules import rules_for
@@ -971,8 +976,8 @@ class Orchestrator:
         argv = self.test_commands.get(run.settings.test_command_id or "")
         if not argv or not run.settings.worker_self_test:
             return None, {}
-        if worker.harness == "codex-cli":
-            # Codex runs every command inside its own sandbox (AIDO's profile when isolated).
+        if capabilities(worker.harness).sandboxes_own_commands:
+            # E.g. Codex runs every command inside its own sandbox.
             return tuple(argv), {}
         if run.settings.isolation != "sandbox":
             return tuple(argv), {}
@@ -1333,7 +1338,7 @@ class Orchestrator:
         reload = _reload_wanted(existing)
         called = False
         if not existing or reload:
-            inline = reviewer.harness == "codex-cli" and run.settings.isolation == "sandbox"
+            inline = needs_inline_material(reviewer.harness, run.settings.isolation)
             material = build_material(
                 repo,
                 task.base_sha or "",
@@ -2070,14 +2075,10 @@ class Orchestrator:
                 "werden: Tests würden agentengeschriebenen Code ungeschützt auf diesem Rechner "
                 "ausführen. Empfohlen: Sicherheitsstufe 'Sandbox'."
             )
-        if (
-            settings.agent_mode == "real"
-            and settings.isolation == "sandbox"
-            and settings.worker_harness == "codex-cli"
+        if settings.agent_mode == "real" and (
+            refusal := worker_isolation_problem(settings.worker_harness, settings.isolation)
         ):
-            from aido.agents.codex import NOT_ISOLATABLE
-
-            raise RunStartError(NOT_ISOLATABLE)
+            raise RunStartError(refusal)
         if settings.isolation == "sandbox":
             problem = self._sandbox_problem()
             if problem:

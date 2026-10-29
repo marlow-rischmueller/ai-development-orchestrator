@@ -19,6 +19,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from aido.agents.base import AgentError, PlanRequest
+from aido.agents.capabilities import needs_inline_material
 from aido.agents.limits import MAX_PLAUSIBLE_RESET, backoff_delay
 from aido.agents.rules import rules_for
 from aido.engine import backlog
@@ -228,7 +229,7 @@ class PlanningService:
                 if t.status is not TaskStatus.CANCELLED
             ]
             overview = ""
-            if plan["harness"] == "codex-cli" and settings.isolation == "sandbox":
+            if needs_inline_material(plan["harness"], settings.isolation):
                 overview = _overview(repo, sha)
             request = PlanRequest(
                 project_name=Path(self.store.project_path(project_id)).name,
