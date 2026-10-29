@@ -222,12 +222,13 @@ def _one(
         "suite_version": SUITE_VERSION,
         "started_at": _now(),
     }
+    # Identity first: an attempt that dies without meta.json (crash, Ctrl+C) is still found.
+    _write_new(target / "attempt.json", _dump(meta))
     _write_new(target / "prompt.md", prompt)
     started = dt.datetime.now(dt.UTC)
     try:
         before = client.loaded()
         request, result = client.chat(model, prompt, schema=schema, options=options)
-        after = client.loaded()
     except OllamaUnavailable as exc:
         meta.update(finished_at=_now(), status="interrupted", error=str(exc))
         _write_new(target / "meta.json", _dump(meta))
@@ -237,11 +238,16 @@ def _one(
         _write_new(target / "meta.json", _dump(meta))
         return True
     wall = (dt.datetime.now(dt.UTC) - started).total_seconds()
+    # The returned answer is saved before any optional telemetry can fail.
     _write_new(target / "request.json", _dump(request))
     _write_new(target / "response.raw.json", _dump(result.raw))
     _write_new(target / "output.md", result.content)
     if result.thinking:
         _write_new(target / "thinking.md", result.thinking)
+    try:
+        after: Any = client.loaded()
+    except OllamaError as exc:
+        after = {"error": str(exc)}
     meta.update(
         finished_at=_now(),
         wall_seconds=round(wall, 3),
@@ -259,7 +265,14 @@ def _results(run: Path) -> list[tuple[Task, Path, dict[str, Any]]]:
     tasks = {t.id: t for t in load_tasks()}
     found = []
     for sample in sorted(run.glob("results/*/*/r*")):
-        metas = [(p.parent, _meta(p)) for p in sorted(sample.glob("a*/meta.json"))]
+        metas = []
+        for attempt in sorted(p for p in sample.glob("a*") if p.is_dir()):
+            if (attempt / "meta.json").is_file():
+                metas.append((attempt, _meta(attempt / "meta.json")))
+            elif (attempt / "attempt.json").is_file():  # ended without a record: interrupted
+                metas.append(
+                    (attempt, {**_meta(attempt / "attempt.json"), "status": "interrupted"})
+                )
         finished = [(f, m) for f, m in metas if m.get("status") in FINAL_STATES]
         # The finished attempt counts; a sample with only interrupted attempts counts as an
         # error, so it can never silently disappear from the evaluation.

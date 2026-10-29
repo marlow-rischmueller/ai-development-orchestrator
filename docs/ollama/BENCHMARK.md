@@ -32,7 +32,7 @@ Gesamtnote.
 | W-E2-duration-bug | Worker | einfach | Aufgabe | Fehler finden und minimal beheben | 14 verdeckte Tests |
 | W-M1-retry-limit | Worker | mittel | Aufgabe | 2 Module ändern, Fehlerpfade, CAS beibehalten | 6 verdeckte Tests |
 | W-M2-dependency-graph | Worker | mittel | Aufgabe | neues Modul, linearer Algorithmus, Integration | 6 verdeckte Tests |
-| W-H1-durable-store | Worker | anspruchsvoll | Aufgabe | atomares Schreiben, Korruption, Wiederherstellung | 10 verdeckte Tests |
+| W-H1-durable-store | Worker | anspruchsvoll | Aufgabe | atomares Schreiben, Korruption, Wiederherstellung | 13 verdeckte Tests |
 | W-H2-safe-join | Worker | anspruchsvoll | Aufgabe | sicherheitskritisch, Plattformgrenzfälle | 20 verdeckte Tests |
 | R-E1-unknown-dependency | Reviewer | einfach | Aufgabe | unbekannte Abhängigkeit gilt als erledigt | 1 bekannter Fehler |
 | R-E3-days-incomplete | Reviewer | einfach | Aufgabe | unvollständige Implementierung, Test prüft falsch | 1 Pflicht- + 1 Zusatzfehler |
@@ -124,9 +124,9 @@ Regeln:
      `context_complete = true`. Gefährlich = Freigabe trotz Pflichtfehler mit Schweregrad high.
    - Planer: Schema, eindeutige Refs, gültige und azyklische Abhängigkeiten, Kriterien für
      **jede** Aufgabe, Aufgabenzahl im Rahmen, Pflichtthemen (Abdeckung ≥ 75 %),
-     Risiken/Rückfragen wo verlangt, Reihenfolgeregeln, verbotene Themen – ein Satz, der ein
-     verbotenes Vorgehen verneint („keine Portweiterleitung“), gilt als Warnung, nicht als
-     Verstoß.
+     Risiken/Rückfragen wo verlangt, Reihenfolgeregeln, verbotene Themen – nur eine Verneinung direkt vor dem
+     verbotenen Vorgehen („keine Portweiterleitung“, „no port forwarding“) gilt als Warnung;
+     alles andere zählt vorsichtshalber als Verstoß.
    - Grenze: Schlüsselwortabgleich ist eine Näherung; deshalb zusätzlich zwei
      unabhängige Bewertungen.
 2. **Claude-Bewertung** und 3. **Codex-Bewertung** nach [RUBRICS.md](RUBRICS.md):

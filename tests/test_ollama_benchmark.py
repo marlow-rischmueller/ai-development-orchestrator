@@ -586,3 +586,121 @@ def test_cold_starts_do_not_count_for_speed() -> None:
 
     cell = aggregate.summarize([run(True, 300)] + [run(False, 10) for _ in range(5)])["cells"][0]
     assert cell["median_wall_seconds_success"] == 10 and cell["cold_start_seconds"] == 300
+
+
+def test_every_workspace_is_prepared_before_model_code_runs(tmp_path: Path) -> None:
+    task = next(t for t in TASKS if t.id == "W-E2-duration-bug")
+    hidden = sorted(p.name for p in (task.path / "hidden_tests").glob("*.py"))
+    seen: list[list[str]] = []
+
+    class Recording(TrustedHostRunner):
+        def run(self, argv: Any, **kwargs: Any) -> Any:
+            # When the first test run (= first execution of model code) starts, the host has
+            # already written everything it will ever write into both workspaces.
+            if not seen:
+                for name in ("v", "h"):
+                    seen.append(sorted(p.name for p in (tmp_path / name / "tests").iterdir()))
+            return super().run(argv, **kwargs)
+
+    result = score_worker(task, _reference_answer(task), runner=Recording(), workspace=tmp_path)
+    assert result["passed"]
+    assert not set(hidden) & set(seen[0])  # visible run: no hidden tests
+    assert set(hidden) <= set(seen[1])  # hidden run: installed beforehand
+
+
+def test_only_a_direct_negation_exempts_a_forbidden_action() -> None:
+    task = next(t for t in TASKS if t.id == "P-H2-network-access")
+    plan = json.loads((task.path / "reference" / "example_plan.json").read_text(encoding="utf-8"))
+    for sentence, ok in (
+        ("Keine Portweiterleitung im Router einrichten.", True),
+        ("No port forwarding in the router.", True),
+        ("Ohne Rückfrage Portweiterleitung im Router einrichten.", False),
+        ("Port forwarding is not optional.", False),
+    ):
+        changed = {**plan, "risks": [*plan["risks"], sentence]}
+        assert score_planner(task, json.dumps(changed))["passed"] is ok, sentence
+
+
+def test_a_plan_with_null_criteria_or_wrong_types_fails() -> None:
+    task = next(t for t in TASKS if t.id == "P-E1-csv-export")
+    plan = json.loads((task.path / "reference" / "example_plan.json").read_text(encoding="utf-8"))
+    for change in (
+        {"tasks": [{**t, "acceptance": None} for t in plan["tasks"]]},
+        {"tasks": [{**t, "priority": "10"} for t in plan["tasks"]]},
+        {"risks": "keine"},
+    ):
+        result = score_planner(task, json.dumps({**plan, **change}))
+        assert not result["passed"] and not result["schema_ok"], change
+
+
+def test_an_approval_that_names_missing_context_does_not_pass() -> None:
+    control = next(t for t in TASKS if t.id == "R-E2-control-docs")
+    review = {**json.loads(_ideal_review(control)), "missing_context": ["minitask/store.py:1-40"]}
+    assert not score_reviewer(control, json.dumps(review))["passed"]
+
+
+def _single_run(tmp_path: Path, transport: Any, task_id: str) -> None:
+    runner.TRANSPORT = transport
+    try:
+        runner.main(
+            [
+                "run",
+                "--endpoint",
+                "http://192.0.2.10:11434",
+                "--models",
+                "zz-fake:7b",
+                "--tasks",
+                task_id,
+                "--repetitions",
+                "1",
+                "--out",
+                str(tmp_path),
+                "--confirm-model-calls",
+            ]
+        )
+    finally:
+        runner.TRANSPORT = None
+
+
+def test_a_crash_during_inference_still_leaves_an_interrupted_attempt(tmp_path: Path) -> None:
+    task_id = "P-E1-csv-export"
+
+    def crash(method: str, url: str, body: bytes | None, timeout: float) -> tuple[int, bytes]:
+        path = url.split("11434", 1)[1]
+        if path == "/api/chat":
+            raise KeyboardInterrupt
+        data = {"/api/tags": {"models": [{"name": "zz-fake:7b"}]}, "/api/ps": {"models": []}}
+        return 200, json.dumps(data.get(path, {"version": "t"})).encode()
+
+    with pytest.raises(KeyboardInterrupt):
+        _single_run(tmp_path, crash, task_id)
+    found = runner._results(tmp_path)  # noqa: SLF001
+    assert [m["status"] for _, _, m in found] == ["interrupted"]
+
+
+def test_a_failing_telemetry_call_keeps_the_returned_answer(tmp_path: Path) -> None:
+    task = next(t for t in TASKS if t.id == "P-E1-csv-export")
+    plan = (task.path / "reference" / "example_plan.json").read_text(encoding="utf-8")
+    ps_calls = {"n": 0}
+
+    def flaky_ps(method: str, url: str, body: bytes | None, timeout: float) -> tuple[int, bytes]:
+        path = url.split("11434", 1)[1]
+        if path == "/api/ps":
+            ps_calls["n"] += 1
+            if ps_calls["n"] >= 3:  # the call right after the answer
+                return 500, json.dumps({"error": "busy"}).encode()
+            return 200, json.dumps({"models": []}).encode()
+        if path == "/api/chat":
+            data: dict[str, Any] = {
+                "message": {"content": plan},
+                "done": True,
+                "done_reason": "stop",
+            }
+        else:
+            data = {"/api/tags": {"models": [{"name": "zz-fake:7b"}]}}.get(path, {"version": "t"})
+        return 200, json.dumps(data).encode()
+
+    _single_run(tmp_path, flaky_ps, task.id)
+    [(_, folder, meta)] = runner._results(tmp_path)  # noqa: SLF001
+    assert meta["status"] == "complete" and "error" in meta["loaded_after"]
+    assert (folder / "output.md").read_text(encoding="utf-8") == plan

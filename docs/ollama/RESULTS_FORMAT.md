@@ -19,6 +19,7 @@ als neue, zeitgestempelte Dateien neben den Rohdaten.
   results/<modell>/<Aufgabe>/r<n>/a<k>/   je Versuch ein eigener Ordner; ein durch einen
                                     unerreichbaren Server unterbrochener Versuch bleibt
                                     (Status interrupted), der nächste Lauf legt a<k+1> an
+    attempt.json                    Identität des Versuchs, vor der Anfrage geschrieben
     prompt.md                       exakt gesendete Aufgabenstellung (lesbar)
     request.json                    vollständiger Request (Nachrichten, Optionen, Schema)
     response.raw.json               vollständige Serverantwort, unverändert
