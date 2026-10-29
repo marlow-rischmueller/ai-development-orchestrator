@@ -347,3 +347,19 @@ def test_a_takeover_that_makes_the_loop_look_idle_is_still_reported(tmp_path: Pa
     env.orchestrator.tick = refused_after_takeover  # type: ignore[method-assign]
     with pytest.raises(RuntimeError, match="taken over"):
         service.run_until_idle()
+
+
+def test_a_storage_error_at_the_final_lease_check_is_not_called_a_takeover(
+    tmp_path: Path,
+) -> None:
+    from aido.storage.database import StorageError
+
+    env = make_env(tmp_path)  # no open run: the final check is the only ownership read
+    service = env.service()
+
+    def unreadable(*args: Any, **kwargs: Any) -> bool:
+        raise StorageError("database is locked")
+
+    env.store.lease_held = unreadable  # type: ignore[method-assign]
+    with pytest.raises(StorageError, match="locked"):
+        service.run_until_idle()
