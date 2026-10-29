@@ -456,3 +456,48 @@ def test_a_hanging_load_skips_the_model_for_this_session_only(env: Any) -> None:
     fake.models["fake-even:7b"]["hang"] = False
     assert env.run(fake) == 0  # a new start tries again
     assert [c for c in fake.chats if c["model"] == "fake-even:7b" and "format" in c]
+
+
+def test_blind_packages_hide_the_model_and_the_export_stays_provisional(
+    env: Any, tmp_path: Path
+) -> None:
+    from aido.agents.ollama.assessments import import_file, load
+
+    fake = FakeOllama(two_models())
+    env.init(fake)
+    env.run(fake)
+    assert env.cli(fake, "blind", "--id", "c1") == 0
+    assert env.cli(fake, "blind", "--id", "c1") == 0  # incremental: nothing new, nothing changed
+    store = env.store()
+    codes = store.list_dirs("campaigns/c1/blind")
+    # The fake answers every call, so every scored call has exactly one package.
+    assert len(codes) == len(fake.scored()) == len(set(codes))
+    for code in codes:
+        text = "".join(
+            store.read_text(f"campaigns/c1/blind/{code}/{name}") or ""
+            for name in ("task.md", "prompt.md", "output.md", "info.json", "changes.diff")
+        )
+        assert "fake-even" not in text and "fake-odd" not in text and DIGEST_A not in text
+    assert env.cli(fake, "handoff", "--id", "c1") == 0
+    start = store.read_text("campaigns/c1/REVIEW_START_CODEX.md") or ""
+    assert "evaluations" in start and "Nicht öffnen" in start
+    out = tmp_path / "assessments.json"
+    assert env.cli(fake, "export", "--id", "c1", "--out", str(out)) == 0
+    data = json.loads(out.read_text(encoding="utf-8"))
+    assert {a["status"] for a in data["assessments"]} == {"PROVISIONAL"}
+    assert import_file(out, tmp_path / "aido-data") == len(data["assessments"])
+    assert load(tmp_path / "aido-data")
+    # Both evaluations present and in agreement: planner/reviewer final; workers stay
+    # provisional while their hidden tests wait for the sandbox.
+    for code in codes:
+        for evaluator, overall in (("claude", 90), ("codex", 85)):
+            store.put(
+                f"campaigns/c1/evaluations/{evaluator}/{code}.json",
+                json.dumps({"code": code, "overall": overall}),
+            )
+    out.unlink()
+    assert env.cli(fake, "export", "--id", "c1", "--out", str(out)) == 0
+    statuses = {
+        (a["role"], a["status"]) for a in json.loads(out.read_text(encoding="utf-8"))["assessments"]
+    }
+    assert ("planner", "PASS") in statuses and ("worker", "PROVISIONAL") in statuses

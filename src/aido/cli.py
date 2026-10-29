@@ -36,6 +36,38 @@ app = typer.Typer(
     add_completion=False,
 )
 
+ollama_app = typer.Typer(help="Local models on an Ollama server (docs/ollama/).")
+app.add_typer(ollama_app, name="ollama")
+
+
+@ollama_app.command("status")
+def ollama_status_command() -> None:
+    """Show the configured Ollama server, its models and loaded models (no generation)."""
+    from aido.agents.ollama.status import server_status
+
+    try:
+        config = load_config()
+    except ConfigError as exc:
+        typer.echo(f"Error: {exc}", err=True)
+        raise typer.Exit(code=1) from None
+    typer.echo(json.dumps(server_status(config.ollama, fresh=True), indent=2, ensure_ascii=False))
+
+
+@ollama_app.command("import-assessments")
+def ollama_import_assessments(
+    source: Annotated[Path, typer.Argument(exists=True, dir_okay=False, readable=True)],
+) -> None:
+    """Replace the stored suitability assessments with a validated benchmark export."""
+    from aido.agents.ollama.assessments import AssessmentError, import_file
+
+    try:
+        count = import_file(source, default_paths().data_dir)
+    except (AssessmentError, ValueError, OSError) as exc:
+        typer.echo(f"Error: {exc}", err=True)
+        raise typer.Exit(code=1) from None
+    typer.echo(f"{count} assessments imported")
+
+
 _STATUS_LABELS = {
     Status.OK: "[OK]",
     Status.WARNING: "[WARN]",

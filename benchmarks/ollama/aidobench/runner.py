@@ -486,6 +486,19 @@ def cmd_campaign(args: argparse.Namespace) -> int:
     if args.action == "sync":
         print(_dump(store.sync()))
         return 0
+    if args.action in ("blind", "handoff", "export"):
+        from aidobench import review
+
+        if args.action == "blind":
+            print(_dump({"new_packages": review.blind(runner)}))
+        elif args.action == "handoff":
+            print(_dump({"written": review.handoff(runner)}))
+        else:
+            data = review.export(runner)
+            if args.out:
+                Path(args.out).write_text(_dump(data), encoding="utf-8", newline="\n")
+            print(_dump({"assessments": len(data["assessments"])}))
+        return 0
     text = report.markdown(runner, public=bool(args.public))
     if args.public:
         Path(args.public).write_text(text, encoding="utf-8", newline="\n")
@@ -511,7 +524,12 @@ def main(argv: list[str] | None = None) -> int:
     p = sub.add_parser("run")
     p.set_defaults(func=cmd_run)
     p = sub.add_parser("campaign")
-    p.add_argument("action", choices=("init", "run", "status", "sync"))
+    p.add_argument(
+        "action", choices=("init", "run", "status", "sync", "blind", "handoff", "export")
+    )
+    p.add_argument(
+        "--out", help="export: file for the assessments (for aido ollama import-assessments)"
+    )
     p.add_argument("--id", required=True)
     p.add_argument("--config")
     p.add_argument("--models", help="comma-separated tags in plan order (init)")
