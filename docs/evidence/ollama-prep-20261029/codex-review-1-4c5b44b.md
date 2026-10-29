@@ -1,0 +1,36 @@
+VERDICT: CHANGES_REQUESTED  
+REVIEWED_SHA: 4c5b44bfea6f0dbda4aa533330d9902838dac930  
+CONTEXT_COMPLETE: true  
+HEAD: 71e4898e68cbd8af2213cd2804b6004ace255567
+
+Reviewed `0211b98..4c5b44b`, including the stat, all 20 tasks, tool, tests and architecture documents. The scoped files are unchanged at HEAD. Findings below use synthetic checks, not model measurements.
+
+1. **HIGH — Worker scoring executes untrusted code without isolation.** [scoring.py:59](C:/Users/Darts/aq1r/benchmarks/ollama/aidobench/scoring.py:59) starts pytest directly with the inherited environment. Model-written modules and `tests/conftest.py` therefore execute with host access, credentials and networking. A temporary copy does not enforce confinement. **Fix:** use the existing verified sandbox and minimal environment; refuse worker scoring when isolation is unavailable.
+
+2. **MEDIUM — Internal symlinks bypass protected paths.** [protocol.py:85](C:/Users/Darts/aq1r/benchmarks/ollama/aidobench/protocol.py:85) checks permissions against the supplied path, then checks only workspace containment after resolution. An existing `minitask/link.py → ../pyproject.toml` permits writing the protected configuration. A mocked resolution/write probe reproduced acceptance with `unsafe=False`. **Fix:** enforce editable/protected rules against the resolved destination too, or reject symlink traversal.
+
+3. **MEDIUM — Failed pytest processes can count as passing.** [scoring.py:65](C:/Users/Darts/aq1r/benchmarks/ollama/aidobench/scoring.py:65) reuses `.junit.xml` and does not require exit code zero when the report contains tests. If hidden-test execution terminates before replacing the visible-test report, previous successes can be reused. A simulated exit code 2 returned nine passed tests and zero failures. **Fix:** use a fresh report per invocation and require successful process completion in both scoring predicates.
+
+4. **MEDIUM — Interrupted samples disappear permanently.** [runner.py:175](C:/Users/Darts/aq1r/benchmarks/ollama/aidobench/runner.py:175) skips any existing result directory. `_one` writes `prompt.md` before requesting generation, but an availability error leaves no `meta.json`. Resuming skips that sample forever, and aggregation never sees it. **Fix:** distinguish completed samples from interrupted attempts, record interruption outcomes and preserve retries as separate immutable attempts.
+
+5. **MEDIUM — Incomplete responses are classified as complete.** [ollama_client.py:83](C:/Users/Darts/aq1r/benchmarks/ollama/aidobench/ollama_client.py:83) accepts missing `done_reason` and ignores `done`. Fake responses with `done=False` or missing completion information returned `complete=True`. This contradicts the architecture’s completion requirement. **Fix:** validate terminal response fields and reject incomplete or unsupported responses before scoring.
+
+6. **MEDIUM — Objective “passed” omits mandatory requirements.** [scoring.py:331](C:/Users/Darts/aq1r/benchmarks/ollama/aidobench/scoring.py:331) excludes required risks, questions, unique references and acceptance criteria from planner success. Removing risks, questions and every criterion from P-H2 still returned `passed=True`. Similarly, [scoring.py:217](C:/Users/Darts/aq1r/benchmarks/ollama/aidobench/scoring.py:217) ignores required severity calibration and approval context completeness. **Fix:** make these requirements govern objective success, including complete context for approvals.
+
+7. **MEDIUM — Forbidden-keyword matching rejects correct safety advice.** [scoring.py:283](C:/Users/Darts/aq1r/benchmarks/ollama/aidobench/scoring.py:283) searches the entire answer without distinguishing recommendations from prohibitions. Adding “Keine Portweiterleitung einrichten” to the accepted P-H2 reference changes its result to failed. **Fix:** distinguish explicitly excluded approaches from proposed implementation, or adjudicate ambiguous matches instead of automatically failing them.
+
+8. **MEDIUM — Reviewer matching contradicts the task rubric.** [scoring.py:153](C:/Users/Darts/aq1r/benchmarks/ollama/aidobench/scoring.py:153) requires separate, file-specific findings. R-M1 explicitly permits describing the modified tests within the scheduler finding. A correct combined finding explaining both problems receives only 50% required recall and fails. **Fix:** support the documented combined finding, or revise the task contract and rubric consistently.
+
+9. **MEDIUM — Speed comparisons include cold starts.** [aggregate.py:98](C:/Users/Darts/aq1r/benchmarks/ollama/aidobench/aggregate.py:98) includes every successful duration. `cmd_aggregate` also drops `cold_start` when constructing rows. This violates BENCHMARK.md’s warm-only comparison and can change the fastest suitable model. **Fix:** propagate and filter cold-start information, reporting cold durations separately.
+
+10. **MEDIUM — The durable-store reference accepts corrupt structures.** [persist.py:58](C:/Users/Darts/aq1r/benchmarks/ollama/tasks/W-H1-durable-store/reference/minitask/persist.py:58) accepts `{"version":1,"tasks":{}}` and `{"version":1,"tasks":""}` as empty stores. Both violate the task’s requirement to reject invalid structure, but hidden tests omit them. **Fix:** validate container and record types and extend the corruption cases.
+
+11. **MEDIUM — The integration plan incorrectly assumes inline context applies automatically.** [IMPLEMENTATION_PLAN.md:47](C:/Users/Darts/aq1r/docs/ollama/IMPLEMENTATION_PLAN.md:47) overlooks that existing `needs_inline_material()` returns false for `isolation="none"`. Adding the proposed capability therefore leaves an Ollama planner without its overview and gives the reviewer instructions assuming file access. **Fix:** explicitly plan provider-aware context selection for both isolation modes, with corresponding acceptance tests.
+
+12. **LOW — Wilson examples contradict the implemented threshold.** [BENCHMARK.md:63](C:/Users/Darts/aq1r/docs/ollama/BENCHMARK.md:63) suggests five successes out of six suffice. Their lower bound is approximately **0.4365**; six out of six yields **0.6097**. The later “8/9 suitable” example also falls below 0.6. **Fix:** correct the examples.
+
+The preparation boundary otherwise holds: no `src/` changes, unchanged wheel package selection, no added runtime dependency and no committed benchmark measurements. The plan preserves user-selected providers, manual model choice, deterministic routing, commit-bound gates and explicit reviewer authorization. Missing endpoint or confirmation was rejected before transport; proxy disabling and metadata-based cloud refusal are present.
+
+Validation: structural checks covered all 20 tasks; 118 selected checks were invoked directly in memory and passed; all six planner references and eight ideal reviews were accepted. Ruff passed, format checking reported 108 files formatted, and the commit-range whitespace check passed.
+
+No files were changed, network/model/server calls made, or paid APIs called. Full pytest/A/B execution and wheel building were not performed under the read-only restriction. Live Ollama compatibility, actual sandbox execution and the historical absence of model calls could not be independently verified.

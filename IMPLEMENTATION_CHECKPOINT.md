@@ -18,9 +18,13 @@ CHANGES_REQUESTED (2 medium, 2 low), 2 `1d54fde` CHANGES_REQUESTED (1 medium, 1 
 5 `0cd2267` CHANGES_REQUESTED (1 medium), 6 `630ac33` APPROVED.
 Berichte: `docs/evidence/quality-20261029/`.
 
-Branch `prep/ollama-phase2-20261029` (`4c5b44b` auf `0211b98`, danach Merge des
-Phase-1-Endstands): Ollama-Vorbereitung, 30 Werkzeug-/Aufgabentests in
-`tests/test_ollama_benchmark.py` (ohne Netzwerk). Keine Implementierung, keine Messung.
+Branch `prep/ollama-phase2-20261029` (`4c5b44b` auf `0211b98`, Merge `3a45100` des
+Phase-1-Endstands, Korrekturen bis `25fafcf`): Ollama-Vorbereitung, 51 Werkzeug-/
+Aufgabentests in `tests/test_ollama_benchmark.py` (ohne Netzwerk; 50 passed, 1 skipped).
+Suite auf `06b5947`: A 577 passed/29 skipped, B 211 passed. Codex-Reviews 1–4
+CHANGES_REQUESTED (Werkzeug-Härtung, alle behoben), Runde 5 APPROVED. Offen: AIDOs
+Sandbox-Verifikation scheitert hier mit Codex CLI 0.165.0 (sicheres Verweigern).
+Keine Implementierung, keine Messung.
 
 main/origin unverändert `fa22d4b`; keine Pushes, Tags, Releases, Branch-Löschungen,
 Eingriffe in die stabile Installation oder Benutzerdaten.

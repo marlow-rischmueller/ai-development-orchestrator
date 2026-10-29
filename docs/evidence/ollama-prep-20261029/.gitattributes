@@ -1,0 +1,2 @@
+# Verbatim review reports: Markdown hard line breaks (trailing spaces) are kept unchanged.
+codex-review-*.md -whitespace

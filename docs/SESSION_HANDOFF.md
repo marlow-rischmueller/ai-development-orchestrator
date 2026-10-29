@@ -7,10 +7,15 @@
    mit `git rev-parse refactor/quality-phase1-20261029`). Bericht:
    [QUALITY_PHASE_2026-10-29.md](QUALITY_PHASE_2026-10-29.md), Nachweise
    `docs/evidence/quality-20261029/`.
-2. `prep/ollama-phase2-20261029` – Ollama-Vorbereitung auf Basis von Phase 1:
-   `docs/ollama/` (Architektur, Plan, Benchmark, Runbook, offene Entscheidungen) und
-   `benchmarks/ollama/` (20 Aufgaben, Fixture, Werkzeug `aidobench`). **Keine
-   Produktimplementierung, keine Modellaufrufe, keine Messergebnisse.**
+2. `prep/ollama-phase2-20261029` – Ollama-Vorbereitung, enthält den Phase-1-Endstand
+   (Merge `3a45100`): `docs/ollama/` (Architektur, Plan, Benchmark, Runbook, offene
+   Entscheidungen) und `benchmarks/ollama/` (20 Aufgaben, Fixture, Werkzeug `aidobench`).
+   **Keine Produktimplementierung, keine Modellaufrufe, keine Messergebnisse.** Endstand
+   `25fafcf` + Abschlussdoku; Suite auf `06b5947` A 577 passed/29 skipped, B 211 passed;
+   fünf Codex-Reviews, Runde 5 APPROVED (`docs/evidence/ollama-prep-20261029/`).
+   **Offener Befund:** AIDOs Sandbox-Verifikation scheitert hier mit Codex CLI 0.165.0
+   („elevated Windows sandbox requires effective `:root` read access“) – isolierte Runs und
+   die Benchmark-Bewertung werden dadurch (sicher) verweigert; vor dem Messtag klären.
 
 Phase 1 behebt unbegrenzte Agenten-Neustarts nach unerwarteten Adapterfehlern, sichert den
 Scheduler bei Lease-Verlust ab, führt eine Fähigkeitstabelle je Anbieter ein, teilt
