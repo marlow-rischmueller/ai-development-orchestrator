@@ -2,13 +2,17 @@
 
 **Aktueller Stand 29.10.2026:** Die separat genehmigte Integration inklusive IR-1
 ist abgeschlossen. Lokales main, origin/main und live geprüftes GitHub-main stehen
-auf `6db597361683cd842f5f8c13821f75a3bc056b42`. Unabhängige IR-1-Nachprüfung APPROVED;
+nach zusätzlicher genehmigter Dokumentationsintegration auf
+`fa22d4be89d30c7c707658027b2d55105a87f775`. Unabhängige IR-1-Nachprüfung APPROVED
+für den codeidentischen Vorgänger 6db5973;
 Produkt-/Testbestand unverändert seit b413274, Hostnachweise 719 passed, 28 skipped.
 Integrationsnachweis: [consolidation-20261029](evidence/consolidation-20261029/README.md).
-Der Dokumentationscommit 321694e und sein neuer Abschlussnachfolger liegen noch auf
-separaten lokalen Dokumentationsbranches. Konkrete Übernahme-/Bereinigungsvorlage und
-heutige vollständige Branchklassifikation: [GIT_CLOSEOUT.md](GIT_CLOSEOUT.md).
-Keine Branches/Sicherungen entfernt, keine Tags/Releases, stabile Installation unverändert.
+321694e und fa22d4b sind in main. Alle zehn anschließend genehmigten lokalen und fünf
+Remote-Branches entfernt; Sicherungen, Archive und AIDO-Refs/Worktrees erhalten.
+[Ausführungsnachweis](evidence/git-cleanup-execution-20261029/README.md) und
+[Git-Abschluss](GIT_CLOSEOUT.md). Nachfolgender Ausführungsnachweis nur lokal auf
+`docs/git-closeout-20261029`, kein weiterer main-Push. Keine Tags/Releases,
+stabile Installation unverändert.
 
 **Der folgende Bericht ist der historische Vorbereitungsstand vom 28.10.2026.**
 Seine damaligen main-Freigabevorbehalte sind durch die dokumentierte Integration

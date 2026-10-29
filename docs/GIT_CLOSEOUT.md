@@ -1,4 +1,32 @@
-# Git-Abschluss und Entscheidungsvorlage vom 29.10.2026
+# Git-Abschluss: freigegebene Bereinigung abgeschlossen (29.10.2026)
+
+Nach ausdrücklicher Nutzerfreigabe wurde main ausschließlich von 6db5973 auf exakt
+`fa22d4be89d30c7c707658027b2d55105a87f775` fast-forwardet und normal gepusht.
+Lokales main, origin/main und unabhängige Live-Abfrage bei GitHub bestätigen diese SHA.
+**Alle zehn freigegebenen lokalen und fünf Remote-Branches gelöscht; keine Auslassung.**
+Nur die genehmigten Referenzen geändert, sämtliche 103 vorher erreichbaren Commits
+weiterhin erreichbar, alle anderen Branch-/Sicherungsrefs identisch. Drei bestehende
+Bundles/hashgleich verifiziert, 49 direkte lokale Nachweisdateien unverändert;
+fsck sauber, beide externen AIDO-Worktrees unverändert und sauber. Keine Altdateien,
+Backups, Tags oder Releases entfernt/erstellt und stabile Installation unverändert.
+
+Vollständiger [Ausführungsnachweis mit Einzelresultaten und endgültigem Inventar](evidence/git-cleanup-execution-20261029/README.md).
+Dieser Nachweis samt aktualisierter Übergabe liegt als nachfolgender **lokaler**
+Dokumentationscommit auf dem erhaltenen `docs/git-closeout-20261029`; main bleibt
+exakt fa22d4b. Kein zusätzlicher main-Push. Eine spätere Integration dieses Nachweises
+wäre separat freizugeben; keine offene genehmigte Git-Operation mehr.
+
+Claude liest die aktuelle lokale Übergabe und erstellt neue Entwicklungsbranches
+von **main**. Code-/Architektur-/Dokumentationsanalyse sowie anschließend separat
+geplantes Ollama sind die nächsten Phasen; nichts davon hier implementiert.
+
+Die folgende Entscheidungsvorlage ist der unveränderte historische Vorbereitungsstand.
+Ihre Freigabevorbehalte, Branchzahlen und ausstehenden Operationen sind durch den
+obigen Ausführungsnachweis überholt.
+
+---
+
+# Historische Entscheidungsvorlage vom 29.10.2026
 
 **Vorbereitung abgeschlossen; keine Löschung und keine weitere main-Änderung ausgeführt.**
 Gemeinsame Basis ist `main` bei `6db597361683cd842f5f8c13821f75a3bc056b42`.

@@ -1,7 +1,7 @@
 # Erster offizieller AIDO-Release: Vorbereitung
 
 Stand 29.10.2026. Empfehlung weiterhin: **v0.2.0**. Versionsquelle bereits in main
-bei `6db597361683cd842f5f8c13821f75a3bc056b42` enthalten; kein Tag und kein Release angelegt.
+bei `fa22d4be89d30c7c707658027b2d55105a87f775` enthalten; kein Tag und kein Release angelegt.
 Die Produktdefinition nennt selbst einen nutzbaren Stand 0.2. Eine 1.0-Zusage wäre
 angesichts der dokumentierten Plattform-/Isolationsgrenzen unnötig weitgehend.
 
@@ -9,7 +9,7 @@ angesichts der dokumentierten Plattform-/Isolationsgrenzen unnötig weitgehend.
 
 | Voraussetzung | Stand |
 |---|---|
-| vollständige ursprüngliche Featurekette + erfolgreicher Selbstentwicklungslauf + IR-1 | in main bei 6db5973 integriert, lokal/remote identisch |
+| vollständige ursprüngliche Featurekette + erfolgreicher Selbstentwicklungslauf + IR-1 | Produktintegration bei 6db5973, Dokumentationsintegration bei fa22d4b; main lokal/remote identisch |
 | gemeinsame direkte Agentenanweisungen | Commit `2fe55ae`, runtime unverändert |
 | unabhängige Reviews | historische umfangsgebundene Reviews und IR-1-Nachprüfung APPROVED für exakt 6db5973; kein neuer Vollreview aller Produktfunktionen |
 | Versionskennzeichnung | dynamische Hatch-Version aus `src/aido/__init__.py`, in main `0.2.0` |
@@ -17,13 +17,13 @@ angesichts der dokumentierten Plattform-/Isolationsgrenzen unnötig weitgehend.
 | Tests | nach IR-1 auf b413274: A 508 + B 211 = 719 passed, 28 skipped (Host); Produkt/Testbestand zu 6db5973 identisch; unabhängiger gezielter Nachlauf 149 passed; kein neuer Sandboxnachweis |
 | Release-Gates | frühere Vorprüfung auf a807d24 bestanden; für Veröffentlichung auf exakter finaler Tag-SHA neu auszuführen, nicht auf 6db5973/den Dokumentationsabschluss übertragbar |
 | Paketbau | historisches Wheel 0.2.0/Smoke vor IR-1 vorhanden; kein aktuelles Releasepaket und vor Veröffentlichung neu zu bauen/prüfen |
-| Freigabebranch | main lokal/remote 6db5973; Produktintegration abgeschlossen, nur Dokumentationsabschluss noch separat freizugeben |
+| Freigabebranch | main lokal/remote fa22d4b; genehmigte Dokumentationsintegration und Branchbereinigung abgeschlossen; nachfolgender Ausführungsnachweis separat lokal |
 | offizielles Tag | lokal und remote keine Tags; Erstellung/Push separat freizugeben |
 | GitHub Release | keine vorhanden, für den Updater optional; Veröffentlichung separat freizugeben |
 | Einführung in stabile Installation | nicht ausgeführt; eigener Offline-Plan und ausdrückliche Zustimmung nötig |
 
-Aktuelle Git-Bestandsaufnahme und konkrete Dokumentations-/Branchentscheidung:
-[GIT_CLOSEOUT.md](GIT_CLOSEOUT.md). Produktintegration hat keine offene Git-Störung.
+Aktueller Git-Abschluss mit [Ausführungsnachweis](evidence/git-cleanup-execution-20261029/README.md):
+[GIT_CLOSEOUT.md](GIT_CLOSEOUT.md). Keine offene genehmigte Integration/Branchlöschung.
 Branchlöschungen sind keine Voraussetzung für ein Release. IR-1-Nachprüfung:
 [Originalbericht](evidence/ir1/independent-review-6db5973.md). Erhaltene JUnit-Dateien
 und Bundlehashes wurden in der Git-Abschlusssitzung erneut ausgewertet; keine neue
@@ -52,10 +52,10 @@ Commit auszuführen; das ist dann der reale Veröffentlichungsschritt, heute kei
 
 Empfohlene Reihenfolge **nach gesonderten Freigaben**:
 
-1. Den separat genehmigten Dokumentationsabschluss nach erneutem Ref-/Diffvergleich
-   ausschließlich per Fast-Forward übernehmen und normal pushen. Produktcode ist bereits
-   integriert. Danach exakte finale Release-SHA festlegen; spätere Codeänderungen benötigen
-   erneute passende Tests und unabhängige Reviews.
+1. Exakte finale Release-SHA aus dem dann sauberen main festlegen; derzeit fa22d4b.
+   Die genehmigte Dokumentationsintegration ist abgeschlossen. Der nachfolgende lokale
+   Ausführungsnachweis ist nicht automatisch zur main-Übernahme freigegeben. Spätere
+   Codeänderungen benötigen erneute passende Tests und unabhängige Reviews.
 2. Alle AIDO-Instanzen stoppen bzw. Abwesenheit prüfen. Im sauberen finalen Checkout
    `.venv/Scripts/python.exe -m aido release-gates --tag --notes "..."` ausführen.
    Tag muss `v0.2.0` sein; bei Fehler kein Release und keine Umgehung der Gates.
@@ -116,7 +116,7 @@ ausdrücklich bestätigte Datenrücksetzung potenziell verlustbehaftet.
 ## Grenzen der Freigabereife
 
 Die Produktintegration nach main ist abgeschlossen. Für eine Veröffentlichung fehlen
-weiterhin der Dokumentationsabschluss, Nutzerentscheidungen und der
+weiterhin Nutzerentscheidungen und der
 exakte finale Tag-Gate-Lauf; für die stabile Einführung zusätzlich ein ausgeführtes,
 geprüftes Backup und der Offline-Übungsdurchlauf. Kein macOS-/POSIX-Livenachweis,
 Hardware-Stromausfalltest, neuer Live-Providerlauf oder breiter Lernbenchmark dieser Sitzung.

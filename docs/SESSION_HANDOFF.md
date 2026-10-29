@@ -1,4 +1,56 @@
-# Aktuelle Übergabe: Git-Abschluss vorbereitet, Freigabe ausstehend (29.10.2026)
+# Aktuelle Übergabe: Git-Bereinigung erfolgreich abgeschlossen (29.10.2026)
+
+**Gemeinsame Basis ist main bei `fa22d4be89d30c7c707658027b2d55105a87f775`.**
+Nach ausdrücklicher Freigabe von 6db5973 per Fast-Forward aktualisiert und normal
+gepusht; origin/main und direkte GitHub-Abfrage bestätigen exakt dieselbe SHA.
+Alle zehn genehmigten lokalen und fünf GitHub-Entwicklungsbranches gelöscht,
+keine ausgelassene oder fehlgeschlagene Löschung. Keine weiteren refs bereinigt.
+
+Aktueller Worktree auf dem erhaltenen `docs/git-closeout-20261029`; dieser
+nachfolgende Dokumentationsabschluss basiert auf fa22d4b, eigene SHA mit
+`git rev-parse HEAD`. Ausführungsnachweis/aktuelle Übergabe werden ausschließlich
+lokal hier committet. main bleibt fa22d4b, kein weiterer Push. Deshalb enthält
+main noch die historische Vorbereitung; vor neuem Branch diese lokale Übergabe lesen.
+Eine spätere Übernahme des Ausführungsnachweises wäre separat freizugeben und ist
+keine Voraussetzung für die nächste Entwicklungsphase.
+
+Vollständige [Ausführung, gelöschte/verbliebene Branches, SHAs und Rohbelege](evidence/git-cleanup-execution-20261029/README.md).
+Einstieg mit aktueller Einordnung: [GIT_CLOSEOUT.md](GIT_CLOSEOUT.md).
+Zehn lokale Branches verbleiben: main, Dokumentationsbranch, vier `aido/*`, drei
+WIP-Archive und main-Backup. GitHub ausschließlich main; keine Tags/Releases.
+Alle AIDO-Worktrees/Zuordnungen unverändert, beide externen Git-Statusabfragen sauber.
+
+Abschlussaudit vor diesem Dokumentationscommit: alle 103 vorher erreichbaren Commits
+weiter erreichbar, exakt dieselbe Menge, nur genehmigte refs geändert. Drei vorhandene
+Bundles verify/hashgleich, alle 49 direkten lokalen Nachweisdateien unverändert,
+fsck sauber. Keine Alt-/Tempdateien, Reviews, Testnachweise oder Sicherungen entfernt.
+Produkt-/Test-/pyproject-Diff zu b413274 leer. Keine Produkttestsuite wiederholt,
+keine neue unabhängige Codefreigabe für Dokumentationsnachfolger. IR-1-APPROVED bleibt
+auf 6db5973 begrenzt, historische 719 passed/28 skipped sowie unabhängige 149 passed.
+Ruff **All checks passed**, Format **97 files already formatted**, Diffprüfung
+bestanden; keine realen Modellaufrufe.
+
+Keine ausstehende genehmigte Git-Operation und kein Integrations-/Pushblocker.
+Claude nach neuem Entwicklungsauftrag: sauberen Stand/refs kurz prüfen und neuen
+Branch von **main** erstellen. Zuerst Codequalität und Architektur umfassend analysieren,
+danach gezielte Verbesserungen entwickeln, testen und unabhängig prüfen lassen;
+veraltete/widersprüchliche Dokumentation abgleichen. Historische Erstaufträge nicht
+erneut als offene Implementierungsliste behandeln. Ohne zwischenzeitliche Refabweichung
+ist keine erneute vollständige Git-Historienanalyse erforderlich.
+
+Ollama erst als anschließende, separat zu konkretisierende Phase. RTX-3090-Ti-PC im
+Heimnetz, spätere Planer-/Worker-/Reviewerrollen und reproduzierbare Qualitäts-/
+Performancevergleiche bleiben Vormerkungen. Heute kein Refactoring, keine Architektur-
+vereinfachung und keine Ollama-Implementierung oder technische Vorentscheidung.
+0.2.0 bleibt erster unveröffentlichter Releasekandidat. Finale Release-Gates und
+die Offline-Einführung von Code/Launcher in die weiterhin alte stabile Installation
+benötigen eigene Entscheidungen; heute kein Eingriff.
+
+Alle folgenden Übergaben sind historisch; ihre erledigten Freigabepunkte gelten nicht mehr.
+
+---
+
+# Historische Übergabe: Git-Abschluss vorbereitet, Freigabe ausstehend (29.10.2026)
 
 Gemeinsame Entwicklungsbasis: main = origin/main = live GitHub-main =
 `6db597361683cd842f5f8c13821f75a3bc056b42`. Unabhängiges IR-1-APPROVED gilt exakt

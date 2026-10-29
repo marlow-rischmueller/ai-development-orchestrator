@@ -1,0 +1,467 @@
+{
+  "at": "2026-10-29T01:42:08.127787+00:00",
+  "refs": {
+    "refs/heads/aido/integration/20261026-181233-5c26": "db936170c89d3b47ef8a92dd980e2839c9af1635",
+    "refs/heads/aido/integration/20261026-183155-33b2": "807fa8b3c2bb77abcae4f44d9d2d1a0d1c5f74a4",
+    "refs/heads/aido/task/t1-20261026-181233-5c26-a1": "89e0c5c99337fefa081130b43222cb7ef5545be3",
+    "refs/heads/aido/task/t1-20261026-183155-33b2-a3": "807fa8b3c2bb77abcae4f44d9d2d1a0d1c5f74a4",
+    "refs/heads/archive/recovered-wip-20261028-17dd40e": "17dd40e7f24176a849eac54eaabe4514d3530f2e",
+    "refs/heads/archive/recovered-wip-20261028-7bbee73": "7bbee7327341932059f08703786ecb00158401a6",
+    "refs/heads/archive/recovered-wip-20261028-c09a07a": "c09a07a4925a0932c2c2a20910349ed8639c4839",
+    "refs/heads/backup/main-before-consolidation-20261028": "7f876b345ed52bf40d21e22df2c29cad9d489224",
+    "refs/heads/docs/git-closeout-20261029": "fa22d4be89d30c7c707658027b2d55105a87f775",
+    "refs/heads/main": "fa22d4be89d30c7c707658027b2d55105a87f775",
+    "refs/remotes/origin/HEAD": "fa22d4be89d30c7c707658027b2d55105a87f775",
+    "refs/remotes/origin/main": "fa22d4be89d30c7c707658027b2d55105a87f775"
+  },
+  "remote": {
+    "HEAD": "fa22d4be89d30c7c707658027b2d55105a87f775",
+    "refs/heads/main": "fa22d4be89d30c7c707658027b2d55105a87f775"
+  },
+  "worktrees": "worktree C:/Users/Darts/Projects/AIDO\nHEAD fa22d4be89d30c7c707658027b2d55105a87f775\nbranch refs/heads/docs/git-closeout-20261029\n\nworktree C:/Users/Darts/AIDO-stable-home/worktrees/752d5fd81ac04c788b34b7ded8bed911/t1-20261026-181233-5c26-a1\nHEAD 89e0c5c99337fefa081130b43222cb7ef5545be3\nbranch refs/heads/aido/task/t1-20261026-181233-5c26-a1\n\nworktree C:/Users/Darts/AIDO-stable-home/worktrees/752d5fd81ac04c788b34b7ded8bed911/t1-20261026-183155-33b2-a3\nHEAD 807fa8b3c2bb77abcae4f44d9d2d1a0d1c5f74a4\nbranch refs/heads/aido/task/t1-20261026-183155-33b2-a3",
+  "status": "",
+  "reachable_commits": [
+    "fa22d4be89d30c7c707658027b2d55105a87f775",
+    "321694eb966cb265a90a305c541c3e6b49ec2080",
+    "6db597361683cd842f5f8c13821f75a3bc056b42",
+    "b4132741671d7e96d5eb9f0b81d4c2fb650283c2",
+    "4890dbedbc0409c01061b29ba69ccc6c76f8d906",
+    "a807d24a16cb628c3aa42c45bb01b71f0118289d",
+    "1bbc2473316b2136b7335efe8503efbc170f8fbf",
+    "2fe55ae80c74fa6deb255f869dc1ea10cc628253",
+    "84210634dac2513fb025eee784fa0eabbd789105",
+    "e357032a2d4eae4351de87c5611cd2138514c540",
+    "3bef44845029e47d334b8f013372b3951e96f422",
+    "ed75e58cfddda323b998f8bf0dd0be848f7c48fb",
+    "49af1fbeec714c0b5541f84b7d590b8b8f3c985e",
+    "0e27be2bc961e84f2ada7caefe87a58f19e44605",
+    "236220e6d90c8bcd7349ad1cf07f48a5c28044fd",
+    "c8bec4f6263ffc952c83d2a440661ab2f65ccdf0",
+    "22c9a3e2af59a550d85c7cda6a1e6507a5991a27",
+    "c032b0a613b3b10bb9cc5cf88400581c01199663",
+    "e138b201bfcfbb95445164d2926d3777f25db728",
+    "fd45ffbd57ba204f6c29c2a8096f8623b5329284",
+    "2dd27d1ba6619582a3c4c391b933504053c94d10",
+    "89a1f2571b01583c731fd0dafc2ba188237a7672",
+    "d4e3f816054e620a151d8e3a09556f1b999fd64d",
+    "7e6db17229456040753f07d292b2e408305c66ff",
+    "cf5703ae252c052bdbc9267c3910f9f99875ecc2",
+    "10fc9e39766df0e93c94415d5070a5d42c3edc9c",
+    "d829b99553c1dfdd8a98ff632dde736d6c898ea9",
+    "2fe742279aca284e172912ca64df2382a20d0d7b",
+    "8c98ef2ddca04989f8b6debf823f9ce2f6a8b16a",
+    "ec06925bb6739c960b160afec0e4b1397c070b2d",
+    "0c1cba15725481a35d6d6fc1dcefbae78482fc45",
+    "28a0d8f4af711592d264ba9f209a705558549a01",
+    "177c02f31f82fac8c0b6a2e7c24fe5e73b231cc1",
+    "2d674c09d0a7fefa0e8056c3ed3b31698efad531",
+    "7937e97d66c5a59c43eaff6db0b7d72e0efc696d",
+    "807fa8b3c2bb77abcae4f44d9d2d1a0d1c5f74a4",
+    "a50c0d29ff32991a1deaa3af8e2ff05b4ea7af0e",
+    "89e0c5c99337fefa081130b43222cb7ef5545be3",
+    "83dba578ba8d5a3acd556eb35c248e7d2b8f578f",
+    "75fa5bad0130abb8fc8e664d2312e58415fd27ac",
+    "db936170c89d3b47ef8a92dd980e2839c9af1635",
+    "8e9fd380178fa23b7cc7e3553fed9ffc836053e1",
+    "18eea0bd70a41fbf612eeb88c20c90126e134332",
+    "fc8ac45ffd16c83b9c8043d1f3f2a82ff7489511",
+    "f722999e3b53451bb921dbceeebcffcfdf34b2df",
+    "ba8172e45296acd6cb0a5e7b68890571bb5261bc",
+    "1a58d85050bef6ae129b19ead9b505865df07919",
+    "fa5dd5bf5f6ca6192e0490e98239fe3b8c200fca",
+    "1c655f7d96a6f1f5b415a38d3b41c8ed0acaae5d",
+    "1ac46c880c65b815e07e76f38ef79717216552fc",
+    "c2c3dd28bc02f298f2ff54f04da53a696f6381de",
+    "35c9b05e6b567d1e1902bf0e9c9434046f461c5f",
+    "725c57bf68805b5fc2112ecbc786b6327749ae4a",
+    "9657c3370f7172b588e04494bb7c26287e420769",
+    "1bf812a3372e54688314b219fd10a196b855e194",
+    "4cc49d127a545ee5cffda9020931de090909880a",
+    "1e5f33483c80546768bae2d84ec7d9ca7c5f0ed4",
+    "211e8c98084ac709a26d7af3d8aae03359af7009",
+    "6e7d64f5378ba4d9758e44df59d06bd11e0e3e8b",
+    "7bbee7327341932059f08703786ecb00158401a6",
+    "c1844eda0bc256bff6515a02ba8c074e04814073",
+    "c09a07a4925a0932c2c2a20910349ed8639c4839",
+    "5f72141e545824ad1dd71c6e91c890c6a89edb5b",
+    "133b1cc7b362adc9ed5873e088b7b72d687211b6",
+    "84c75dd1980eb608efb873676566e2c7bddb2dca",
+    "2fb5d626d1a968522a3fcadcaf47e7f162aa978b",
+    "b844df96763a55783f9de14a703fd3c59407cb9f",
+    "7c75f3d7008bce6cf2e673bd34d1781fa641bc3d",
+    "f4b91d333375aee4329120578c3e6229b207f2e7",
+    "087202776ee1641545fe3a0b144f1e1e8a534909",
+    "2419a6f35676a77d75b5a64d316522aa53d8cce4",
+    "6f5536982fcef579a91ecc3b9843b8cd75dc2d87",
+    "0f48c1e6a1751a084fe76e441ef98e591c0a3b43",
+    "84d984a8fe2239cc10771f7980a336c792f5cc3a",
+    "9c9be9cf91f38bd71ecf2e8df8cc2ac314529f7b",
+    "1b5aad8c23d1118cc876d97453981ad8a8f8f99e",
+    "aee9428d51138f175402f44a024a25377f91f54f",
+    "6cc3f9d6cf52bf196481c7af6ed227489d193e0b",
+    "b8d89a1a15d672be0a3667bba959ca7726e2e675",
+    "599a189e6046bbb8d51960a0d2722aa94ab82e12",
+    "17208243c098dc42233f542dc787c64fc9bc3960",
+    "98b3c50f0d088a9851c01a25a189fb7371458699",
+    "33b7ae5719a28b9e3975444d272e2477be7a87bf",
+    "1f68500dcc390a9f23b610b58128fbd46c75f430",
+    "31a831401b374692cc2e964cb1b51bbc13249f3d",
+    "e2df8f9392000ba5c9da76d7d3dbcd5be90e1771",
+    "bd12f48534366f29ce22cf9f5241a4b7122a1fca",
+    "6989c6d2dd4fb5086236e52b46ae88916d0ac73b",
+    "24337888004854816e08a134af11acf91107b2e5",
+    "cd8e2091135c1c39b17dadebd48c36ba32e28100",
+    "e7c2bb16e7814426f5ea798cb9041bd582c9c435",
+    "e7ee63ee355ff0845b3f0198646b47b7404fc530",
+    "67c72825b8919707c6cb0a6b62575fad6ae60f02",
+    "17dd40e7f24176a849eac54eaabe4514d3530f2e",
+    "e99e9dfddc82c85d732873b12a8a56f1308a4587",
+    "f2fae04e2ab4a34090fa757c2502fa09f17badb1",
+    "e1814bebcd97ac892109d630a313eda42f0b6589",
+    "fc2d1aaea6f0feeadb95992cb8b02e5a1fb0f4b1",
+    "e2656a9bfca241b11a80976dfa8b36cd34b549ca",
+    "7f876b345ed52bf40d21e22df2c29cad9d489224",
+    "17711966fbf287e10c1f90933b8ad2f674d6b104",
+    "08a90e7d3ce0811aaf95216362892cdc909f761e",
+    "0cbcb165acb509a3939cef06dafab17786721afb"
+  ],
+  "bundles": [
+    {
+      "name": "pre-consolidation-20261028.bundle",
+      "sha256": "4bf94ba63b00bec6e223a8c547476ce29505384d960da2f14d163b5225e0dc66",
+      "verify": "passed"
+    },
+    {
+      "name": "consolidation-ready-20261028.bundle",
+      "sha256": "238c89e5c697c31662b966445e9a33ac693e466bb74b639d2a05c3c2d3b2ffb1",
+      "verify": "passed"
+    },
+    {
+      "name": "git-closeout-20261029.bundle",
+      "sha256": "f1aaf26bdc5b30ccb48b002e93ac64ae3cb76cf6e518457343c0a672c9851624",
+      "verify": "passed"
+    }
+  ],
+  "open_prs": [],
+  "preserved_refs_exact": true,
+  "reachable_history_identical": true,
+  "protected_local_files_unchanged": true,
+  "external_worktrees": [
+    {
+      "path": "C:/Users/Darts/AIDO-stable-home/worktrees/752d5fd81ac04c788b34b7ded8bed911/t1-20261026-181233-5c26-a1",
+      "status": "clean"
+    },
+    {
+      "path": "C:/Users/Darts/AIDO-stable-home/worktrees/752d5fd81ac04c788b34b7ded8bed911/t1-20261026-183155-33b2-a3",
+      "status": "clean"
+    }
+  ],
+  "fsck": "passed",
+  "deletions": [
+    {
+      "at": "2026-10-29T01:40:54.024511+00:00",
+      "scope": "remote",
+      "branch": "feat/autonomous-orchestrator",
+      "expected_sha": "599a189e6046bbb8d51960a0d2722aa94ab82e12",
+      "checks_passed": true,
+      "status": "deleted",
+      "operation": {
+        "at": "2026-10-29T01:41:00.526638+00:00",
+        "args": [
+          "push",
+          "--porcelain",
+          "--no-follow-tags",
+          "origin",
+          ":refs/heads/feat/autonomous-orchestrator"
+        ],
+        "exit": 0,
+        "stdout": "To https://github.com/marlow-rischmueller/ai-development-orchestrator.git\n-\t:refs/heads/feat/autonomous-orchestrator\t[deleted]\nDone",
+        "stderr": ""
+      }
+    },
+    {
+      "at": "2026-10-29T01:41:01.748443+00:00",
+      "scope": "local",
+      "branch": "feat/autonomous-orchestrator",
+      "expected_sha": "599a189e6046bbb8d51960a0d2722aa94ab82e12",
+      "checks_passed": true,
+      "status": "deleted",
+      "operation": {
+        "at": "2026-10-29T01:41:04.070325+00:00",
+        "args": [
+          "branch",
+          "-d",
+          "--",
+          "feat/autonomous-orchestrator"
+        ],
+        "exit": 0,
+        "stdout": "Deleted branch feat/autonomous-orchestrator (was 599a189).",
+        "stderr": ""
+      }
+    },
+    {
+      "at": "2026-10-29T01:41:04.104965+00:00",
+      "scope": "remote",
+      "branch": "feat/phase3-autonomy",
+      "expected_sha": "133b1cc7b362adc9ed5873e088b7b72d687211b6",
+      "checks_passed": true,
+      "status": "deleted",
+      "operation": {
+        "at": "2026-10-29T01:41:10.521922+00:00",
+        "args": [
+          "push",
+          "--porcelain",
+          "--no-follow-tags",
+          "origin",
+          ":refs/heads/feat/phase3-autonomy"
+        ],
+        "exit": 0,
+        "stdout": "To https://github.com/marlow-rischmueller/ai-development-orchestrator.git\n-\t:refs/heads/feat/phase3-autonomy\t[deleted]\nDone",
+        "stderr": ""
+      }
+    },
+    {
+      "at": "2026-10-29T01:41:11.704376+00:00",
+      "scope": "local",
+      "branch": "feat/phase3-autonomy",
+      "expected_sha": "133b1cc7b362adc9ed5873e088b7b72d687211b6",
+      "checks_passed": true,
+      "status": "deleted",
+      "operation": {
+        "at": "2026-10-29T01:41:14.182835+00:00",
+        "args": [
+          "branch",
+          "-d",
+          "--",
+          "feat/phase3-autonomy"
+        ],
+        "exit": 0,
+        "stdout": "Deleted branch feat/phase3-autonomy (was 133b1cc).",
+        "stderr": ""
+      }
+    },
+    {
+      "at": "2026-10-29T01:41:14.216922+00:00",
+      "scope": "remote",
+      "branch": "feat/phase4-github-selfdev",
+      "expected_sha": "4cc49d127a545ee5cffda9020931de090909880a",
+      "checks_passed": true,
+      "status": "deleted",
+      "operation": {
+        "at": "2026-10-29T01:41:20.695817+00:00",
+        "args": [
+          "push",
+          "--porcelain",
+          "--no-follow-tags",
+          "origin",
+          ":refs/heads/feat/phase4-github-selfdev"
+        ],
+        "exit": 0,
+        "stdout": "To https://github.com/marlow-rischmueller/ai-development-orchestrator.git\n-\t:refs/heads/feat/phase4-github-selfdev\t[deleted]\nDone",
+        "stderr": ""
+      }
+    },
+    {
+      "at": "2026-10-29T01:41:21.881442+00:00",
+      "scope": "local",
+      "branch": "feat/phase4-github-selfdev",
+      "expected_sha": "4cc49d127a545ee5cffda9020931de090909880a",
+      "checks_passed": true,
+      "status": "deleted",
+      "operation": {
+        "at": "2026-10-29T01:41:24.321704+00:00",
+        "args": [
+          "branch",
+          "-d",
+          "--",
+          "feat/phase4-github-selfdev"
+        ],
+        "exit": 0,
+        "stdout": "Deleted branch feat/phase4-github-selfdev (was 4cc49d1).",
+        "stderr": ""
+      }
+    },
+    {
+      "at": "2026-10-29T01:41:24.355931+00:00",
+      "scope": "remote",
+      "branch": "feat/phase5-routing-updater",
+      "expected_sha": "10fc9e39766df0e93c94415d5070a5d42c3edc9c",
+      "checks_passed": true,
+      "status": "deleted",
+      "operation": {
+        "at": "2026-10-29T01:41:31.043827+00:00",
+        "args": [
+          "push",
+          "--porcelain",
+          "--no-follow-tags",
+          "origin",
+          ":refs/heads/feat/phase5-routing-updater"
+        ],
+        "exit": 0,
+        "stdout": "To https://github.com/marlow-rischmueller/ai-development-orchestrator.git\n-\t:refs/heads/feat/phase5-routing-updater\t[deleted]\nDone",
+        "stderr": ""
+      }
+    },
+    {
+      "at": "2026-10-29T01:41:32.269528+00:00",
+      "scope": "local",
+      "branch": "feat/phase5-routing-updater",
+      "expected_sha": "10fc9e39766df0e93c94415d5070a5d42c3edc9c",
+      "checks_passed": true,
+      "status": "deleted",
+      "operation": {
+        "at": "2026-10-29T01:41:34.645624+00:00",
+        "args": [
+          "branch",
+          "-d",
+          "--",
+          "feat/phase5-routing-updater"
+        ],
+        "exit": 0,
+        "stdout": "Deleted branch feat/phase5-routing-updater (was 10fc9e3).",
+        "stderr": ""
+      }
+    },
+    {
+      "at": "2026-10-29T01:41:34.679957+00:00",
+      "scope": "remote",
+      "branch": "fix/phase5-closeout",
+      "expected_sha": "49af1fbeec714c0b5541f84b7d590b8b8f3c985e",
+      "checks_passed": true,
+      "status": "deleted",
+      "operation": {
+        "at": "2026-10-29T01:41:40.945706+00:00",
+        "args": [
+          "push",
+          "--porcelain",
+          "--no-follow-tags",
+          "origin",
+          ":refs/heads/fix/phase5-closeout"
+        ],
+        "exit": 0,
+        "stdout": "To https://github.com/marlow-rischmueller/ai-development-orchestrator.git\n-\t:refs/heads/fix/phase5-closeout\t[deleted]\nDone",
+        "stderr": ""
+      }
+    },
+    {
+      "at": "2026-10-29T01:41:41.973803+00:00",
+      "scope": "local",
+      "branch": "fix/phase5-closeout",
+      "expected_sha": "49af1fbeec714c0b5541f84b7d590b8b8f3c985e",
+      "checks_passed": true,
+      "status": "deleted",
+      "operation": {
+        "at": "2026-10-29T01:41:44.159763+00:00",
+        "args": [
+          "branch",
+          "-d",
+          "--",
+          "fix/phase5-closeout"
+        ],
+        "exit": 0,
+        "stdout": "Deleted branch fix/phase5-closeout (was 49af1fb).",
+        "stderr": ""
+      }
+    },
+    {
+      "at": "2026-10-29T01:41:44.195763+00:00",
+      "scope": "local",
+      "branch": "fix/update-write-coordination",
+      "expected_sha": "84210634dac2513fb025eee784fa0eabbd789105",
+      "checks_passed": true,
+      "status": "deleted",
+      "operation": {
+        "at": "2026-10-29T01:41:46.719554+00:00",
+        "args": [
+          "branch",
+          "-d",
+          "--",
+          "fix/update-write-coordination"
+        ],
+        "exit": 0,
+        "stdout": "Deleted branch fix/update-write-coordination (was 8421063).",
+        "stderr": ""
+      }
+    },
+    {
+      "at": "2026-10-29T01:41:46.753834+00:00",
+      "scope": "local",
+      "branch": "fix/ir1-integration-gate",
+      "expected_sha": "6db597361683cd842f5f8c13821f75a3bc056b42",
+      "checks_passed": true,
+      "status": "deleted",
+      "operation": {
+        "at": "2026-10-29T01:41:49.185620+00:00",
+        "args": [
+          "branch",
+          "-d",
+          "--",
+          "fix/ir1-integration-gate"
+        ],
+        "exit": 0,
+        "stdout": "Deleted branch fix/ir1-integration-gate (was 6db5973).",
+        "stderr": ""
+      }
+    },
+    {
+      "at": "2026-10-29T01:41:49.219207+00:00",
+      "scope": "local",
+      "branch": "docs/shared-agent-instructions-20261028",
+      "expected_sha": "2fe55ae80c74fa6deb255f869dc1ea10cc628253",
+      "checks_passed": true,
+      "status": "deleted",
+      "operation": {
+        "at": "2026-10-29T01:41:51.410237+00:00",
+        "args": [
+          "branch",
+          "-d",
+          "--",
+          "docs/shared-agent-instructions-20261028"
+        ],
+        "exit": 0,
+        "stdout": "Deleted branch docs/shared-agent-instructions-20261028 (was 2fe55ae).",
+        "stderr": ""
+      }
+    },
+    {
+      "at": "2026-10-29T01:41:51.443660+00:00",
+      "scope": "local",
+      "branch": "prep/main-release-20261028",
+      "expected_sha": "4890dbedbc0409c01061b29ba69ccc6c76f8d906",
+      "checks_passed": true,
+      "status": "deleted",
+      "operation": {
+        "at": "2026-10-29T01:41:53.693621+00:00",
+        "args": [
+          "branch",
+          "-d",
+          "--",
+          "prep/main-release-20261028"
+        ],
+        "exit": 0,
+        "stdout": "Deleted branch prep/main-release-20261028 (was 4890dbe).",
+        "stderr": ""
+      }
+    },
+    {
+      "at": "2026-10-29T01:41:53.729617+00:00",
+      "scope": "local",
+      "branch": "docs/main-integration-handoff-20261029",
+      "expected_sha": "321694eb966cb265a90a305c541c3e6b49ec2080",
+      "checks_passed": true,
+      "status": "deleted",
+      "operation": {
+        "at": "2026-10-29T01:41:56.134913+00:00",
+        "args": [
+          "branch",
+          "-d",
+          "--",
+          "docs/main-integration-handoff-20261029"
+        ],
+        "exit": 0,
+        "stdout": "Deleted branch docs/main-integration-handoff-20261029 (was 321694e).",
+        "stderr": ""
+      }
+    }
+  ]
+}

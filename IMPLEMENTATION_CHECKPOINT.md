@@ -1,4 +1,47 @@
-# Aktueller Arbeitsstand: Git-Abschluss zur Freigabe vorbereitet (29.10.2026)
+# Aktueller Arbeitsstand: Git-Bereinigung abgeschlossen (29.10.2026)
+
+Nach ausdrücklicher Freigabe main von 6db5973 auf exakt
+`fa22d4be89d30c7c707658027b2d55105a87f775` fast-forwardet und normal gepusht.
+Lokales main, origin/main und direkt abgefragtes GitHub-main identisch. Anschließend
+alle zehn genehmigten lokalen und fünf entfernten Branches gelöscht; keine
+Auslassung/Fehloperation, lokal ausschließlich `branch -d`, kein Force-Push/Prune.
+
+Aktiver Branch bleibt `docs/git-closeout-20261029`. Basis dieses nachfolgenden
+lokalen Dokumentationsabschlusses ist fa22d4b; genaue eigene Commit-SHA mit
+`git rev-parse HEAD`. Ausführungsnachweis und aktuelle Übergabe ausschließlich hier
+lokal committet, keine weitere main-Änderung/-Veröffentlichung autorisiert oder ausgeführt.
+Vollständige Einzelresultate/SHAs, Inventare und Schreibprotokoll:
+`docs/evidence/git-cleanup-execution-20261029/README.md` und `docs/GIT_CLOSEOUT.md`.
+
+Verbleibend zehn lokale Branches: main, dieser Dokumentationsbranch, vier `aido/*`,
+drei WIP-Archive und die main-Backupref. Auf GitHub nur main. Zwei externe Taskworktrees
+einschließlich HEAD/Branch/Registrierung unverändert, lesende Git-Statusprüfungen sauber.
+Alle 103 zuvor referenzierten Commits nach Bereinigung weiter erreichbar; Menge
+identisch. Nicht genehmigte Referenzen exakt erhalten. Alle drei bestehenden Bundles
+erneut verify/hashgleich; 49 zuvor vorhandene direkte `.agent-output/`-Dateien mit
+unverändertem SHA256, einschließlich Manifesten/Reviews/Testbelegen. fsck sauber.
+Keine Altdateien/Worktrees/Sicherungen gelöscht. Keine Tags/Releases/Installation.
+
+Prüfkontext Windows 11/Python 3.13.16, bestehende venv: Ruff **All checks passed**,
+Format **97 files already formatted**, `git diff --check` bestanden.
+Produkt/Test/pyproject-Bestand unverändert zu b413274 und fa22d4b; keine zusätzliche
+Produkttestsuite oder neue unabhängige Codeprüfung. Historische 719 passed/28 skipped
+und unabhängige 149 passed bleiben umfangsgebunden. Kein neuer Sandbox-/Live-Modellnachweis.
+
+Keine offene genehmigte Git-Aufgabe. Optionaler späterer main-Abgleich dieses lokalen
+Ausführungsnachweises braucht neue Zustimmung; er blockiert die Codeanalyse nicht.
+Claude zuerst aktuelle lokale Übergabe lesen, dann eigenen Entwicklungsbranch von
+**main bei fa22d4b** erstellen. Nächste Aufgaben: Codequalität/Architektur analysieren,
+gezielt verbessern und unabhängig prüfen, veraltete Dokumentation abgleichen. Ollama
+erst anschließend mit separat geklärten Anforderungen. Heute keine Umsetzung.
+Releasekandidat 0.2.0 bleibt unveröffentlicht; exakte finale Release-Gates und Offline-
+Launcher-/Installationseinführung sind weiterhin gesonderte Entscheidungen.
+
+Alle folgenden Einträge sind historische Nachweise, keine aktuellen Arbeitsaufträge.
+
+---
+
+# Historischer Arbeitsstand: Git-Abschluss zur Freigabe vorbereitet (29.10.2026)
 
 Arbeitsbranch `docs/git-closeout-20261029`, unveränderte Basis
 `321694eb966cb265a90a305c541c3e6b49ec2080` (Dokumentationscommit nach main).

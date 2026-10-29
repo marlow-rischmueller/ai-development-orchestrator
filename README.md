@@ -5,8 +5,8 @@ Local-first orchestration of AI coding agents with the CLI subscription logins y
 
 ## Status
 Consolidated development version 0.2.0 on `main` (29 October 2026); no official release yet.
-Start new development branches from `main`. Current Git state, pending documentation integration
-and cleanup approval: [Git closeout](docs/GIT_CLOSEOUT.md). Latest handoff:
+Start new development branches from `main` at `fa22d4b`. The approved documentation integration
+and branch cleanup are complete: [Git closeout](docs/GIT_CLOSEOUT.md). Latest local handoff:
 [SESSION_HANDOFF.md](docs/SESSION_HANDOFF.md). Implemented and live-tested on Windows 11,
 with the commit-specific evidence and limitations recorded in the handoff:
 

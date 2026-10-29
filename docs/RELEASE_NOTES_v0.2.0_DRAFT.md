@@ -45,4 +45,5 @@ behauptet. Details und noch fehlende Freigaben: `docs/RELEASE_PREPARATION.md`.
 
 Diese Hinweise und die Versionsnummer sind Vorbereitung. Veröffentlichung, offizielles
 Tag und Eingriff in die stabile Installation brauchen getrennte Freigaben. Die Produktintegration
-nach main bei 6db5973 ist abgeschlossen; der aktuelle Dokumentationsabschluss wartet auf Freigabe.
+nach main bei 6db5973 und der Dokumentationsabschluss bei fa22d4b sind integriert;
+die genehmigte Branchbereinigung ist abgeschlossen. Nachfolgender Ausführungsnachweis nur lokal.
