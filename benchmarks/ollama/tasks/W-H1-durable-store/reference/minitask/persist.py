@@ -55,7 +55,11 @@ def load(path: Path) -> Store:
         data = json.loads(path.read_text(encoding="utf-8"))
         if not isinstance(data, dict) or data.get("version") != VERSION:
             raise ValueError("unsupported version")
+        if not isinstance(data["tasks"], list):
+            raise TypeError("tasks must be a list")
         for item in data["tasks"]:
+            if not isinstance(item, dict) or not isinstance(item.get("depends_on"), list):
+                raise TypeError("every task must be an object with a depends_on list")
             status = Status(item["status"])
             task = Task(
                 id=str(item["id"]),

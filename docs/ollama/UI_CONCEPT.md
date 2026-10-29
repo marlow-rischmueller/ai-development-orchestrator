@@ -19,7 +19,7 @@ jeder Sperre, keine externen Ressourcen, `textContent` only.
 Je Modell: Tag, Digest (gekürzt), Größe, Quantisierung, Kontextlänge, Fähigkeiten
 (Tools/Thinking), **Cloud-Modelle ausgegraut** „nicht lokal – nicht verfügbar“,
 Bewertungsstatus je Rolle als Ampel mit Text:
-„Reviews einfach: geeignet (8/9) · mittel: eingeschränkt (4/6) · anspruchsvoll: nicht
+„Reviews einfach: geeignet (9/9) · mittel: eingeschränkt (4/6) · anspruchsvoll: nicht
 geeignet (1/6)“ bzw. „nicht bewertet“ oder „Bewertung veraltet (Modell geändert)“.
 Klick → Details mit Basis, Datum, Suite-Version, Median-Zeit, Token/s, Link zu Rohdaten.
 

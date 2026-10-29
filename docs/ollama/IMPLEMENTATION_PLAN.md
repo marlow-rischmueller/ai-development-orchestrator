@@ -44,8 +44,14 @@ P4 Benchmark-Lauf (echte Messung) ◄──────────────�
   `format=REVIEW_SCHEMA`, Ergebnis parsen wie Codex (`context_statement`,
   `requested_checks`), Usage/Zeiten in `usage`.
 - `OllamaPlanner.plan`: `plan_prompt` mit `overview`, `format=PLAN_SCHEMA`.
-- `factory`: Einträge; `capabilities`: `reads_files_when_isolated=False` → Inline-Material
-  greift automatisch (bestehende Logik).
+- `factory`: Einträge. **Kontext unabhängig von der Isolation**: `needs_inline_material()`
+  liefert heute nur bei `isolation="sandbox"` True, weil Claude/Codex ohne Sandbox selbst
+  lesen. Ein Ollama-Modell liest nie selbst. Daher neue Fähigkeit `reads_files` (für Ollama
+  False) und `needs_inline_material()` = „Sandbox und liest nicht bei Isolation“ **oder**
+  „liest nie“; der Reviewer-Prompt wählt dann in beiden Isolationsstufen die Variante ohne
+  Dateizugriff, der Planer bekommt immer `overview`. Akzeptanztests für beide
+  Isolationsstufen (Reviewer-Material inline, Planer-Übersicht vorhanden, kein „You may
+  read files“).
 - Gate: `ACCEPTED_REVIEWERS` nur nach D3; sonst Ollama-Review als „zusätzlich“ markiert.
 - Optional (Messung entscheidet): Zeilennummern auch bei vollständigen Dateien
   (`numbered_files` im Benchmark vergleichen).

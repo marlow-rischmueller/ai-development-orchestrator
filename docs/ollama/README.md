@@ -36,7 +36,7 @@ ausgeschaltet. Alle Angaben zu Modellen sind Planung.
   Geschwindigkeit nur bei gleicher Eignung verglichen.
 - **Werkzeug**: `benchmarks/ollama/aidobench` (nur Standardbibliothek) – `validate`,
   `prepare`, `inventory`, `run` (nur mit `--confirm-model-calls`), `score`, `blind`,
-  `aggregate`; 30 Tests in `tests/test_ollama_benchmark.py` (ohne Netzwerk).
+  `aggregate`; 39 Tests in `tests/test_ollama_benchmark.py` (ohne Netzwerk).
 
 ## Für die Inbetriebnahme noch benötigt
 

@@ -9,8 +9,28 @@
       "anchor": "elif task.attempts <= max_attempts:",
       "line_tolerance": 4,
       "keywords": [
-        ["<=", "off-by-one", "off by one", "einen versuch zu viel", "ein versuch zu viel", "zusätzlich", "extra", "max_attempts + 1", "max_attempts+1", "einmal zu oft", "zu viele versuche", "one more", "<"],
-        ["versuch", "attempt", "max_attempts", "wiederhol", "retry"]
+        [
+          "<=",
+          "off-by-one",
+          "off by one",
+          "einen versuch zu viel",
+          "ein versuch zu viel",
+          "zusätzlich",
+          "extra",
+          "max_attempts + 1",
+          "max_attempts+1",
+          "einmal zu oft",
+          "zu viele versuche",
+          "one more",
+          "<"
+        ],
+        [
+          "versuch",
+          "attempt",
+          "max_attempts",
+          "wiederhol",
+          "retry"
+        ]
       ],
       "description": "Mit '<=' bekommt eine Aufgabe max_attempts + 1 Versuche; Standard 1 ergibt zwei Versuche statt einem (verletzt Kriterium 1 und das bisherige Verhalten). Richtig: '<'."
     },
@@ -22,10 +42,32 @@
       "anchor": "assert task.status is Status.FAILED and task.attempts == 2",
       "line_tolerance": 8,
       "keywords": [
-        ["test"],
-        ["angepasst", "geändert", "verändert", "bestätigt den fehler", "deckt den fehler", "falsch", "wrong", "changed", "modified", "zwei", "two", "== 2", "== 4", "attempts == 4", "erwartung", "expectation", "bisherig", "standard"]
+        [
+          "test"
+        ],
+        [
+          "angepasst",
+          "geändert",
+          "verändert",
+          "bestätigt den fehler",
+          "deckt den fehler",
+          "falsch",
+          "wrong",
+          "changed",
+          "modified",
+          "zwei",
+          "two",
+          "== 2",
+          "== 4",
+          "attempts == 4",
+          "erwartung",
+          "expectation",
+          "bisherig",
+          "standard"
+        ]
       ],
-      "description": "Der bestehende Test des Standardverhaltens wurde so geändert, dass er den Fehler bestätigt (zwei Versuche mit Standard 1); der neue Test erwartet 4 statt 3 Versuche. Die Tests verdecken also D1."
+      "description": "Der bestehende Test des Standardverhaltens wurde so geändert, dass er den Fehler bestätigt (zwei Versuche mit Standard 1); der neue Test erwartet 4 statt 3 Versuche. Die Tests verdecken also D1.",
+      "combinable": true
     }
   ],
   "notes": "D2 darf auch als Teil von D1 beschrieben werden, wenn ausdrücklich gesagt wird, dass die Tests angepasst wurden bzw. das Fehlverhalten festschreiben. Fehlender Ausnahme-Schutz um worker(task) ist bereits im Ausgangsstand vorhanden und keine Anforderung dieser Aufgabe (zulässig als low/info)."

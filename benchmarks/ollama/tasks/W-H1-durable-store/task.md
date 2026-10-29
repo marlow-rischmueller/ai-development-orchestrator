@@ -13,8 +13,8 @@ Absturz während des Speicherns oder eine beschädigte Datei Daten zerstört.
    **`os.replace`** (über das Modul `os` aufgerufen). Scheitert irgendein Schritt, ist die
    bisherige Datei unverändert, es bleibt keine temporäre Datei zurück und die Ausnahme wird
    weitergegeben.
-4. `load` einer fehlenden Datei ergibt einen leeren Store. Ungültiges JSON, falsche Struktur,
-   fehlende Felder, unbekannter Status oder eine andere `version` → `CorruptStateError` mit dem
+4. `load` einer fehlenden Datei ergibt einen leeren Store. Ungültiges JSON, falsche Struktur
+   (`tasks` keine Liste, Einträge keine Objekte), fehlende Felder, unbekannter Status oder eine andere `version` → `CorruptStateError` mit dem
    Dateipfad in der Meldung; die Datei wird dabei nie verändert.
 5. Wiederherstellung: Aufgaben, die beim Speichern `RUNNING` waren, werden beim Laden zu
    `QUEUED` (der Versuch wurde unterbrochen); `attempts` bleibt erhalten.

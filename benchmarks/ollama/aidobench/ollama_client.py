@@ -73,14 +73,15 @@ def is_cloud_model(entry: dict[str, Any], details: dict[str, Any] | None = None)
 class ChatResult:
     content: str
     thinking: str
+    done: bool
     done_reason: str | None
     timings: dict[str, Any]
     raw: dict[str, Any] = field(repr=False)
 
     @property
     def complete(self) -> bool:
-        """False if generation stopped at the length limit (the answer is cut off)."""
-        return self.done_reason in (None, "stop")
+        """True only for a finished generation that stopped normally (not cut off)."""
+        return self.done and self.done_reason == "stop"
 
 
 def timings(response: dict[str, Any]) -> dict[str, Any]:
@@ -172,6 +173,7 @@ class OllamaClient:
         result = ChatResult(
             content=str(message.get("content") or ""),
             thinking=str(message.get("thinking") or ""),
+            done=response.get("done") is True,
             done_reason=response.get("done_reason"),
             timings=timings(response),
             raw=response,

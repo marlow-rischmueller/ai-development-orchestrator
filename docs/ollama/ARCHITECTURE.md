@@ -88,6 +88,7 @@ Kontextauswahl der Engpass ist.
 |---|---|
 | `isolated_worker` | **True** – das Modell selbst führt nichts aus und liest nichts; AIDO wendet Edits im Worktree an. Testausführung bleibt in AIDOs Sandbox. |
 | `reads_files_when_isolated` | False → Inline-Material (Reviewer/Planer) |
+| neu: `reads_files` | **False** – auch ohne Isolation; Inline-Material/Übersicht daher in beiden Isolationsstufen (heutige Regel greift nur bei `sandbox`, siehe Plan P3) |
 | `sandboxes_own_commands` | False (führt keine Befehle aus) |
 | neu: `edit_protocol` | `"structured"` (W1) |
 | neu: `network_endpoint` | True – erfordert konfigurierten, geprüften Endpunkt |

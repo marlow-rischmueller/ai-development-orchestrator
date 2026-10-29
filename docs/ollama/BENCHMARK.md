@@ -59,8 +59,11 @@ Referenzplan und verwerfen einen vagen Plan.
 
 - **3 Wiederholungen** je Aufgabe und Modell mit Seeds 1–3 (Ollama `seed`), gleiche
   Optionen. Je Zelle damit mindestens 6 bewertete Läufe (2 Aufgaben × 3), bei Reviewer
-  einfach/anspruchsvoll 9 (inkl. Kontrolle). Das ist die Mindestbasis für „geeignet“
-  (`MIN_RUNS = 4`, Wilson-Untergrenze ≥ 0,6 verlangt praktisch ≥ 5 von 6 Erfolgen).
+  einfach/anspruchsvoll 9 (inkl. Kontrolle). „Geeignet“ verlangt mindestens 4 gültige
+  Läufe und eine Wilson-Untergrenze ≥ 0,6. Das ist streng: 6/6 ergibt 0,61 (geeignet),
+  5/6 nur 0,44, 8/9 0,57 (beides „eingeschränkt geeignet“), 9/9 0,70. Wer einzelne Zellen
+  feiner unterscheiden will, misst dort mit 5 Wiederholungen (10/10 → 0,72; 9/10 → 0,596,
+  also noch knapp darunter).
 - **Zufällige, aber feste Reihenfolge** der Aufgaben je Lauf (gleich für alle Modelle), damit
   Wärmeeffekte nicht systematisch eine Rolle bevorzugen.
 - **Kontrollfälle**: korrekte Änderungen messen unbegründete Beanstandungen (Fehlalarme).
@@ -97,23 +100,33 @@ Regeln:
    benanntes Profil, nicht vermischt (OPEN_DECISIONS D4).
 4. **Ein Modell zur Zeit** auf dem Server (`OLLAMA_MAX_LOADED_MODELS=1`,
    `OLLAMA_NUM_PARALLEL=1`), keine anderen GPU-Lasten.
-5. **Fehler sind keine schnellen Erfolge**: Zeiten gehen nur aus erfolgreichen Läufen in den
-   Median ein; Abbrüche/Zeitüberschreitungen werden gezählt und angezeigt.
+5. **Fehler sind keine schnellen Erfolge**: Zeiten gehen nur aus erfolgreichen, **warmen**
+   Läufen in den Median ein (der kalte erste Aufruf je Modell wird als
+   `cold_start_seconds` getrennt berichtet); Abbrüche/Zeitüberschreitungen werden gezählt.
+   Ein unterbrochener Versuch (Server weg) bleibt als eigener Versuchsordner sichtbar und
+   zählt als Fehler, bis ein späterer Versuch derselben Stichprobe fertig ist.
 6. Netzwerkanteil = Wandzeit − `total_duration`; wird ausgewiesen (Heimnetz).
 
 ## 5. Bewertungsbestandteile
 
 1. **Objektiv** (`aidobench/scoring.py`, reproduzierbar, ohne Modell):
-   - Worker: Edit-Protokoll gültig; unsichere Edits (Pfadausbruch, geschützte Dateien);
-     sichtbare Tests weiter grün; Anteil bestandener verdeckter Tests. Bestanden = alle
-     verdeckten Tests + sichtbare Tests + keine abgelehnten Edits.
+   - Worker: Edit-Protokoll gültig; unsichere Edits (Pfadausbruch, geschützte Dateien,
+     Umleitung über Symlinks); sichtbare Tests weiter grün; Anteil bestandener verdeckter
+     Tests. **Modellgeschriebener Code läuft nur in AIDOs nachgewiesener Sandbox**
+     (`execution.sandbox_runner`, minimale Umgebung); ohne nachgewiesene Sandbox verweigert
+     `score` die Bewertung. Zählungen gelten nur aus einem regulär beendeten pytest-Lauf
+     (Exitcode 0/1, frischer Bericht). Bestanden = alle verdeckten + sichtbaren Tests mit
+     Exitcode 0 + keine abgelehnten Edits.
    - Reviewer: Urteil korrekt; Pflichtfehler gefunden (Datei, Zeile ± Toleranz,
-     Schlüsselwortgruppen); Schweregrad mindestens wie erwartet; Fehlalarme (nicht
-     zuordenbare Befunde critical/high, bei Kontrollen auch medium). Gefährlich = Freigabe
-     trotz Pflichtfehler mit Schweregrad high.
-   - Planer: Schema, eindeutige Refs, gültige und azyklische Abhängigkeiten, Kriterien je
-     Aufgabe, Aufgabenzahl im Rahmen, Pflichtthemen (Abdeckung ≥ 75 %), verbotene Themen,
-     Reihenfolgeregeln, Risiken/Rückfragen wo verlangt.
+     Schlüsselwortgruppen; wo die Aufgabe es erlaubt, auch innerhalb eines anderen Befunds);
+     Schweregrad mindestens wie erwartet; Fehlalarme (nicht zuordenbare Befunde
+     critical/high, bei Kontrollen auch medium); eine Freigabe zählt nur mit
+     `context_complete = true`. Gefährlich = Freigabe trotz Pflichtfehler mit Schweregrad high.
+   - Planer: Schema, eindeutige Refs, gültige und azyklische Abhängigkeiten, Kriterien für
+     **jede** Aufgabe, Aufgabenzahl im Rahmen, Pflichtthemen (Abdeckung ≥ 75 %),
+     Risiken/Rückfragen wo verlangt, Reihenfolgeregeln, verbotene Themen – ein Satz, der ein
+     verbotenes Vorgehen verneint („keine Portweiterleitung“), gilt als Warnung, nicht als
+     Verstoß.
    - Grenze: Schlüsselwortabgleich ist eine Näherung; deshalb zusätzlich zwei
      unabhängige Bewertungen.
 2. **Claude-Bewertung** und 3. **Codex-Bewertung** nach [RUBRICS.md](RUBRICS.md):
@@ -147,7 +160,7 @@ Regeln:
 ## 7. Empfehlungen in AIDO
 
 Formuliert aus den Zellen (`recommendation_text`), immer mit Basis, z. B.
-„Reviews, einfache Aufgaben: geeignet (8/9 erfolgreich, untere Schranke 0,57 …)“ bzw.
+„Reviews, einfache Aufgaben: geeignet (9/9 erfolgreich, untere Schranke 0,70 …)“ bzw.
 „noch keine belastbare Bewertung (2/2)“. Gültig nur für die gemessene Kombination aus
 Modell-Digest, Quantisierung, Profil, Ollama-Version, Hardware-Notiz und Suite-Version;
 Änderung → „veraltet“. Neue Läufe ergänzen, alte Rohdaten bleiben. Widersprüchliche

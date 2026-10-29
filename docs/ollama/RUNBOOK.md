@@ -41,6 +41,10 @@ Kontextlänge, Fähigkeiten notieren. Negativtests: falscher Port → `OllamaUna
 ..\..\.venv\Scripts\python.exe -m aidobench score --run runs\2026MMTT-kurz
 ```
 
+`score` prüft vor dem ersten Worker-Ergebnis AIDOs Sandbox mit den eigenen Proben und führt
+modellgeschriebenen Code nur dort aus (Codex CLI muss installiert sein). Ist die Sandbox nicht
+nachweisbar, bricht `score` mit Exitcode 4 ab – dann nicht auf dem Host bewerten.
+
 Prüfen: keine `truncated`/`error`-Läufe in größerer Zahl; `/api/ps` in `meta.json` zeigt
 keine CPU-Auslagerung (`size_vram == size`); Zeitlimit ausreichend. Bei Auslagerung:
 Profil mit kleinerem `num_ctx` **zusätzlich** messen (`--options '{"num_ctx": 16384}'`),

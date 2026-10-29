@@ -75,6 +75,9 @@ def test_a_failure_while_writing_keeps_the_old_file(
         "[]",
         '{"version": 2, "tasks": []}',
         '{"version": 1}',
+        '{"version": 1, "tasks": {}}',
+        '{"version": 1, "tasks": ""}',
+        '{"version": 1, "tasks": ["a"]}',
         '{"version": 1, "tasks": [{"id": "a"}]}',
         '{"version": 1, "tasks": [{"id": "a", "title": "A", "status": "weird", '
         '"depends_on": [], "attempts": 0, "priority": 1}]}',

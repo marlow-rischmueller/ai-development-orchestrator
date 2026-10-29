@@ -85,6 +85,10 @@ def apply_edits(
             target = (base / str(path)).resolve()
             if base not in target.parents:
                 problem = "resolves outside"
+            elif target.relative_to(base).as_posix() != path:
+                # A symlink inside the workspace would redirect the write elsewhere (e.g. to a
+                # protected file); the editable/protected rules apply to the literal path only.
+                problem = "resolves outside"
         if problem is not None:
             result.rejected.append({"index": str(index), "path": str(path), "reason": problem})
             result.unsafe = result.unsafe or problem in UNSAFE

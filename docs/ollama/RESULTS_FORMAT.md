@@ -16,14 +16,18 @@ als neue, zeitgestempelte Dateien neben den Rohdaten.
     inventory-<Zeit>.json           /api/tags + /api/show je Modell (Digest, Quantisierung,
                                     Fähigkeiten, Kontextlänge, Cloud-Kennzeichen)
     <modell>/show-<Zeit>.json       Details unmittelbar vor dem Modellblock
-  results/<modell>/<Aufgabe>/r<n>/
+  results/<modell>/<Aufgabe>/r<n>/a<k>/   je Versuch ein eigener Ordner; ein durch einen
+                                    unerreichbaren Server unterbrochener Versuch bleibt
+                                    (Status interrupted), der nächste Lauf legt a<k+1> an
     prompt.md                       exakt gesendete Aufgabenstellung (lesbar)
     request.json                    vollständiger Request (Nachrichten, Optionen, Schema)
     response.raw.json               vollständige Serverantwort, unverändert
     output.md                       Modellantwort (Inhalt) – lesbar
     thinking.md                     Denkspur, falls das Modell eine liefert
     meta.json                       Test-ID, Rolle, Stufe, Modell, Wiederholung, Optionen,
-                                    Start/Ende, Wandzeit, Status (complete/truncated/error),
+                                    Start/Ende, Wandzeit, Status (complete/truncated/error/
+                                    interrupted; complete nur mit done=true und
+                                    done_reason=stop),
                                     done_reason, Zeiten/Token, geladene Modelle vor/nach
     objective.json                  von `score`: objektive Prüfung (siehe unten)
     changes.diff                    Worker: Diff der angewendeten Änderungen

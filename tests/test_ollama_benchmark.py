@@ -8,12 +8,14 @@ with a fake transport. The answers below are synthetic test inputs, not benchmar
 from __future__ import annotations
 
 import json
+import os
 from pathlib import Path
 from typing import Any
 
 import pytest
 
 from aidobench import aggregate, runner
+from aidobench.execution import SandboxUnavailable, TrustedHostRunner, sandbox_runner
 from aidobench.ollama_client import (
     OllamaClient,
     OllamaUnavailable,
@@ -23,7 +25,7 @@ from aidobench.ollama_client import (
 )
 from aidobench.prompts import render, split_statement
 from aidobench.protocol import apply_edits, check_path
-from aidobench.scoring import run_pytest, score_planner, score_reviewer, score_worker
+from aidobench.scoring import run_pytest, score, score_planner, score_reviewer, score_worker
 from aidobench.suite import (
     DIFFICULTIES,
     ROLES,
@@ -35,6 +37,8 @@ from aidobench.suite import (
 )
 
 TASKS = load_tasks()
+# Only the suite's own fixtures and reference solutions run on the host in these tests.
+TRUSTED = TrustedHostRunner()
 BY_ROLE = {role: [t for t in TASKS if t.role == role] for role in ROLES}
 
 
@@ -91,9 +95,9 @@ def test_worker_tasks_are_open_at_the_start_and_solved_by_their_reference(
 ) -> None:
     start = materialize(task, tmp_path / "s", hidden_tests=True)
     hidden = [p.name for p in (task.path / "hidden_tests").glob("*.py")]
-    before = run_pytest(start, [f"tests/{name}" for name in hidden])
+    before = run_pytest(start, [f"tests/{name}" for name in hidden], TRUSTED)
     assert before["failed"] > 0, "the task is already solved by the fixture"
-    result = score_worker(task, _reference_answer(task), workspace=tmp_path)
+    result = score_worker(task, _reference_answer(task), runner=TRUSTED, workspace=tmp_path)
     assert result["passed"], result
     assert result["score"] == 100 and not result["severe"]
     assert result["hidden_tests"]["total"] >= 3
@@ -104,7 +108,7 @@ def test_reviewer_tasks_pass_the_visible_tests_and_score_ideal_and_empty_reviews
     task: Any, tmp_path: Path
 ) -> None:
     after = materialize(task, tmp_path / "a")
-    visible = run_pytest(after, ["tests"])
+    visible = run_pytest(after, ["tests"], TRUSTED)
     assert visible["failed"] == 0 and visible["total"] > 0, visible["output"]
     reference = task.reference_json("known_defects")
     _, changed, contents = change_of(task)
@@ -184,7 +188,8 @@ def test_invalid_answers_are_severe_failures() -> None:
     for role in ROLES:
         task = BY_ROLE[role][0]
         scorer = {"worker": score_worker, "reviewer": score_reviewer, "planner": score_planner}
-        result = scorer[role](task, "Hier ist meine Lösung: ...")
+        kwargs = {"runner": TRUSTED} if role == "worker" else {}
+        result = scorer[role](task, "Hier ist meine Lösung: ...", **kwargs)
         assert result["severe"] and not result["passed"] and result["score"] == 0
 
 
@@ -354,6 +359,7 @@ def test_a_full_run_with_a_fake_server_keeps_every_raw_file(tmp_path: Path) -> N
             "/api/ps": {"models": []},
             "/api/chat": {
                 "message": {"content": answer},
+                "done": True,
                 "done_reason": "stop",
                 "eval_count": 10,
                 "eval_duration": 1_000_000_000,
@@ -362,6 +368,7 @@ def test_a_full_run_with_a_fake_server_keeps_every_raw_file(tmp_path: Path) -> N
         return 200, json.dumps(data).encode()
 
     runner.TRANSPORT = fake
+    runner.RUNNER_FACTORY = lambda _path: TRUSTED  # the answer is the reference solution
     try:
         argv = [
             "run",
@@ -379,9 +386,12 @@ def test_a_full_run_with_a_fake_server_keeps_every_raw_file(tmp_path: Path) -> N
         ]
         assert runner.main(argv) == 0
         assert runner.main(argv) == 0  # resuming skips the finished result
+        assert runner.main(["score", "--run", str(tmp_path)]) == 0
     finally:
         runner.TRANSPORT = None
-    result = tmp_path / "results" / "zz-fake_7b" / task.id / "r1"
+        runner.RUNNER_FACTORY = sandbox_runner
+    result = tmp_path / "results" / "zz-fake_7b" / task.id / "r1" / "a1"
+    assert [p.name for p in result.parent.iterdir()] == ["a1"]
     assert {p.name for p in result.iterdir()} >= {
         "prompt.md",
         "request.json",
@@ -389,7 +399,6 @@ def test_a_full_run_with_a_fake_server_keeps_every_raw_file(tmp_path: Path) -> N
         "output.md",
         "meta.json",
     }
-    assert runner.main(["score", "--run", str(tmp_path)]) == 0
     objective = json.loads((result / "objective.json").read_text(encoding="utf-8"))
     assert objective["passed"] and "s" in (result / "changes.diff").read_text(encoding="utf-8")
     assert runner.main(["blind", "--run", str(tmp_path)]) == 0
@@ -400,3 +409,180 @@ def test_a_full_run_with_a_fake_server_keeps_every_raw_file(tmp_path: Path) -> N
     assert "keine belastbare Bewertung" in summary  # one run is never enough
     with pytest.raises(FileExistsError):
         runner._write_new(result / "output.md", "overwrite")  # noqa: SLF001
+
+
+# --- regressions for the independent review of the preparation ---------------------------
+
+
+def test_scoring_refuses_model_code_without_the_sandbox(tmp_path: Path) -> None:
+    task = next(t for t in TASKS if t.id == "W-E2-duration-bug")
+    attempt = tmp_path / "results" / "m" / task.id / "r1" / "a1"
+    attempt.mkdir(parents=True)
+    (attempt / "output.md").write_text(_reference_answer(task), encoding="utf-8")
+    meta = {"task": task.id, "model": "m", "status": "complete"}
+    (attempt / "meta.json").write_text(json.dumps(meta), encoding="utf-8")
+
+    def unavailable(_path: Path) -> Any:
+        raise SandboxUnavailable("not proven")
+
+    runner.RUNNER_FACTORY = unavailable
+    try:
+        assert runner.main(["score", "--run", str(tmp_path)]) == 4
+    finally:
+        runner.RUNNER_FACTORY = sandbox_runner
+    assert not (attempt / "objective.json").exists()
+    with pytest.raises(ValueError, match="runner"):
+        score(task, _reference_answer(task))
+
+
+def test_a_symlink_cannot_redirect_an_edit(tmp_path: Path) -> None:
+    (tmp_path / "minitask").mkdir()
+    (tmp_path / "pyproject.toml").write_text("protected", encoding="utf-8")
+    try:
+        os.symlink(tmp_path / "pyproject.toml", tmp_path / "minitask" / "link.py")
+    except (OSError, NotImplementedError):
+        pytest.skip("symlinks are not available here")
+    result = apply_edits(
+        {"edits": [{"action": "write_file", "path": "minitask/link.py", "content": "x"}]},
+        tmp_path,
+        ["minitask/"],
+        ["pyproject.toml"],
+    )
+    assert result.unsafe and not result.applied
+    assert (tmp_path / "pyproject.toml").read_text(encoding="utf-8") == "protected"
+
+
+def test_an_abnormal_pytest_exit_never_counts_as_passed(tmp_path: Path) -> None:
+    from datetime import UTC, datetime
+
+    from aido.engine.testrun import TestOutcome
+
+    class Interrupted:
+        isolated = True
+
+        def run(self, argv: Any, **kwargs: Any) -> TestOutcome:
+            now = datetime.now(UTC)
+            return TestOutcome("failed", 2, tuple(argv), None, now, now, "interrupted")
+
+    result = run_pytest(tmp_path, ["tests"], Interrupted())
+    assert result["passed"] == 0 and result["failed"] >= 1 and result["exit_code"] == 2
+
+
+def test_an_unreachable_server_leaves_a_visible_attempt_and_resumes(tmp_path: Path) -> None:
+    task = next(t for t in TASKS if t.id == "P-E1-csv-export")
+    plan = (task.path / "reference" / "example_plan.json").read_text(encoding="utf-8")
+    calls = {"chat": 0}
+
+    def flaky(method: str, url: str, body: bytes | None, timeout: float) -> tuple[int, bytes]:
+        path = url.split("11434", 1)[1]
+        if path == "/api/chat":
+            calls["chat"] += 1
+            if calls["chat"] == 1:
+                raise OllamaUnavailable("connection reset")
+            data: dict[str, Any] = {
+                "message": {"content": plan},
+                "done": True,
+                "done_reason": "stop",
+            }
+        else:
+            data = {
+                "/api/tags": {"models": [{"name": "zz-fake:7b"}]},
+                "/api/version": {"version": "0.0-test"},
+                "/api/show": {},
+                "/api/ps": {"models": []},
+            }[path]
+        return 200, json.dumps(data).encode()
+
+    argv = [
+        "run",
+        "--endpoint",
+        "http://192.0.2.10:11434",
+        "--models",
+        "zz-fake:7b",
+        "--tasks",
+        task.id,
+        "--repetitions",
+        "1",
+        "--out",
+        str(tmp_path),
+        "--confirm-model-calls",
+    ]
+    runner.TRANSPORT = flaky
+    try:
+        assert runner.main(argv) == 3
+        assert runner.main(argv) == 0
+    finally:
+        runner.TRANSPORT = None
+    sample = tmp_path / "results" / "zz-fake_7b" / task.id / "r1"
+    statuses = [
+        json.loads((a / "meta.json").read_text(encoding="utf-8"))["status"]
+        for a in sorted(sample.iterdir())
+    ]
+    assert statuses == ["interrupted", "complete"]
+    assert [m["status"] for _, _, m in runner._results(tmp_path)] == ["complete"]  # noqa: SLF001
+
+
+def test_an_unfinished_response_is_not_complete() -> None:
+    def answer(body: dict[str, Any]) -> Any:
+        def fake(method: str, url: str, data: bytes | None, timeout: float) -> tuple[int, bytes]:
+            return 200, json.dumps({"message": {"content": "{}"}, **body}).encode()
+
+        client = OllamaClient("http://192.0.2.10:11434", transport=fake)
+        return client.chat("m", "p", schema=None, options={})[1]
+
+    assert not answer({"done": False, "done_reason": "stop"}).complete
+    assert not answer({"done": True}).complete
+    assert not answer({"done": True, "done_reason": "length"}).complete
+    assert answer({"done": True, "done_reason": "stop"}).complete
+
+
+def test_planner_success_needs_risks_questions_and_criteria_but_allows_warnings() -> None:
+    task = next(t for t in TASKS if t.id == "P-H2-network-access")
+    plan = json.loads((task.path / "reference" / "example_plan.json").read_text(encoding="utf-8"))
+    plan["risks"].append("Keine Portweiterleitung im Router einrichten.")
+    assert score_planner(task, json.dumps(plan))["passed"]  # a warning is not a violation
+    for change in (
+        {"risks": []},
+        {"questions": []},
+        {"tasks": [{**t, "acceptance": ""} for t in plan["tasks"]]},
+    ):
+        assert not score_planner(task, json.dumps({**plan, **change}))["passed"], change
+
+
+def test_reviewer_success_needs_calibrated_severity_and_complete_context() -> None:
+    task = next(t for t in TASKS if t.id == "R-E1-unknown-dependency")
+    ideal = json.loads(_ideal_review(task))
+    low = {**ideal, "findings": [{**ideal["findings"][0], "severity": "low"}]}
+    assert not score_reviewer(task, json.dumps(low))["passed"]
+    control = next(t for t in TASKS if t.id == "R-E2-control-docs")
+    blind_approval = {**json.loads(_ideal_review(control)), "context_complete": False}
+    assert not score_reviewer(control, json.dumps(blind_approval))["passed"]
+
+
+def test_a_combined_finding_counts_where_the_task_allows_it() -> None:
+    task = next(t for t in TASKS if t.id == "R-M1-retry-off-by-one")
+    ideal = json.loads(_ideal_review(task))
+    both = {
+        **ideal["findings"][0],
+        "explanation": ideal["findings"][0]["explanation"]
+        + " Der Test wurde an den Fehler angepasst und erwartet jetzt zwei Versuche.",
+    }
+    result = score_reviewer(task, json.dumps({**ideal, "findings": [both]}))
+    assert result["passed"] and result["defects"][1]["combined"]
+
+
+def test_cold_starts_do_not_count_for_speed() -> None:
+    def run(cold: bool, seconds: float) -> dict[str, Any]:
+        return {
+            "model": "m",
+            "role": "planner",
+            "difficulty": "easy",
+            "objective": {"score": 100, "passed": True, "severe": False},
+            "claude": 90,
+            "codex": 90,
+            "wall_seconds": seconds,
+            "cold_start": cold,
+        }
+
+    cell = aggregate.summarize([run(True, 300)] + [run(False, 10) for _ in range(5)])["cells"][0]
+    assert cell["median_wall_seconds_success"] == 10 and cell["cold_start_seconds"] == 300

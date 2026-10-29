@@ -9,20 +9,14 @@ model has no file tools.
 
 from __future__ import annotations
 
-import sys
 import tempfile
 from pathlib import Path
 from typing import Any
 
+from aido.agents.base import PlanRequest, ReviewRequest
+from aido.agents.prompts import PLAN_SCHEMA, REVIEW_SCHEMA, plan_prompt, review_prompt
 from aidobench.protocol import WORKER_SCHEMA
-from aidobench.suite import BENCH_ROOT, Task, change_of, materialize, project_files
-
-_SRC = BENCH_ROOT.parents[1] / "src"
-if str(_SRC) not in sys.path:
-    sys.path.insert(0, str(_SRC))
-
-from aido.agents.base import PlanRequest, ReviewRequest  # noqa: E402
-from aido.agents.prompts import PLAN_SCHEMA, REVIEW_SCHEMA, plan_prompt, review_prompt  # noqa: E402
+from aidobench.suite import Task, change_of, materialize, project_files
 
 TEST_SUMMARY = "- minitask-tests: passed (exit code 0)"
 EDITABLE = ["minitask/", "tests/", "README.md"]

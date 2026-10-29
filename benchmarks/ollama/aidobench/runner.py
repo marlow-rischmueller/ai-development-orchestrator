@@ -26,6 +26,7 @@ from typing import Any
 
 from aidobench import SUITE_VERSION
 from aidobench.aggregate import recommendation_text, summarize
+from aidobench.execution import SandboxUnavailable, sandbox_runner
 from aidobench.ollama_client import (
     OllamaClient,
     OllamaError,
@@ -41,6 +42,9 @@ from aidobench.suite import Task, load_tasks, materialize, problems, project_fil
 DEFAULT_OPTIONS = {"num_ctx": 32768, "temperature": 0.2, "top_p": 0.9}
 # Tests inject a fake transport here; None = real HTTP (urllib, no system proxy).
 TRANSPORT: Transport | None = None
+# Builds the runner for model-written code: AIDO's verified sandbox (tests may replace it
+# when the scored answers are the suite's own reference solutions).
+RUNNER_FACTORY = sandbox_runner
 
 
 def _now() -> str:
@@ -171,16 +175,27 @@ def cmd_run(args: argparse.Namespace) -> int:
         random.Random(args.seed).shuffle(order)  # noqa: S311
         first = True
         for task, rep in order:
-            target = out / "results" / _slug(model) / task.id / f"r{rep}"
-            if target.exists():
-                continue  # resume an interrupted run without touching finished results
-            try:
-                _one(client, model, task, rep, options | {"seed": args.seed + rep}, target, first)
-            except OllamaUnavailable as exc:
-                print(f"server unavailable, stopping: {exc}", file=sys.stderr)
+            sample = out / "results" / _slug(model) / task.id / f"r{rep}"
+            attempts = sorted(sample.glob("a*/meta.json")) if sample.is_dir() else []
+            if any(_meta(m).get("status") in FINAL_STATES for m in attempts):
+                continue  # resume: finished samples are never repeated or touched
+            # Every try is its own immutable attempt folder; an interrupted one stays visible.
+            target = sample / f"a{len(list(sample.glob('a*'))) + 1 if sample.is_dir() else 1}"
+            options_rep = options | {"seed": args.seed + rep}
+            if not _one(client, model, task, rep, options_rep, target, first):
+                print(
+                    "server unavailable, stopping; run the same command to resume", file=sys.stderr
+                )
                 return 3
             first = False
     return 0
+
+
+FINAL_STATES = ("complete", "truncated", "error")
+
+
+def _meta(path: Path) -> dict[str, Any]:
+    return json.loads(path.read_text(encoding="utf-8"))
 
 
 def _one(
@@ -191,7 +206,8 @@ def _one(
     options: dict[str, Any],
     target: Path,
     cold: bool,
-) -> None:
+) -> bool:
+    """One attempt; False if the server became unreachable (recorded as interrupted)."""
     prompt, schema = render(task)
     meta: dict[str, Any] = {
         "test_id": f"{task.id}/{model}/r{rep}",
@@ -207,18 +223,20 @@ def _one(
         "started_at": _now(),
     }
     _write_new(target / "prompt.md", prompt)
-    before = client.loaded()
     started = dt.datetime.now(dt.UTC)
     try:
+        before = client.loaded()
         request, result = client.chat(model, prompt, schema=schema, options=options)
-    except OllamaUnavailable:
-        raise
+        after = client.loaded()
+    except OllamaUnavailable as exc:
+        meta.update(finished_at=_now(), status="interrupted", error=str(exc))
+        _write_new(target / "meta.json", _dump(meta))
+        return False
     except OllamaError as exc:
         meta.update(finished_at=_now(), status="error", error=str(exc))
         _write_new(target / "meta.json", _dump(meta))
-        return
+        return True
     wall = (dt.datetime.now(dt.UTC) - started).total_seconds()
-    after = client.loaded()
     _write_new(target / "request.json", _dump(request))
     _write_new(target / "response.raw.json", _dump(result.raw))
     _write_new(target / "output.md", result.content)
@@ -234,24 +252,44 @@ def _one(
         loaded_after=after,
     )
     _write_new(target / "meta.json", _dump(meta))
+    return True
 
 
 def _results(run: Path) -> list[tuple[Task, Path, dict[str, Any]]]:
     tasks = {t.id: t for t in load_tasks()}
     found = []
-    for meta_path in sorted(run.glob("results/*/*/r*/meta.json")):
-        meta = json.loads(meta_path.read_text(encoding="utf-8"))
-        if meta["task"] in tasks:
-            found.append((tasks[meta["task"]], meta_path.parent, meta))
+    for sample in sorted(run.glob("results/*/*/r*")):
+        metas = [(p.parent, _meta(p)) for p in sorted(sample.glob("a*/meta.json"))]
+        finished = [(f, m) for f, m in metas if m.get("status") in FINAL_STATES]
+        # The finished attempt counts; a sample with only interrupted attempts counts as an
+        # error, so it can never silently disappear from the evaluation.
+        chosen = finished[-1] if finished else (metas[-1] if metas else None)
+        if chosen and chosen[1]["task"] in tasks:
+            found.append((tasks[chosen[1]["task"]], chosen[0], chosen[1]))
     return found
 
 
 def cmd_score(args: argparse.Namespace) -> int:
-    for task, folder, meta in _results(Path(args.run)):
-        if (folder / "objective.json").exists() or meta.get("status") == "error":
+    run = Path(args.run)
+    results = _results(run)
+    runner = None
+    if any(
+        t.role == "worker" for t, _, m in results if m.get("status") in ("complete", "truncated")
+    ):
+        # Model-written code runs only in AIDO's verified sandbox; no host fallback.
+        try:
+            runner = RUNNER_FACTORY(run / "sandbox-check")
+        except SandboxUnavailable as exc:
+            print(f"refusing to run model-written code: {exc}", file=sys.stderr)
+            return 4
+    for task, folder, meta in results:
+        if (folder / "objective.json").exists() or meta.get("status") not in (
+            "complete",
+            "truncated",
+        ):
             continue
         output = (folder / "output.md").read_text(encoding="utf-8")
-        objective = score(task, output)
+        objective = score(task, output, runner=runner)
         if meta.get("status") == "truncated":
             objective.update(passed=False, severe=True, reason="answer truncated")
         _write_new(folder / "objective.json", _dump(objective))
@@ -339,8 +377,10 @@ def cmd_aggregate(args: argparse.Namespace) -> int:
                 "objective": objective,
                 "claude": _evaluation(run, "claude", code),
                 "codex": _evaluation(run, "codex", code),
-                "error": meta.get("error"),
+                "error": meta.get("error")
+                or (None if meta.get("status") != "interrupted" else "interrupted"),
                 "wall_seconds": meta.get("wall_seconds"),
+                "cold_start": bool(meta.get("cold_start")),
                 "tokens_per_second": (meta.get("timings") or {}).get("tokens_per_second"),
                 "security_relevant": bool(task.spec["objective"].get("security_relevant")),
             }

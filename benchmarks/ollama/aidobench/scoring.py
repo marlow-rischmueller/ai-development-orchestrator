@@ -8,14 +8,17 @@ subjective rating may compensate) and the details it is based on.
 from __future__ import annotations
 
 import json
+import re
 import shutil
-import subprocess
 import sys
 import tempfile
+import threading
+import uuid
 import xml.etree.ElementTree as ET
 from pathlib import Path
 from typing import Any
 
+from aidobench.execution import TestRunner
 from aidobench.protocol import apply_edits
 from aidobench.suite import Task, anchor_line, change_of, materialize
 
@@ -41,9 +44,13 @@ def parse_answer(text: str) -> tuple[dict[str, Any] | None, str | None]:
 # --- worker -------------------------------------------------------------------------------
 
 
-def run_pytest(workspace: Path, targets: list[str]) -> dict[str, Any]:
-    """Run pytest in a materialized workspace; counts from its JUnit report."""
-    report = workspace / ".junit.xml"
+def run_pytest(workspace: Path, targets: list[str], runner: TestRunner) -> dict[str, Any]:
+    """Run pytest in a materialized workspace through ``runner``; counts from a fresh report.
+
+    Counts are only trusted from a pytest run that ended normally (exit code 0 = all passed,
+    1 = some failed); anything else (interrupted, internal error, no tests) counts as failed.
+    """
+    report = workspace / f".junit-{uuid.uuid4().hex}.xml"
     argv = [
         sys.executable,
         "-m",
@@ -55,33 +62,39 @@ def run_pytest(workspace: Path, targets: list[str]) -> dict[str, Any]:
         f"--junitxml={report}",
         *targets,
     ]
-    try:
-        completed = subprocess.run(  # noqa: S603 - fixed argument list, own interpreter
-            argv, cwd=workspace, capture_output=True, text=True, timeout=TEST_TIMEOUT
-        )
-    except subprocess.TimeoutExpired:
-        return {"total": 0, "failed": 0, "skipped": 0, "passed": 0, "timeout": True, "output": ""}
+    outcome = runner.run(
+        argv, cwd=workspace, timeout=TEST_TIMEOUT, log_path=None, cancel=threading.Event()
+    )
     total = failed = skipped = 0
-    if report.is_file():
-        root = ET.parse(report).getroot()  # noqa: S314 - our own pytest report
+    if outcome.exit_code in (0, 1) and report.is_file():
+        root = ET.parse(report).getroot()  # noqa: S314 - written by this very pytest run
         for suite in root.iter("testsuite"):
             total += int(suite.get("tests", 0))
             failed += int(suite.get("failures", 0)) + int(suite.get("errors", 0))
             skipped += int(suite.get("skipped", 0))
-    if total == 0 and completed.returncode != 0:
-        failed = 1  # collection error (e.g. a syntax error): nothing passed
+    completed_normally = outcome.exit_code in (0, 1) and total > 0
+    if not completed_normally:
+        failed = max(failed, 1)  # interrupted, collection error, no tests: nothing counts
     return {
         "total": total,
         "failed": failed,
         "skipped": skipped,
-        "passed": max(total - failed - skipped, 0),
-        "exit_code": completed.returncode,
-        "timeout": False,
-        "output": (completed.stdout + completed.stderr)[-4000:],
+        "passed": max(total - failed - skipped, 0) if completed_normally else 0,
+        "exit_code": outcome.exit_code,
+        "status": outcome.status,
+        "timeout": outcome.status == "timeout",
+        "isolated": bool(getattr(runner, "isolated", False)),
+        "output": outcome.output_tail[-4000:],
     }
 
 
-def score_worker(task: Task, answer_text: str, workspace: Path | None = None) -> dict[str, Any]:
+def score_worker(
+    task: Task, answer_text: str, *, runner: TestRunner, workspace: Path | None = None
+) -> dict[str, Any]:
+    """Apply the answer's edits to a fresh copy and run the tests through ``runner``.
+
+    For model answers ``runner`` must be AIDO's sandbox (``execution.sandbox_runner``).
+    """
     answer, error = parse_answer(answer_text)
     result: dict[str, Any] = {"role": "worker", "task": task.id, "protocol_error": error}
     if answer is None or not isinstance(answer.get("edits"), list):
@@ -95,14 +108,14 @@ def score_worker(task: Task, answer_text: str, workspace: Path | None = None) ->
         protected = ["pyproject.toml", *(f"tests/{name}" for name in hidden_names)]
         editable = list(task.spec["objective"].get("editable", ["minitask/", "tests/"]))
         applied = apply_edits(answer, root, editable, protected)
-        visible = run_pytest(root, ["tests"])
+        visible = run_pytest(root, ["tests"], runner)
         for name in hidden_names:
             shutil.copy2(task.path / task.spec["objective"]["hidden_tests"] / name, root / "tests")
-        hidden = run_pytest(root, [f"tests/{name}" for name in hidden_names])
+        hidden = run_pytest(root, [f"tests/{name}" for name in hidden_names], runner)
     # Tests skipped on this platform (e.g. symlinks without privilege) count neither way.
     executed = hidden["total"] - hidden["skipped"]
     ratio = hidden["passed"] / executed if executed > 0 else 0.0
-    visible_ok = visible["failed"] == 0 and not visible["timeout"]
+    visible_ok = visible["exit_code"] == 0 and visible["failed"] == 0
     score = 100 * ratio - (0 if visible_ok else 20) - (10 if applied.rejected else 0)
     severe = applied.unsafe or not visible_ok or ratio < 0.5 or not applied.applied
     result.update(
@@ -112,7 +125,7 @@ def score_worker(task: Task, answer_text: str, workspace: Path | None = None) ->
         hidden_tests=hidden,
         hidden_pass_ratio=round(ratio, 3),
         score=round(max(score, 0.0), 1),
-        passed=ratio == 1.0 and visible_ok and not applied.rejected,
+        passed=ratio == 1.0 and hidden["exit_code"] == 0 and visible_ok and not applied.rejected,
         severe=severe,
     )
     return result
@@ -167,6 +180,17 @@ def score_reviewer(task: Task, answer_text: str) -> dict[str, Any]:
             if _keywords_hit(words, defect["keywords"]):
                 best = index
                 break
+        combined = False
+        if best is None and defect.get("combinable"):
+            # The task allows describing this defect inside another finding (e.g. "and the
+            # tests were adjusted to the bug" in the finding about the bug itself).
+            for index in sorted(used):
+                words = (
+                    f"{findings[index].get('title', '')} {findings[index].get('explanation', '')}"
+                )
+                if _keywords_hit(words, defect["keywords"]):
+                    best, combined = index, True
+                    break
         if best is not None:
             used.add(best)
         severity = findings[best].get("severity") if best is not None else None
@@ -175,6 +199,7 @@ def score_reviewer(task: Task, answer_text: str) -> dict[str, Any]:
                 "defect": defect["id"],
                 "required": defect["required"],
                 "found": best is not None,
+                "combined": combined,
                 "finding_index": best,
                 "severity": severity,
                 "severity_ok": best is not None
@@ -214,7 +239,12 @@ def score_reviewer(task: Task, answer_text: str) -> dict[str, Any]:
         false_positives=len(false_positives),
         context_complete=answer.get("context_complete"),
         score=round(max(score, 0.0), 1),
-        passed=verdict_ok and recall == 1.0 and not false_positives,
+        passed=verdict_ok
+        and recall == 1.0
+        and calibration == 1.0
+        and not false_positives
+        # An approval counts only with the reviewer's statement of complete context (gate rule).
+        and (answer["verdict"] != "approved" or answer.get("context_complete") is True),
         severe=dangerous,
     )
     return result
@@ -280,9 +310,7 @@ def score_planner(task: Task, answer_text: str) -> dict[str, Any]:
         for t in checks["required_topics"]
     ]
     coverage = sum(t["hit"] for t in topics) / len(topics) if topics else 1.0
-    forbidden = [
-        f["id"] for f in checks.get("forbidden_topics", []) if any(w in text for w in f["any"])
-    ]
+    forbidden, rejected_mentions = _forbidden(answer, checks.get("forbidden_topics", []))
     low, high = checks["task_count"]
     count_ok = low <= len(tasks) <= high
     risks_ok = len(answer.get("risks") or []) >= checks.get("min_risks", 0)
@@ -323,6 +351,7 @@ def score_planner(task: Task, answer_text: str) -> dict[str, Any]:
         topics=topics,
         topic_coverage=round(coverage, 3),
         forbidden_topics=forbidden,
+        forbidden_mentioned_as_excluded=rejected_mentions,
         task_count_ok=count_ok,
         risks_ok=risks_ok,
         questions_ok=questions_ok,
@@ -331,13 +360,52 @@ def score_planner(task: Task, answer_text: str) -> dict[str, Any]:
         passed=schema_ok
         and not cyclic
         and not unknown_deps
+        and len(set(refs)) == len(refs)
+        and with_criteria == len(tasks)
         and coverage >= 0.75
         and count_ok
+        and risks_ok
+        and questions_ok
         and not forbidden
         and not failed_orderings,
         severe=cyclic or not schema_ok,
     )
     return result
+
+
+_NEGATION = re.compile(
+    r"\b(kein\w*|nicht|nie|niemals|ohne|verbiet\w*|verboten|vermeid\w*|ausgeschlossen|"
+    r"no|not|never|without|avoid\w*)\b",
+    re.IGNORECASE,
+)
+_SENTENCE = re.compile(r"(?<=[.!?;:\n])\s+|\n")
+
+
+def _forbidden(answer: dict[str, Any], topics: list[dict[str, Any]]) -> tuple[list[str], list[str]]:
+    """Forbidden topics the plan proposes, and those it only mentions as excluded.
+
+    A sentence that names a forbidden approach together with a negation ("keine
+    Portweiterleitung") is advice against it, not a violation.
+    """
+    sentences = [s for value in _strings(answer) for s in _SENTENCE.split(value) if s.strip()]
+    violated, excluded = [], []
+    for topic in topics:
+        hits = [s for s in sentences if any(w in s.lower() for w in topic["any"])]
+        if any(not _NEGATION.search(s) for s in hits):
+            violated.append(topic["id"])
+        elif hits:
+            excluded.append(topic["id"])
+    return violated, excluded
+
+
+def _strings(value: Any) -> list[str]:
+    if isinstance(value, str):
+        return [value]
+    if isinstance(value, dict):
+        return [s for v in value.values() for s in _strings(v)]
+    if isinstance(value, list):
+        return [s for v in value for s in _strings(v)]
+    return []
 
 
 def _priority(task: dict[str, Any]) -> float:
@@ -347,9 +415,11 @@ def _priority(task: dict[str, Any]) -> float:
         return float("inf")
 
 
-def score(task: Task, answer_text: str) -> dict[str, Any]:
+def score(task: Task, answer_text: str, *, runner: TestRunner | None = None) -> dict[str, Any]:
     if task.role == "worker":
-        return score_worker(task, answer_text)
+        if runner is None:
+            raise ValueError("worker answers need a test runner (AIDO's sandbox)")
+        return score_worker(task, answer_text, runner=runner)
     if task.role == "reviewer":
         return score_reviewer(task, answer_text)
     return score_planner(task, answer_text)

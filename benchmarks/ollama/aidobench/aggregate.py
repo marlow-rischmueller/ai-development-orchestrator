@@ -95,7 +95,13 @@ def summarize(runs: Iterable[dict[str, Any]]) -> dict[str, Any]:
             level = "eingeschraenkt"
         else:
             level = "ungeeignet"
-        timed = [i["wall_seconds"] for i in valid if i["success"] and i.get("wall_seconds")]
+        # Speed compares warm runs only; the cold first call of a model is reported apart.
+        timed = [
+            i["wall_seconds"]
+            for i in valid
+            if i["success"] and i.get("wall_seconds") and not i.get("cold_start")
+        ]
+        cold = [i["wall_seconds"] for i in valid if i.get("cold_start") and i.get("wall_seconds")]
         rates = [i["tokens_per_second"] for i in valid if i.get("tokens_per_second")]
         security = [i for i in valid if i.get("security_relevant")]
         out_cells.append(
@@ -118,6 +124,7 @@ def summarize(runs: Iterable[dict[str, Any]]) -> dict[str, Any]:
                 if timed
                 else None,
                 "median_tokens_per_second": round(statistics.median(rates), 1) if rates else None,
+                "cold_start_seconds": round(statistics.median(cold), 1) if cold else None,
                 "severe_failures": sum(1 for i in valid if i["severe"]),
                 "security_runs": len(security),
                 "security_all_passed": bool(security) and all(i["success"] for i in security),
