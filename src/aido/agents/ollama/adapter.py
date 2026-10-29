@@ -97,7 +97,15 @@ _ASSIGNED_SECRET = re.compile(
     # ... or an unquoted value up to the end of the line or a comment, that is not code
     # reading a variable (call, index, attribute chain, environment reference)
     + r"|(?![\"'$%({\[])(?![A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)+\s*(?:#|$))"
-    + r"[^\s\"'#,;()\[\]{}]{8,}[ \t]*(?:[;#][^\n]*)?$)",
+    + r"[^\s\"'#,;&|()\[\]{}]{8,}[ \t]*(?:(?:[;#|]|&&)[^\n]*)?$)",
+    re.MULTILINE,
+)
+# Shell style without spaces around "=" (``export KEY=value && cmd``, ``KEY=value cmd``): the
+# value ends at whitespace or a shell separator, whatever follows.
+_SHELL_SECRET = re.compile(
+    r"(?i)(?:^|[\s;&|(])(?:export\s+|set\s+)?[A-Z0-9_]*(?:PASSWORD|PASSWD|PWD|PASSPHRASE|"
+    r"SECRET|TOKEN|API_?KEY|PRIVATE_?KEY|CREDENTIALS?|ACCESS_?KEY)[A-Z0-9_]*="
+    r"(?![\"'$%({\[])[^\s\"';&|()\[\]{}]{8,}(?=$|[\s;&|)])",
     re.MULTILINE,
 )
 _URL_CREDENTIALS = re.compile(r"(?i)\b[a-z][a-z0-9+.-]*://[^\s/@:]+:[^\s/@]+@")
@@ -110,6 +118,7 @@ def contains_secret(text: str) -> bool:
         redact(text) != text
         or bool(_PRIVATE_KEY.search(text))
         or bool(_ASSIGNED_SECRET.search(text))
+        or bool(_SHELL_SECRET.search(text))
         or bool(_URL_CREDENTIALS.search(text))
     )
 

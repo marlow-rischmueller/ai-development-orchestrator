@@ -32,6 +32,7 @@ from aido.agents.ollama.assessments import (
     recommendations,
 )
 from aido.agents.ollama.client import (
+    OllamaCancelled,
     OllamaClient,
     OllamaUnavailable,
     validate_endpoint,
@@ -831,3 +832,34 @@ def test_importing_assessments_respects_update_coordination(
     result = CliRunner().invoke(app, ["ollama", "import-assessments", str(source)])
     assert result.exit_code == 1 and "gesperrt" in result.output
     assert not (tmp_path / "home" / "ollama-assessments.json").exists()
+
+
+def test_shell_separators_and_inline_assignments_are_refused() -> None:
+    assert contains_secret("export DB_PASSWORD=ordinary-private-password && python app.py")
+    assert contains_secret("DB_PASSWORD=ordinary-private-password python app.py")
+    assert contains_secret("API_TOKEN=abcdefgh123 | tee log")
+    assert not contains_secret("export DB_PASSWORD=$DB_PASSWORD && python app.py")
+    assert not contains_secret("api_key = default_key_value or other")
+
+
+def test_a_cancelled_request_never_sends_after_returning(monkeypatch: pytest.MonkeyPatch) -> None:
+    import http.client
+    import time as _time
+
+    from aido.agents.ollama.client import http_transport
+
+    release = threading.Event()
+    sent: list[bool] = []
+
+    def pending_connect(self: Any) -> None:
+        release.wait(5)  # connection completes only after the caller gave up
+
+    monkeypatch.setattr(http.client.HTTPConnection, "connect", pending_connect)
+    monkeypatch.setattr(http.client.HTTPConnection, "request", lambda *a, **k: sent.append(True))
+    cancel = threading.Event()
+    cancel.set()
+    with pytest.raises(OllamaCancelled):
+        http_transport("POST", "http://10.0.0.9:11434/api/chat", b"{}", 5, 30, cancel)
+    release.set()
+    _time.sleep(0.5)
+    assert not sent

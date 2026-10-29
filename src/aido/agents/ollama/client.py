@@ -109,6 +109,8 @@ def http_transport(
     )
     target = parts.path + (f"?{parts.query}" if parts.query else "")
     outcome: dict[str, Any] = {}
+    # Set by the caller before it gives up (cancel or deadline); the worker never sends after.
+    abandoned = threading.Event()
 
     def exchange() -> None:
         try:
@@ -117,8 +119,12 @@ def http_transport(
             except (OSError, http.client.HTTPException) as exc:
                 outcome["connect_error"] = exc
                 return
-            if time.monotonic() >= deadline:
-                return  # nothing is sent once the time is up
+            if (
+                abandoned.is_set()
+                or (cancel is not None and cancel.is_set())
+                or time.monotonic() >= deadline
+            ):
+                return  # nothing is sent once the caller gave up or the time is up
             if connection.sock is not None:
                 connection.sock.settimeout(max(0.1, deadline - time.monotonic()))
             connection.request(
@@ -128,6 +134,9 @@ def http_transport(
             outcome["result"] = (response.status, response.read())
         except BaseException as exc:  # noqa: BLE001 - handed to the calling thread
             outcome["error"] = exc
+        finally:
+            if abandoned.is_set():
+                _close(connection)  # a connection that completed too late is closed here
 
     worker = threading.Thread(target=exchange, name="ollama-request", daemon=True)
     worker.start()
@@ -135,10 +144,12 @@ def http_transport(
         while worker.is_alive():
             worker.join(0.2)
             if cancel is not None and cancel.is_set():
+                abandoned.set()
                 _close(connection)
                 worker.join(0.5)  # a hanging resolver or connect is abandoned
                 raise OllamaCancelled("request cancelled")
             if time.monotonic() > deadline and worker.is_alive():
+                abandoned.set()
                 _close(connection)
                 worker.join(0.5)  # a hanging resolver or connect is abandoned
                 raise OllamaTimeout(f"no complete answer within {read_timeout:.0f}s")
