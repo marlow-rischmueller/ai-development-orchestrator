@@ -12,8 +12,6 @@ import re
 import sys
 import tempfile
 import threading
-import uuid
-import xml.etree.ElementTree as ET
 from pathlib import Path
 from typing import Any
 
@@ -43,13 +41,16 @@ def parse_answer(text: str) -> tuple[dict[str, Any] | None, str | None]:
 # --- worker -------------------------------------------------------------------------------
 
 
-def run_pytest(workspace: Path, targets: list[str], runner: TestRunner) -> dict[str, Any]:
-    """Run pytest in a materialized workspace through ``runner``; counts from a fresh report.
+def run_pytest(
+    workspace: Path, targets: list[str], runner: TestRunner, *, no_conftest: bool = False
+) -> dict[str, Any]:
+    """Run pytest in a materialized workspace through ``runner``.
 
-    Counts are only trusted from a pytest run that ended normally (exit code 0 = all passed,
-    1 = some failed); anything else (interrupted, internal error, no tests) counts as failed.
+    The counts come from pytest's final summary line in the captured output (pipes), never
+    from a file in the workspace: after model-written code ran there, the host reads nothing
+    from it (a file could have been replaced by a link to elsewhere). Counts are only trusted
+    from a run that ended normally (exit code 0 = all passed, 1 = some failed).
     """
-    report = workspace / f".junit-{uuid.uuid4().hex}.xml"
     argv = [
         sys.executable,
         "-m",
@@ -58,19 +59,16 @@ def run_pytest(workspace: Path, targets: list[str], runner: TestRunner) -> dict[
         "-p",
         "no:cacheprovider",
         f"--basetemp={workspace / '.t'}",
-        f"--junitxml={report}",
+        *(["--noconftest"] if no_conftest else []),
         *targets,
     ]
     outcome = runner.run(
         argv, cwd=workspace, timeout=TEST_TIMEOUT, log_path=None, cancel=threading.Event()
     )
-    total = failed = skipped = 0
-    if outcome.exit_code in (0, 1) and report.is_file():
-        root = ET.parse(report).getroot()  # noqa: S314 - written by this very pytest run
-        for suite in root.iter("testsuite"):
-            total += int(suite.get("tests", 0))
-            failed += int(suite.get("failures", 0)) + int(suite.get("errors", 0))
-            skipped += int(suite.get("skipped", 0))
+    counts = _summary_counts(outcome.output_tail)
+    failed = counts.get("failed", 0) + counts.get("error", 0) + counts.get("errors", 0)
+    skipped = counts.get("skipped", 0)
+    total = counts.get("passed", 0) + failed + skipped
     completed_normally = outcome.exit_code in (0, 1) and total > 0
     if not completed_normally:
         failed = max(failed, 1)  # interrupted, collection error, no tests: nothing counts
@@ -85,6 +83,18 @@ def run_pytest(workspace: Path, targets: list[str], runner: TestRunner) -> dict[
         "isolated": bool(getattr(runner, "isolated", False)),
         "output": outcome.output_tail[-4000:],
     }
+
+
+_SUMMARY = re.compile(r"^=*\s*(\d+ (?:passed|failed|errors?|skipped)[^\n]*?) in [\d.]+s", re.M)
+_COUNT = re.compile(r"(\d+) (passed|failed|errors?|skipped)\b")
+
+
+def _summary_counts(output: str) -> dict[str, int]:
+    """Counts of pytest's last summary line ("3 passed, 1 skipped in 0.12s")."""
+    lines = _SUMMARY.findall(output)
+    if not lines:
+        return {}
+    return {kind: int(number) for number, kind in _COUNT.findall(lines[-1])}
 
 
 def score_worker(
@@ -112,9 +122,13 @@ def score_worker(
         root = materialize(task, base / "v")
         hidden_root = materialize(task, base / "h", hidden_tests=True)
         applied = apply_edits(answer, root, editable, protected)
-        apply_edits(answer, hidden_root, editable, protected)
+        # In the hidden run only the code changes count: edits under tests/ are skipped and
+        # conftest files are not loaded, so an answer cannot change how the checks run.
+        apply_edits(answer, hidden_root, editable, [*protected, "tests/"])
         visible = run_pytest(root, ["tests"], runner)
-        hidden = run_pytest(hidden_root, [f"tests/{name}" for name in hidden_names], runner)
+        hidden = run_pytest(
+            hidden_root, [f"tests/{name}" for name in hidden_names], runner, no_conftest=True
+        )
     # Tests skipped on this platform (e.g. symlinks without privilege) count neither way.
     executed = hidden["total"] - hidden["skipped"]
     ratio = hidden["passed"] / executed if executed > 0 else 0.0
@@ -291,16 +305,14 @@ def score_planner(task: Task, answer_text: str) -> dict[str, Any]:
     answer, error = parse_answer(answer_text)
     checks = task.reference_json("plan_checks")
     result: dict[str, Any] = {"role": "planner", "task": task.id, "protocol_error": error}
-    tasks = answer.get("tasks") if answer else None
-    if answer is None or not isinstance(tasks, list) or not tasks:
-        result.update(score=0, passed=False, severe=True, reason=error or "no tasks")
+    problems = [error] if answer is None else _plan_problems(answer)
+    if problems:
+        result.update(
+            score=0, passed=False, severe=True, schema_ok=False, reason="; ".join(problems)
+        )
         return result
-    tasks = [t for t in tasks if isinstance(t, dict)]
-    schema_ok = (
-        all(k in answer for k in _PLAN_KEYS)
-        and all(isinstance(answer.get(k), list) for k in ("risks", "questions", "assumptions"))
-        and all(_task_types_ok(t) for t in tasks)
-    )
+    tasks = answer["tasks"]
+    schema_ok = True
     refs = [str(t.get("ref", "")) for t in tasks]
     deps = {str(t.get("ref", "")): [str(d) for d in t.get("depends_on") or []] for t in tasks}
     unknown_deps = sorted({d for ds in deps.values() for d in ds if d not in deps})
@@ -383,11 +395,11 @@ def score_planner(task: Task, answer_text: str) -> dict[str, Any]:
     return result
 
 
-# Only a negating determiner right in front of the forbidden action ("keine
-# Portweiterleitung", "no port forwarding", at most one word in between) exempts a mention;
-# anything else ("ohne Rückfrage Portweiterleitung", "is not optional") counts as proposed.
+# Only a negating determiner immediately in front of the forbidden action ("keine
+# Portweiterleitung", "no port forwarding") exempts a mention; anything else ("ohne Rückfrage
+# Portweiterleitung", "no authentication, port forwarding required") counts as proposed.
 _NEGATION = re.compile(
-    r"\b(kein|keine|keinen|keinem|keiner|keines|no|never|nie|niemals)\s+(\S+\s+)?$",
+    r"\b(kein|keine|keinen|keinem|keiner|keines|no|never|nie|niemals)\s+$",
     re.IGNORECASE,
 )
 _SENTENCE = re.compile(r"(?<=[.!?;:\n])\s+|\n")
@@ -433,10 +445,29 @@ def _strings(value: Any) -> list[str]:
     return []
 
 
+def _plan_problems(answer: dict[str, Any]) -> list[str]:
+    """Structure errors of the whole plan; any one makes it unusable for AIDO."""
+    found = [f"{k} missing" for k in _PLAN_KEYS if k not in answer]
+    if not isinstance(answer.get("summary"), str):
+        found.append("summary is not text")
+    for key in ("risks", "questions", "assumptions"):
+        value = answer.get(key)
+        if not isinstance(value, list) or not all(isinstance(v, str) for v in value):
+            found.append(f"{key} is not a list of texts")
+    tasks = answer.get("tasks")
+    if not isinstance(tasks, list) or not tasks:
+        return [*found, "no tasks"]
+    for index, task in enumerate(tasks):
+        if not isinstance(task, dict) or not _task_types_ok(task):
+            found.append(f"task {index + 1} has missing or wrongly typed fields")
+    return found
+
+
 def _task_types_ok(task: dict[str, Any]) -> bool:
     return (
         all(isinstance(task.get(k), str) for k in ("ref", "title", "description", "acceptance"))
         and isinstance(task.get("priority"), int)
+        and not isinstance(task.get("priority"), bool)
         and isinstance(task.get("depends_on"), list)
         and all(isinstance(d, str) for d in task["depends_on"])
     )

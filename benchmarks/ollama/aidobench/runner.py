@@ -17,6 +17,7 @@ import argparse
 import datetime as dt
 import difflib
 import json
+import os
 import random
 import re
 import sys
@@ -56,9 +57,23 @@ def _slug(text: str) -> str:
 
 
 def _write_new(path: Path, text: str) -> None:
+    """Publish a complete file under a new name; an existing file is never overwritten.
+
+    Written to a temporary name first and then hard-linked into place, so an interruption
+    leaves either nothing or the complete file (never a partial record).
+    """
     path.parent.mkdir(parents=True, exist_ok=True)
-    with path.open("x", encoding="utf-8", newline="\n") as handle:  # never overwrite raw data
+    if path.exists():
+        raise FileExistsError(path)
+    temp = path.with_name(f".{path.name}.{os.getpid()}.part")
+    with temp.open("x", encoding="utf-8", newline="\n") as handle:
         handle.write(text)
+        handle.flush()
+        os.fsync(handle.fileno())
+    try:
+        os.link(temp, path)  # fails if the target exists - no overwrite
+    finally:
+        temp.unlink()
 
 
 def _dump(data: Any) -> str:
@@ -195,7 +210,11 @@ FINAL_STATES = ("complete", "truncated", "error")
 
 
 def _meta(path: Path) -> dict[str, Any]:
-    return json.loads(path.read_text(encoding="utf-8"))
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
+        return {"status": "interrupted", "error": f"unreadable record {path.name}: {exc}"}
+    return data if isinstance(data, dict) else {"status": "interrupted", "error": "bad record"}
 
 
 def _one(
@@ -267,8 +286,12 @@ def _results(run: Path) -> list[tuple[Task, Path, dict[str, Any]]]:
     for sample in sorted(run.glob("results/*/*/r*")):
         metas = []
         for attempt in sorted(p for p in sample.glob("a*") if p.is_dir()):
+            identity = (
+                _meta(attempt / "attempt.json") if (attempt / "attempt.json").is_file() else {}
+            )
             if (attempt / "meta.json").is_file():
-                metas.append((attempt, _meta(attempt / "meta.json")))
+                meta = _meta(attempt / "meta.json")
+                metas.append((attempt, meta if "task" in meta else {**identity, **meta}))
             elif (attempt / "attempt.json").is_file():  # ended without a record: interrupted
                 metas.append(
                     (attempt, {**_meta(attempt / "attempt.json"), "status": "interrupted"})
@@ -277,7 +300,7 @@ def _results(run: Path) -> list[tuple[Task, Path, dict[str, Any]]]:
         # The finished attempt counts; a sample with only interrupted attempts counts as an
         # error, so it can never silently disappear from the evaluation.
         chosen = finished[-1] if finished else (metas[-1] if metas else None)
-        if chosen and chosen[1]["task"] in tasks:
+        if chosen and chosen[1].get("task") in tasks:
             found.append((tasks[chosen[1]["task"]], chosen[0], chosen[1]))
     return found
 

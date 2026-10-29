@@ -114,9 +114,14 @@ Regeln:
      Umleitung über Symlinks); sichtbare Tests weiter grün; Anteil bestandener verdeckter
      Tests. **Modellgeschriebener Code läuft nur in AIDOs nachgewiesener Sandbox**
      (`execution.sandbox_runner`, minimale Umgebung); ohne nachgewiesene Sandbox verweigert
-     `score` die Bewertung. Zählungen gelten nur aus einem regulär beendeten pytest-Lauf
-     (Exitcode 0/1, frischer Bericht). Bestanden = alle verdeckten + sichtbaren Tests mit
-     Exitcode 0 + keine abgelehnten Edits.
+     `score` die Bewertung. Sichtbare und verdeckte Tests laufen in zwei getrennten,
+     vorab vollständig vorbereiteten Arbeitsbereichen; im verdeckten Lauf zählen nur
+     Codeänderungen (keine Änderungen unter `tests/`, kein `conftest`). Zählungen stammen aus
+     pytests Zusammenfassung in der erfassten Ausgabe (der Host liest danach keine Datei aus
+     dem Arbeitsbereich) und gelten nur bei regulärem Ende (Exitcode 0/1). Bestanden = alle
+     verdeckten + sichtbaren Tests mit Exitcode 0 + keine abgelehnten Edits. Grenze: Code im
+     selben Prozess wie pytest könnte dessen Ausgabe fälschen – die Bewertung setzt nicht
+     böswillige Modelle voraus; die blinden Bewertungen sehen den Diff.
    - Reviewer: Urteil korrekt; Pflichtfehler gefunden (Datei, Zeile ± Toleranz,
      Schlüsselwortgruppen; wo die Aufgabe es erlaubt, auch innerhalb eines anderen Befunds);
      Schweregrad mindestens wie erwartet; Fehlalarme (nicht zuordenbare Befunde

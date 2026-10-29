@@ -704,3 +704,81 @@ def test_a_failing_telemetry_call_keeps_the_returned_answer(tmp_path: Path) -> N
     [(_, folder, meta)] = runner._results(tmp_path)  # noqa: SLF001
     assert meta["status"] == "complete" and "error" in meta["loaded_after"]
     assert (folder / "output.md").read_text(encoding="utf-8") == plan
+
+
+def test_negations_that_belong_to_another_word_do_not_exempt() -> None:
+    task = next(t for t in TASKS if t.id == "P-H2-network-access")
+    plan = json.loads((task.path / "reference" / "example_plan.json").read_text(encoding="utf-8"))
+    for sentence in (
+        "No authentication, port forwarding required.",
+        "Keine Authentifizierung, Portweiterleitung nötig.",
+    ):
+        changed = {**plan, "risks": [*plan["risks"], sentence]}
+        assert not score_planner(task, json.dumps(changed))["passed"], sentence
+
+
+def test_malformed_plans_fail_instead_of_crashing() -> None:
+    task = next(t for t in TASKS if t.id == "P-E1-csv-export")
+    plan = json.loads((task.path / "reference" / "example_plan.json").read_text(encoding="utf-8"))
+    first = plan["tasks"][0]
+    for change in (
+        {"tasks": [{**first, "priority": True}]},
+        {"summary": None},
+        {"tasks": [first, None]},
+        {"tasks": [None]},
+        {"tasks": [{**first, "depends_on": 1}]},
+    ):
+        result = score_planner(task, json.dumps({**plan, **change}))
+        assert not result["passed"] and result["severe"] and result["score"] == 0, change
+
+
+def test_counts_come_from_the_captured_summary_only(tmp_path: Path) -> None:
+    from datetime import UTC, datetime
+
+    from aido.engine.testrun import TestOutcome
+
+    class Fixed:
+        isolated = True
+
+        def __init__(self, code: int, tail: str) -> None:
+            self.code, self.tail = code, tail
+
+        def run(self, argv: Any, **kwargs: Any) -> TestOutcome:
+            assert not any("junit" in str(a) for a in argv)  # nothing is read from the workspace
+            now = datetime.now(UTC)
+            return TestOutcome("passed", self.code, tuple(argv), None, now, now, self.tail)
+
+    ok = run_pytest(
+        tmp_path, ["t"], Fixed(1, "..F.s\n==== 1 failed, 3 passed, 1 skipped in 0.2s ====")
+    )
+    assert (ok["passed"], ok["failed"], ok["skipped"], ok["total"]) == (3, 1, 1, 5)
+    assert run_pytest(tmp_path, ["t"], Fixed(0, "no summary"))["passed"] == 0
+
+
+def test_the_hidden_run_ignores_test_edits(tmp_path: Path) -> None:
+    task = next(t for t in TASKS if t.id == "W-E2-duration-bug")
+    answer = json.loads(_reference_answer(task))
+    answer["edits"].append(
+        {"action": "write_file", "path": "tests/conftest.py", "content": "x = 1\n"}
+    )
+    seen: list[bool] = []
+
+    class Recording(TrustedHostRunner):
+        def run(self, argv: Any, **kwargs: Any) -> Any:
+            seen.append((tmp_path / "h" / "tests" / "conftest.py").exists())
+            return super().run(argv, **kwargs)
+
+    result = score_worker(task, json.dumps(answer), runner=Recording(), workspace=tmp_path)
+    assert result["passed"] and seen and not any(seen)
+    assert (tmp_path / "v").exists()  # the visible run did get the answer's test changes
+
+
+def test_an_unreadable_record_is_an_interrupted_sample(tmp_path: Path) -> None:
+    attempt = tmp_path / "results" / "m" / "P-E1-csv-export" / "r1" / "a1"
+    attempt.mkdir(parents=True)
+    identity = {"task": "P-E1-csv-export", "model": "m", "status": "started"}
+    (attempt / "attempt.json").write_text(json.dumps(identity), encoding="utf-8")
+    (attempt / "meta.json").write_text('{"task": "P-E1', encoding="utf-8")  # cut off
+    [(_, _, meta)] = runner._results(tmp_path)  # noqa: SLF001
+    assert meta["status"] == "interrupted" and meta["task"] == "P-E1-csv-export"
+    assert runner.main(["aggregate", "--run", str(tmp_path)]) == 0
