@@ -50,8 +50,8 @@ Modellantworten.
 | `606ab85` (eigener Worktree) | 640 passed, 30 skipped | 213 passed |
 | `fb5c35f` (eigener Worktree) | 645 passed, 30 skipped | 213 passed |
 | `4c91fad` (eigener Worktree) | 648 passed, 30 skipped | 213 passed |
-| `8d7ce13` (eigener Worktree) | 649 passed, 30 skipped | läuft |
-| `2da2b3f` (letzter Code-Stand) | ausstehend | ausstehend |
+| `8d7ce13` (eigener Worktree) | 649 passed, 30 skipped | 213 passed |
+| `2da2b3f` (letzter Code-Stand, eigener Worktree) | **650 passed, 30 skipped** | **213 passed** |
 
 **Wiederaufnahme:** Review 11 auf `2da2b3f`: Ergebnis in `docs/evidence/ollama-impl-20261029/codex-review-11-2da2b3f.md` prüfen; fehlt die Datei, mit `review-request-11.md` im Worktree `C:\Users\Darts\aorv` (auf `2da2b3f`) neu starten (`Get-Content -Raw review-request-11.md | codex exec --sandbox read-only -C C:\Users\Darts\aorv --color never -o codex-review-11-2da2b3f.md -`). Danach A/B auf der finalen SHA im Worktree `C:\Users\Darts\aot7`.
 
