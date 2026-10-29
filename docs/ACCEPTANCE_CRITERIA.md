@@ -1,5 +1,8 @@
 # MVP acceptance criteria
 
+> **Historisch (MVP v0.1).** Aktuelle Abnahmekriterien stehen in der verbindlichen
+> Spezifikation und den Phasendokumenten, siehe `docs/README.md`.
+
 - `aido doctor` identifies missing tools without crashing and does not make AI calls.
 - `aido serve` runs locally on macOS and Windows and exposes a health endpoint.
 - Invalid/non-Git project directories are rejected with useful errors.

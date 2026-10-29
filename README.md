@@ -74,6 +74,8 @@ projects.
 | `aido serve` | dashboard on the loopback address plus the background scheduler |
 | `aido scheduler` | scheduler only (e.g. Windows Task Scheduler) |
 | `aido sandbox-test` | for the worker agent: runs the prepared tests in the sandbox (no arguments) |
+| `aido install-stable` | sets up the separate stable installation once (own source copy and venv per version) |
+| `aido release-gates` | runs every release gate on the current clean commit; optionally tags it |
 
 ## Configuration (`%APPDATA%\AIDO\config.yaml`, or `AIDO_HOME`)
 
@@ -106,7 +108,11 @@ command lines; projects select a command by id.
 | Runs | `GET/POST /api/projects/{id}/runs`, `GET /api/runs/{id}`, `POST /api/runs/{id}/pause\|resume\|stop-after-current\|stop\|close\|finalize`, `/events`, `/reviews`, `/report?format=json\|md` |
 | Agents | `/api/projects/{id}/agent-calls`, `/api/agent-calls/{id}/output?after=`, `/api/agent-calls/{id}/log` |
 | Plans | `POST/GET /api/projects/{id}/plans`, `GET /api/plans/{id}`, `/output`, `POST /preview`, `/apply`, `/discard`, `/cancel` |
-| Git | `GET /api/projects/{id}/git`, `POST /api/projects/{id}/git/cleanup` |
+| Git | `GET /api/projects/{id}/git`, `POST /api/projects/{id}/git/cleanup`, `GET .../checkpoints`, `POST /api/runs/{id}/restore/preview\|restore\|finalize/undo` |
+| GitHub | `GET /api/projects/{id}/github`, `POST .../github/push`, `POST /api/runs/{id}/github/pr\|merge` |
+| Reports | `GET /api/projects/{id}/quality`, `/reports/period`, `/handoff` |
+| Rules, routing | `GET /api/projects/{id}/rules`, `POST .../rules/preview`, `GET .../routing`, `GET/PUT /api/tasks/{id}/routing`, `POST /api/routing/reset` |
+| Update | `GET /api/update`, `POST /api/update/check\|install\|rollback` |
 
 Request rules: exactly one loopback `Host`; writes with an `Origin` only from the server's own
 origin; error texts are short and German, details go to the server log.
@@ -121,7 +127,8 @@ python scripts/live_correction_demo.py <empty dir>         # live: guaranteed co
 ```
 
 ## Documents
-Specifications: `docs/AIDO_Produktauftrag_und_technische_Spezifikation_2026-10-25.md`,
+Start with [`docs/README.md`](docs/README.md): it separates current documents from historical
+records. Specifications: `docs/AIDO_Produktauftrag_und_technische_Spezifikation_2026-10-25.md`,
 `docs/AIDO_Anforderungen_Ausbauphase_2026-10-25.md`. Also `docs/ARCHITECTURE.md`,
-`docs/SECURITY.md`, `docs/WINDOWS_ANLEITUNG.md`, `IMPLEMENTATION_CHECKPOINT.md`. Claude Code
-follows `CLAUDE.md`.
+`docs/SECURITY.md`, `docs/WINDOWS_ANLEITUNG.md`, `IMPLEMENTATION_CHECKPOINT.md`. Direct
+development sessions follow `AGENTS.md` (imported by `CLAUDE.md`).

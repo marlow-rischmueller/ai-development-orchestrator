@@ -67,7 +67,9 @@
     - Limits: the agent CLIs themselves (Claude Code, Codex) run with the user's rights and are
       constrained by their own permission systems, not by the OS sandbox. Codex 0.164 cannot
       restrict reads in `codex exec`; therefore Codex never executes anything for isolated
-      projects (reviewer/planner without shell, worker refused). The sandbox is provided by the
+      projects (reviewer/planner without shell, worker refused). These per-provider facts are
+      recorded once in `aido/agents/capabilities.py`; unknown providers are treated as not
+      isolatable and without file access, and the adapters enforce their limits again. The sandbox is provided by the
       installed Codex CLI (elevated/MXC backend on Windows); if it is not available or not
       verified, isolated runs are blocked.
     - `isolation: none` is only allowed with the explicit "trusted local code" confirmation and

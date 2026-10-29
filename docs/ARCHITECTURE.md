@@ -1,4 +1,4 @@
-# Architecture (AIDO 0.3)
+# Architecture (AIDO 0.2.x)
 
 Small, deterministic and testable: Python 3.13, FastAPI, SQLite, Typer, standard library, a
 plain-JavaScript dashboard. No AI acts as scheduler; agent output never decides what runs next.
@@ -44,8 +44,14 @@ profile for later. Same-provider review is allowed and labelled (`independence: 
 | `aido/web/engine_api.py` | overview, board, tasks, messages, import, plans, runs, agent sessions, Git, catalog, sandbox |
 | `aido/web/static/` | dashboard: `app.js` + modules in `js/` (`textContent` only, no external resources) |
 | `aido/storage/database.py` | SQLite file safety, versioned migrations (v3) with schema verification |
-| `aido/storage/engine.py` | tasks, runs, agent calls (usage, stream), reviews, events, messages, plans, checks |
-| `aido/engine/scheduler.py` | `Orchestrator`: state machine, one step per `tick`, CAS transitions |
+| `aido/storage/engine.py` | `EngineStore`: projects, tasks, runs, events, checkpoints, leases |
+| `aido/storage/evidence.py`, `plans_messages.py`, `store_base.py` | agent calls, revisions, tests, reviews, observations; messages, plans, finalizations; shared errors/records |
+| `aido/engine/scheduler.py` | `Orchestrator`: run lifecycle, recovery, one step per `tick`, shared helpers |
+| `aido/engine/run_start.py` | start checks: allowlist, isolation, real-call permission, logins, task quality, continuation base |
+| `aido/engine/worker_step.py` | task worktree, worker call, commit; `_call_agent` records every agent call's outcome |
+| `aido/engine/verification.py` | tests and checks on a fresh checkout, review call, gate decision |
+| `aido/engine/task_outcome.py` | corrections, integration, completion, blocking, bounded retries, usage waits |
+| `aido/engine/factory.py` | wiring of real or mock agents, sandbox, catalog and quota reader |
 | `aido/engine/gate.py` | SHA-bound review gate from AIDO's own records |
 | `aido/engine/testrun.py` | test command on the host (`isolation: none`) or in the sandbox |
 | `aido/engine/service.py` | scheduler loop, database lease, heartbeat, stop-now, keep-awake |
@@ -58,6 +64,7 @@ profile for later. Same-provider review is allowed and labelled (`independence: 
 | `aido/sandbox/` | Codex-CLI sandbox wrapper, probe-based verification, provider with cache |
 | `aido/agents/claude.py` | Claude Code worker (live input, resume), reviewer, planner |
 | `aido/agents/codex.py` | Codex worker (resume), reviewer, planner |
+| `aido/agents/capabilities.py` | per-provider facts AIDO's safety rules depend on (isolated worker, file access, own command sandbox) |
 | `aido/agents/catalog.py` | models/efforts the CLIs report for this account, explicit model check |
 | `aido/agents/transcript.py` | readable live transcripts, token usage, Claude rate-limit windows |
 | `aido/agents/process.py` | safe subprocess start, streaming, live stdin, env sanitising, tree kill |
@@ -154,6 +161,26 @@ DB transaction, recovery) and re-queues the undone tasks. `engine/handoff.py`: p
 (night 18-08, today, 24 h, 7 days) and a project handoff (Markdown + JSON + importable open tasks),
 scrubbed of secrets and personal paths.
 
+## Module size and the orchestrator mixins (29 October 2026)
+
+`Orchestrator` and `EngineStore` are each one class assembled from mixins in separate files
+(see the component table). The split follows the pipeline stages and record kinds and keeps
+every module below `review_context.FULL_FILE_LIMIT` (40 KB), so AIDO's own reviewer sees a
+changed module completely instead of excerpts. The mixins are not layers: they share the
+class's state and call each other; only `Orchestrator`/`EngineStore` are used from outside.
+`updater/launcher.py` stays one file on purpose (it is copied as the stdlib launcher), and
+`web/engine_api.py` (53 KB, one router closure) was not split yet.
+
+## Provider capabilities
+
+Rules that depend on what an agent CLI can do are derived from `aido/agents/capabilities.py`
+instead of comparing harness names: whether a harness may be the worker of an isolated
+project (Codex may not: `codex exec` cannot restrict reads), whether it reads files itself
+when isolated (otherwise AIDO puts review material or a project overview into the prompt),
+and whether it sandboxes its own commands. Unknown harnesses get the most restrictive answers;
+adapters keep enforcing their own limits as a second line. A new provider (e.g. Ollama, see
+[`ollama/README.md`](ollama/README.md)) is described there first.
+
 ## Isolation
 
 See `docs/SECURITY.md` item 12. In short: project code (tests, worker self-tests) runs in the Codex
@@ -217,4 +244,6 @@ the offline introduction requirement for installations with older processes.
 A future Ollama server on the home network may supply planner, worker and reviewer models.
 Reproducible quality/speed comparisons should inform visible recommendations while preserving
 manual model choice and the existing trust boundaries. No adapter or network permission has
-been added. Scope notes: [`FUTURE_DEVELOPMENT.md`](FUTURE_DEVELOPMENT.md).
+been added. Prepared architecture, implementation plan and benchmark:
+[`ollama/README.md`](ollama/README.md); earlier scope notes:
+[`FUTURE_DEVELOPMENT.md`](FUTURE_DEVELOPMENT.md).

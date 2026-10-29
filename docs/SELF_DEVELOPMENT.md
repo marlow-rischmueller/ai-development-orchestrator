@@ -187,7 +187,10 @@ Akzeptanzkriterien stehen.
    ausführen.
 5. Entscheidungen:
    - **E1:** Dateigröße für den Codex-Reviewer – Teilung von `scheduler.py`/`storage/engine.py`
-     (empfohlen) oder Grenzen anheben.
+     (empfohlen) oder Grenzen anheben. *Nachtrag 29.10.2026:* Die Prompt-Grenzen sind seit
+     Phase 5 durch `engine/review_context.py` ersetzt (Ausschnitte über 40 KB); beide Module
+     wurden auf `refactor/quality-phase1-20261029` unter 40 KB je Datei aufgeteilt
+     (`docs/QUALITY_PHASE_2026-10-29.md`).
    - **E2:** B weiterhin manuell (empfohlen, bis WSL2 oder eine authentifizierte API vorhanden ist).
    - **E3:** Ob AIDO ein Feld „Projektregeln für Agenten“ bekommen soll (von Ihnen gepflegt, in
      AIDOs Einstellungen statt im Repository; landet in Worker- und Reviewer-Prompt).
