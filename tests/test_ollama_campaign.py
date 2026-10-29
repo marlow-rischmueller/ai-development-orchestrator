@@ -762,7 +762,7 @@ def test_a_hybrid_campaign_needs_an_explicit_selection(env: Any) -> None:
 def test_the_hybrid_gate_needs_a_plausible_partial_placement() -> None:
     from aidobench.gpu import hybrid_proven
 
-    def found(size: int, vram: int, file_size: int = 5 * GB, **extra: Any) -> bool:
+    def found(size: int, vram: int, file_size: int | None = 5 * GB, **extra: Any) -> bool:
         loaded = [{"digest": DIGEST_A, "size": size, "size_vram": vram, "context_length": 16384}]
         loaded += extra.get("others", [])
         return hybrid_proven(residency(loaded, digest=DIGEST_A, num_ctx=16384, file_size=file_size))
@@ -771,5 +771,30 @@ def test_the_hybrid_gate_needs_a_plausible_partial_placement() -> None:
     assert not found(5 * GB, 5 * GB)  # completely on the GPU: no hybrid case
     assert not found(5 * GB, 0)  # nothing on the GPU
     assert not found(GB, GB // 2)  # size does not cover the model file: share meaningless
+    assert not found(5 * GB, 4 * GB, file_size=None)  # unknown file size: share not judgeable
+    assert not found(5 * GB, 4 * GB, file_size=0)
     other = {"digest": DIGEST_B, "size": GB, "size_vram": GB, "context_length": 4096}
     assert not found(5 * GB, 4 * GB, others=[other])
+
+
+def test_the_hybrid_report_shows_each_call_with_its_own_preparation(env: Any) -> None:
+    from aidobench.report import hybrid_rows
+
+    fake = FakeOllama(hybrid_models())
+    init_hybrid(env, fake, "h1", "--tasks", "P-E1-csv-export")
+    env.run(fake, "h1")
+    store = env.store()
+    client = OllamaClient("http://192.0.2.10:11434", transport=fake)
+    hybrid_runner = Runner(store, client, store.read_json("campaigns/h1/plan.json"), log=print)
+    before = hybrid_rows(hybrid_runner)[0]
+    assert before["gpu_status"] == "HYBRID" and isinstance(before["load_seconds"], float)
+    # A later preparation (the model now fits the GPU) must not rewrite the measured call.
+    fake.models["fake-even:7b"]["vram"] = lambda ctx, size: size
+    even = hybrid_runner.models()[0]
+    assert not hybrid_runner.ensure_loaded(even, "H")
+    key = campaign.model_key("fake-even:7b", DIGEST_A)
+    assert store.read_json(f"campaigns/h1/gpu/{key}/H.json")["status"] == "GPU_FULL"
+    after = hybrid_rows(hybrid_runner)[0]
+    assert after["gpu_status"] == "HYBRID" and after["gpu_share"] == 0.8
+    assert after["load_seconds"] == before["load_seconds"]
+    assert after["warmup_seconds"] == before["warmup_seconds"]

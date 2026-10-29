@@ -116,10 +116,7 @@ def hybrid_rows(runner: Runner) -> list[dict[str, Any]]:
         if model.get("state") != "READY":
             rows.append({"model": model["tag"], "state": model.get("state")})
             continue
-        gpu = runner.gpu_state(model, HYBRID_PROFILE) or {}
-        chosen = next(
-            (a for a in gpu.get("attempts") or [] if a.get("num_ctx") == gpu.get("num_ctx")), {}
-        )
+        current = runner.gpu_state(model, HYBRID_PROFILE) or {}
         for task_id in sorted(runner.tasks):
             case = runner.case_state(model, task_id)
             metrics: dict[str, Any] = {}
@@ -128,6 +125,20 @@ def hybrid_rows(runner: Runner) -> list[dict[str, Any]]:
                     f"{runner.actual_case_rel(model, task_id)}/metrics.json"
                 )
                 metrics = found if isinstance(found, dict) else {}
+            # A measured call shows its own immutable preparation record and the residency
+            # checked right before sending - never a later preparation of the same model.
+            gpu, status = current, current.get("status", "NOT_CHECKED")
+            if metrics:
+                record = metrics.get("gpu_record")
+                found = (
+                    runner.store.read_json(record) if isinstance(record, str) and record else None
+                )
+                gpu = found if isinstance(found, dict) else {}
+                status = (metrics.get("residency_before") or {}).get("status", "unbekannt")
+            ctx = metrics.get("num_ctx") or gpu.get("num_ctx")
+            chosen = next(
+                (a for a in reversed(gpu.get("attempts") or []) if a.get("num_ctx") == ctx), {}
+            )
             timings = metrics.get("timings") or {}
             rows.append(
                 {
@@ -136,9 +147,9 @@ def hybrid_rows(runner: Runner) -> list[dict[str, Any]]:
                     "state": model.get("state"),
                     "task": task_id,
                     "label": task_label(runner, model, task_id, HYBRID_PROFILE),
-                    "gpu_status": gpu.get("status", "NOT_CHECKED"),
+                    "gpu_status": status,
                     "gpu_share": metrics.get("gpu_share"),
-                    "num_ctx": metrics.get("num_ctx") or gpu.get("num_ctx"),
+                    "num_ctx": ctx,
                     "load_seconds": chosen.get("preload_seconds"),
                     "warmup_seconds": chosen.get("warmup_seconds"),
                     "wall_seconds": metrics.get("wall_seconds"),

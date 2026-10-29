@@ -84,14 +84,17 @@ def residency(
 def hybrid_proven(found: Residency) -> bool:
     """Hybrid profile: the expected digest alone with the profile's context, partly on the GPU.
 
-    ``size`` must cover the model file (as for ``GPU_FULL``); a model that fits the GPU
-    completely is not a hybrid case and belongs to the GPU profiles.
+    ``size`` must cover the model file (as for ``GPU_FULL``); without a known file size the
+    share cannot be judged and nothing is measured. A model that fits the GPU completely is
+    not a hybrid case and belongs to the GPU profiles.
     """
     if found.status != "HYBRID" or not found.detail.get("gpu_share"):
         return False
     size = found.detail["loaded"][0].get("size")  # HYBRID implies the model is loaded alone
     file_size = found.detail.get("file_size")
-    return not file_size or (isinstance(size, int) and size >= PLAUSIBLE_SHARE * file_size)
+    if not isinstance(file_size, int) or isinstance(file_size, bool) or file_size <= 0:
+        return False
+    return isinstance(size, int) and size >= PLAUSIBLE_SHARE * file_size
 
 
 def _brief(model: dict[str, Any]) -> dict[str, Any]:
