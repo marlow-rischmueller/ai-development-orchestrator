@@ -1,5 +1,7 @@
 # Übergabe an die nächste Claude-Sitzung: gemma4-Nachmessung und Hybrid-Kurztest
 
+> **Erledigt (30.10.2026):** Auftrag A (Kampagne live-20261030a) und Auftrag B (Profil H, Kampagne hybrid-20261030a) sind ausgeführt; Ergebnisse und nächste Schritte in IMPLEMENTATION_STATUS.md und HYBRID_SHORT_TEST.md. Diese Datei ist historisch.
+
 Stand 29.10.2026, abends. Diese Datei enthält bewusst keine LAN-Adressen oder Freigabepfade;
 die stehen nur in der lokalen Konfiguration `%LOCALAPPDATA%\AIDO\ollama-bench\aidobench.local.json`.
 
