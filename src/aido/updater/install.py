@@ -28,7 +28,7 @@ from typing import Any
 
 from aido.updater import launcher as launcher_module
 from aido.updater.launcher import read_json, read_json_strict, write_json
-from aido.updater.releases import Mirror, Release, SourceError
+from aido.updater.releases import Mirror, SourceError
 
 STEP_TIMEOUT = 900.0
 Progress = Callable[[str], None]
@@ -349,10 +349,6 @@ def _run(argv: list[str], env_extra: dict[str, str] | None = None) -> str:
         step = f"{Path(argv[0]).name} {argv[1] if len(argv) > 1 else ''}".strip()
         raise SourceError(f"Schritt fehlgeschlagen ({step}): {tail}")
     return result.stdout
-
-
-def release_by_tag(releases: list[Release], tag: str) -> Release | None:
-    return next((r for r in releases if r.tag == tag), None)
 
 
 def dumps(data: Any) -> str:

@@ -34,17 +34,19 @@ from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from typing import Any
+from typing import Any, TypeVar
 
 from aido.agents.base import (
     AgentError,
     Planner,
     Reviewer,
     ReviewRequest,
+    ReviewResult,
     Worker,
     WorkerRequest,
+    WorkerResult,
 )
-from aido.agents.limits import backoff_delay
+from aido.agents.limits import MAX_PLAUSIBLE_RESET, backoff_delay
 from aido.agents.process import LaunchError, api_key_violations, resolve_command
 from aido.agents.rules import rules_for
 from aido.engine.gate import GateDecision, dedupe, evaluate_run_gate
@@ -77,11 +79,17 @@ from aido.models import (
 )
 from aido.sandbox.backend import SandboxError, SandboxSpec, runtime_read_roots
 from aido.storage.database import data_operation
-from aido.storage.engine import ConflictError, EngineStore, EventIn, NotFoundError
+from aido.storage.engine import (
+    AgentCallRecord,
+    ConflictError,
+    EngineStore,
+    EventIn,
+    NotFoundError,
+)
 
 logger = logging.getLogger("aido.engine")
+_Result = TypeVar("_Result", WorkerResult, ReviewResult)
 
-MAX_PLAUSIBLE_RESET = timedelta(days=8)
 SELF_TEST_COMMAND = ("aido", "sandbox-test")
 SELF_TEST_ENV = "AIDO_SANDBOX_SPEC"
 
@@ -567,14 +575,7 @@ class Orchestrator:
         A paused task is kept as it is (nothing is lost); the run waits for its next time
         window or stops when its deadline or maximum duration passed during the wait.
         """
-        limits = run.limits
-        reason = None
-        if limits.max_duration_minutes is not None and now - run.started_at >= timedelta(
-            minutes=limits.max_duration_minutes
-        ):
-            reason = f"maximum run time of {limits.max_duration_minutes} min reached"
-        elif limits.deadline is not None and now >= limits.deadline:
-            reason = "deadline reached"
+        reason = _time_bound_reached(run, now)
         if reason:
             self.store.update_run(
                 run.id,
@@ -591,25 +592,7 @@ class Orchestrator:
                 ],
             )
             return True
-        if not within_window(now, limits.window_start, limits.window_end, limits.timezone):
-            resume = next_window_start(now, limits.window_start or "00:00", limits.timezone)
-            self.store.update_run(
-                run.id,
-                state=RunState.WAITING_WINDOW,
-                resume_at=resume,
-                state_reason=f"outside the time window; next start {resume.isoformat()}",
-                events=[
-                    EventIn(
-                        "waiting_window",
-                        f"outside the time window {limits.window_start}-{limits.window_end} "
-                        f"({limits.timezone}); the open task continues at {resume.isoformat()}",
-                        dedup_key=f"{run.id}:window:{resume.isoformat()}",
-                        payload={"resume_at": resume.isoformat()},
-                    )
-                ],
-            )
-            return True
-        return False
+        return self._wait_for_window(run, now, "the open task continues at")
 
     def _between_tasks(self, run: Run, now: datetime) -> bool:
         if run.control is RunControl.STOP_AFTER_CURRENT:
@@ -622,35 +605,14 @@ class Orchestrator:
             )
             return True
         limits = run.limits
-        reason = None
         if limits.max_tasks is not None and run.tasks_completed >= limits.max_tasks:
-            reason = f"maximum of {limits.max_tasks} task(s) reached"
-        elif limits.max_duration_minutes is not None and now - run.started_at >= timedelta(
-            minutes=limits.max_duration_minutes
-        ):
-            reason = f"maximum run time of {limits.max_duration_minutes} min reached"
-        elif limits.deadline is not None and now >= limits.deadline:
-            reason = "deadline reached"
+            reason: str | None = f"maximum of {limits.max_tasks} task(s) reached"
+        else:
+            reason = _time_bound_reached(run, now)
         if reason:
             self._finish(run, RunState.COMPLETED, reason)
             return True
-        if not within_window(now, limits.window_start, limits.window_end, limits.timezone):
-            resume = next_window_start(now, limits.window_start or "00:00", limits.timezone)
-            self.store.update_run(
-                run.id,
-                state=RunState.WAITING_WINDOW,
-                resume_at=resume,
-                state_reason=f"outside the time window; next start {resume.isoformat()}",
-                events=[
-                    EventIn(
-                        "waiting_window",
-                        f"outside the time window {limits.window_start}-{limits.window_end} "
-                        f"({limits.timezone}); no new task until {resume.isoformat()}",
-                        dedup_key=f"{run.id}:window:{resume.isoformat()}",
-                        payload={"resume_at": resume.isoformat()},
-                    )
-                ],
-            )
+        if self._wait_for_window(run, now, "no new task until"):
             return True
         task = self.next_ready_task(run.project_id)
         if task is None:
@@ -670,6 +632,29 @@ class Orchestrator:
             self._setup_failure(run, task, f"Git: {exc} {exc.detail or ''}".strip())
         except OSError as exc:
             self._setup_failure(run, task, f"Dateisystem: {exc}")
+        return True
+
+    def _wait_for_window(self, run: Run, now: datetime, consequence: str) -> bool:
+        """Outside the run's time window: wait for its next start (True); else False."""
+        limits = run.limits
+        if within_window(now, limits.window_start, limits.window_end, limits.timezone):
+            return False
+        resume = next_window_start(now, limits.window_start or "00:00", limits.timezone)
+        self.store.update_run(
+            run.id,
+            state=RunState.WAITING_WINDOW,
+            resume_at=resume,
+            state_reason=f"outside the time window; next start {resume.isoformat()}",
+            events=[
+                EventIn(
+                    "waiting_window",
+                    f"outside the time window {limits.window_start}-{limits.window_end} "
+                    f"({limits.timezone}); {consequence} {resume.isoformat()}",
+                    dedup_key=f"{run.id}:window:{resume.isoformat()}",
+                    payload={"resume_at": resume.isoformat()},
+                )
+            ],
+        )
         return True
 
     def _setup_failure(self, run: Run, task: Task, message: str) -> None:
@@ -716,25 +701,11 @@ class Orchestrator:
         )
 
     def next_ready_task(self, project_id: str) -> Task | None:
-        tasks = self.store.list_tasks(project_id)
-        status = {t.id: t.status for t in tasks}
-        for task in tasks:  # already ordered by priority, position
-            if task.status is not TaskStatus.QUEUED or task.locked:
-                continue
-            if all(status.get(dep) in DONE_TASK_STATUSES for dep in task.depends_on):
-                return task
-        return None
+        ready = _ready_tasks(self.store.list_tasks(project_id))
+        return ready[0] if ready else None
 
     def ready_task_ids(self, project_id: str) -> set[str]:
-        tasks = self.store.list_tasks(project_id)
-        status = {t.id: t.status for t in tasks}
-        return {
-            t.id
-            for t in tasks
-            if t.status is TaskStatus.QUEUED
-            and not t.locked
-            and all(status.get(dep) in DONE_TASK_STATUSES for dep in t.depends_on)
-        }
+        return {t.id for t in _ready_tasks(self.store.list_tasks(project_id))}
 
     # --- steps ----------------------------------------------------------------
 
@@ -807,87 +778,69 @@ class Orchestrator:
             )
             if not created:
                 return
-            resume = self._resume_session(run, task, worker, kind)
-            notes = self._take_notes(task, call.id)
-            self_test, extra_env = self._self_test(run, task, worker)
-            self._event(
-                run,
-                task,
-                f"{role}_started",
-                f"{task.key}: {worker.harness} {kind} attempt {task.attempt} started "
-                f"(model {decision.model}, effort {decision.effort}, {decision.selection})"
-                + (f", continuing session {resume}" if resume else ""),
-                payload={
-                    "role": role,
-                    "kind": kind,
-                    "harness": worker.harness,
-                    "model": decision.model,
-                    "effort": decision.effort,
-                    "routing": decision.to_json(),
-                    "attempt": task.attempt,
-                    "round": task.correction_rounds,
-                    "max_rounds": run.settings.max_correction_rounds,
-                    "resumed": bool(resume),
-                    "notes": len(notes),
-                    "call_id": call.id,
-                },
-            )
-            argv = self.test_commands.get(run.settings.test_command_id or "")
-            request = WorkerRequest(
-                task_key=task.key,
-                title=task.title,
-                description=task.description,
-                acceptance=task.acceptance,
-                worktree=Path(task.worktree_path or ""),
-                branch=task.branch or "",
-                attempt=task.attempt,
-                kind=kind,
-                feedback=tuple(task.feedback or ()),
-                test_command=tuple(argv) if argv else None,
-                model=decision.model,
-                effort=decision.effort,
-                timeout_seconds=run.settings.worker_timeout_minutes * 60,
-                log_path=log,
-                stream_path=stream,
-                resume_session_id=resume,
-                isolation=run.settings.isolation,
-                self_test=self_test,
-                extra_env=extra_env,
-                read_roots=self._runtime_roots(run),
-                user_notes=tuple(notes),
-                messages=_StoreChannel(self.store, task.id, call.id)
-                if getattr(worker, "live_messages", False)
-                else None,
-                project_rules=rules_for(
-                    run.settings.project_rules, run.settings.project_rules_roles, "worker"
-                ),
-                cancel=cancel,
-            )
-            started = time.monotonic()
-            try:
-                result = worker.implement(request)
-            except AgentError as exc:
-                self.store.return_messages(call.id)
-                self.store.finish_agent_call(
-                    call.id,
-                    status="cancelled" if exc.category is ErrorCategory.CANCELLED else "failed",
-                    session_id=exc.session_id,
-                    error_category=exc.category.value,
-                    error_detail=f"{exc}\n{exc.detail or ''}",
-                    usage=exc.usage,
-                    duration_seconds=round(time.monotonic() - started, 1),
+
+            def invoke() -> WorkerResult:
+                resume = self._resume_session(run, task, worker, kind)
+                notes = self._take_notes(task, call.id)
+                self_test, extra_env = self._self_test(run, task, worker)
+                self._event(
+                    run,
+                    task,
+                    f"{role}_started",
+                    f"{task.key}: {worker.harness} {kind} attempt {task.attempt} started "
+                    f"(model {decision.model}, effort {decision.effort}, {decision.selection})"
+                    + (f", continuing session {resume}" if resume else ""),
+                    payload={
+                        "role": role,
+                        "kind": kind,
+                        "harness": worker.harness,
+                        "model": decision.model,
+                        "effort": decision.effort,
+                        "routing": decision.to_json(),
+                        "attempt": task.attempt,
+                        "round": task.correction_rounds,
+                        "max_rounds": run.settings.max_correction_rounds,
+                        "resumed": bool(resume),
+                        "notes": len(notes),
+                        "call_id": call.id,
+                    },
                 )
-                raise
-            self.store.finish_agent_call(
-                call.id,
-                status="done",
-                observed_model=result.observed_model,
-                session_id=result.session_id,
-                usage=result.usage,
-                duration_seconds=round(time.monotonic() - started, 1),
+                argv = self.test_commands.get(run.settings.test_command_id or "")
+                request = WorkerRequest(
+                    task_key=task.key,
+                    title=task.title,
+                    description=task.description,
+                    acceptance=task.acceptance,
+                    worktree=Path(task.worktree_path or ""),
+                    branch=task.branch or "",
+                    attempt=task.attempt,
+                    kind=kind,
+                    feedback=tuple(task.feedback or ()),
+                    test_command=tuple(argv) if argv else None,
+                    model=decision.model,
+                    effort=decision.effort,
+                    timeout_seconds=run.settings.worker_timeout_minutes * 60,
+                    log_path=log,
+                    stream_path=stream,
+                    resume_session_id=resume,
+                    isolation=run.settings.isolation,
+                    self_test=self_test,
+                    extra_env=extra_env,
+                    read_roots=self._runtime_roots(run),
+                    user_notes=tuple(notes),
+                    messages=_StoreChannel(self.store, task.id, call.id)
+                    if getattr(worker, "live_messages", False)
+                    else None,
+                    project_rules=rules_for(
+                        run.settings.project_rules, run.settings.project_rules_roles, "worker"
+                    ),
+                    cancel=cancel,
+                )
+                return worker.implement(request)
+
+            result = self._call_agent(
+                call, worker.harness, invoke, cleanup=lambda: self.store.return_messages(call.id)
             )
-            if result.rate_limits:
-                self.store.add_quota_snapshot(worker.harness, result.rate_limits)
             self._event(
                 run,
                 task,
@@ -917,6 +870,59 @@ class Orchestrator:
             and r.settings_version == run.settings_version
             and r.coverage is not None
         ]
+
+    def _call_agent(
+        self,
+        call: AgentCallRecord,
+        harness: str,
+        invoke: Callable[[], _Result],
+        *,
+        cleanup: Callable[[], None] | None = None,
+    ) -> _Result:
+        """Prepare and run one adapter call and record how it ended.
+
+        Every failure finishes the call record. An exception that is not an ``AgentError``
+        (an adapter bug, a file-system problem) counts as a crash of the tool and so takes the
+        bounded technical-retry path; it must not leave the call ``running`` and start the
+        agent again on every tick. Git errors keep their own handling in ``tick``.
+        """
+        started = time.monotonic()
+        try:
+            result = invoke()
+        except Exception as exc:
+            if isinstance(exc, AgentError):
+                error = exc
+            else:
+                prefix = "Git" if isinstance(exc, GitError) else f"unexpected {type(exc).__name__}"
+                error = AgentError(
+                    ErrorCategory.TOOL_CRASH, f"{prefix} in the {call.role} call: {exc}"
+                )
+            if cleanup is not None:
+                cleanup()
+            self.store.finish_agent_call(
+                call.id,
+                status="cancelled" if error.category is ErrorCategory.CANCELLED else "failed",
+                session_id=error.session_id,
+                error_category=error.category.value,
+                error_detail=f"{error}\n{error.detail or ''}",
+                usage=error.usage,
+                duration_seconds=round(time.monotonic() - started, 1),
+            )
+            if error is exc or isinstance(exc, GitError):
+                raise
+            logger.exception("unexpected error in the %s call %s", call.role, call.id)
+            raise error from exc
+        self.store.finish_agent_call(
+            call.id,
+            status="done",
+            observed_model=result.observed_model,
+            session_id=result.session_id,
+            usage=result.usage,
+            duration_seconds=round(time.monotonic() - started, 1),
+        )
+        if result.rate_limits:
+            self.store.add_quota_snapshot(harness, result.rate_limits)
+        return result
 
     @staticmethod
     def _route(choose: Callable[[], Decision]) -> Decision:
@@ -1450,125 +1456,109 @@ class Orchestrator:
         if not created:
             return
         checkout = self.data_dir / "checkouts" / task.id / f"review-a{task.attempt}"
-        self._fresh_checkout(repo, checkout, sha)
-        latest: dict[str, TestRecord] = {}
-        for record in self.store.test_executions(task_id=task.id, sha=sha):
-            latest[record.command_id] = record
-        test_summary = (
-            "\n".join(
-                f"- {t.command_id}: {t.status} (exit code {t.exit_code})"
-                + (f" - {t.summary}" if t.summary else "")
-                for t in latest.values()
-            )
-            or "no test run recorded"
-        )
-        available = tuple(
-            (c, " ".join(self.test_commands[c]))
-            for c in run.settings.review_check_ids
-            if c in self.test_commands
-        )
-        test_output = self._last_test_output(task, sha)
-        earlier = [r for r in self.store.reviews(task_id=task.id) if r.reviewed_sha != sha]
-        previous = [f for r in earlier for f in r.findings]
-        if sections:
-            # A reload repeats the review of this commit: the first pass's findings stay on it.
-            previous += [
-                f for r in self._current_reviews(run, task, reviewer.role, sha) for f in r.findings
-            ]
-        previous_sha = earlier[-1].reviewed_sha if earlier else None
-        incremental = None
-        incremental_cut = False
-        if previous_sha and repo.is_ancestor(previous_sha, sha):
-            incremental, incremental_cut = repo.diff(previous_sha, sha, max_bytes=60_000)
-        contents = tuple(
-            (f.path, (f"Outline:\n{f.outline}\n\n" if f.outline else "") + f.text)
-            for f in material.files
-            if f.mode in ("full", "excerpt")
-        )
         coverage = material.coverage()
-        self._event(
-            run,
-            task,
-            "review_started",
-            f"{task.key}: independent review of {sha} by {reviewer.harness} "
-            f"(model {decision.model}, effort {decision.effort}, {decision.selection})"
-            + (f" with {len(sections)} requested context section(s)" if sections else ""),
-            payload={
-                "role": reviewer.role,
-                "harness": reviewer.harness,
-                "model": decision.model,
-                "effort": decision.effort,
-                "routing": decision.to_json(),
-                "sha": sha,
-                "independence": level,
-                "incremental": incremental is not None,
-                "call_id": call.id,
-                "reload": len(sections),
-                "coverage": coverage,
-            },
-        )
-        request = ReviewRequest(
-            task_key=task.key,
-            title=task.title,
-            description=task.description,
-            acceptance=task.acceptance,
-            checkout=checkout,
-            base_sha=task.base_sha or "",
-            sha=sha,
-            diff="".join(c.diff for c in material.changes),
-            diff_truncated=not material.diff_complete,
-            attempt=task.attempt,
-            test_summary=test_summary,
-            previous_findings=tuple(dedupe(previous)[-30:]),
-            previous_sha=previous_sha,
-            incremental_diff=incremental,
-            incremental_truncated=incremental_cut,
-            test_output=test_output,
-            file_contents=contents,
-            can_read_files=not material.inline,
-            model=decision.model,
-            effort=decision.effort,
-            timeout_seconds=run.settings.reviewer_timeout_minutes * 60,
-            log_path=log,
-            stream_path=stream,
-            work_dir=self.data_dir / "checkouts" / task.id / f"review-a{task.attempt}-io",
-            isolation=run.settings.isolation,
-            read_roots=self._runtime_roots(run),
-            cancel=cancel,
-            available_checks=available,
-            project_rules=rules_for(
-                run.settings.project_rules, run.settings.project_rules_roles, "reviewer"
-            ),
-            coverage_manifest=material.manifest(),
-            reload_sections=tuple(sections),
-            reload_unresolved=tuple(unresolved),
-        )
-        started = time.monotonic()
-        try:
-            result = reviewer.review(request)
-        except AgentError as exc:
-            self.store.finish_agent_call(
-                call.id,
-                status="cancelled" if exc.category is ErrorCategory.CANCELLED else "failed",
-                session_id=exc.session_id,
-                error_category=exc.category.value,
-                error_detail=f"{exc}\n{exc.detail or ''}",
-                usage=exc.usage,
-                duration_seconds=round(time.monotonic() - started, 1),
+
+        def invoke() -> ReviewResult:
+            self._fresh_checkout(repo, checkout, sha)
+            latest: dict[str, TestRecord] = {}
+            for record in self.store.test_executions(task_id=task.id, sha=sha):
+                latest[record.command_id] = record
+            test_summary = (
+                "\n".join(
+                    f"- {t.command_id}: {t.status} (exit code {t.exit_code})"
+                    + (f" - {t.summary}" if t.summary else "")
+                    for t in latest.values()
+                )
+                or "no test run recorded"
             )
-            raise
+            available = tuple(
+                (c, " ".join(self.test_commands[c]))
+                for c in run.settings.review_check_ids
+                if c in self.test_commands
+            )
+            test_output = self._last_test_output(task, sha)
+            earlier = [r for r in self.store.reviews(task_id=task.id) if r.reviewed_sha != sha]
+            previous = [f for r in earlier for f in r.findings]
+            if sections:
+                # A reload repeats the review of this commit: the first pass's findings stay on it.
+                previous += [
+                    f
+                    for r in self._current_reviews(run, task, reviewer.role, sha)
+                    for f in r.findings
+                ]
+            previous_sha = earlier[-1].reviewed_sha if earlier else None
+            incremental = None
+            incremental_cut = False
+            if previous_sha and repo.is_ancestor(previous_sha, sha):
+                incremental, incremental_cut = repo.diff(previous_sha, sha, max_bytes=60_000)
+            contents = tuple(
+                (f.path, (f"Outline:\n{f.outline}\n\n" if f.outline else "") + f.text)
+                for f in material.files
+                if f.mode in ("full", "excerpt")
+            )
+            self._event(
+                run,
+                task,
+                "review_started",
+                f"{task.key}: independent review of {sha} by {reviewer.harness} "
+                f"(model {decision.model}, effort {decision.effort}, {decision.selection})"
+                + (f" with {len(sections)} requested context section(s)" if sections else ""),
+                payload={
+                    "role": reviewer.role,
+                    "harness": reviewer.harness,
+                    "model": decision.model,
+                    "effort": decision.effort,
+                    "routing": decision.to_json(),
+                    "sha": sha,
+                    "independence": level,
+                    "incremental": incremental is not None,
+                    "call_id": call.id,
+                    "reload": len(sections),
+                    "coverage": coverage,
+                },
+            )
+            request = ReviewRequest(
+                task_key=task.key,
+                title=task.title,
+                description=task.description,
+                acceptance=task.acceptance,
+                checkout=checkout,
+                base_sha=task.base_sha or "",
+                sha=sha,
+                diff="".join(c.diff for c in material.changes),
+                diff_truncated=not material.diff_complete,
+                attempt=task.attempt,
+                test_summary=test_summary,
+                previous_findings=tuple(dedupe(previous)[-30:]),
+                previous_sha=previous_sha,
+                incremental_diff=incremental,
+                incremental_truncated=incremental_cut,
+                test_output=test_output,
+                file_contents=contents,
+                can_read_files=not material.inline,
+                model=decision.model,
+                effort=decision.effort,
+                timeout_seconds=run.settings.reviewer_timeout_minutes * 60,
+                log_path=log,
+                stream_path=stream,
+                work_dir=self.data_dir / "checkouts" / task.id / f"review-a{task.attempt}-io",
+                isolation=run.settings.isolation,
+                read_roots=self._runtime_roots(run),
+                cancel=cancel,
+                available_checks=available,
+                project_rules=rules_for(
+                    run.settings.project_rules, run.settings.project_rules_roles, "reviewer"
+                ),
+                coverage_manifest=material.manifest(),
+                reload_sections=tuple(sections),
+                reload_unresolved=tuple(unresolved),
+            )
+            return reviewer.review(request)
+
+        try:
+            result = self._call_agent(call, reviewer.harness, invoke)
         finally:
             repo.remove_worktree(checkout)
-        self.store.finish_agent_call(
-            call.id,
-            status="done",
-            observed_model=result.observed_model,
-            session_id=result.session_id,
-            usage=result.usage,
-            duration_seconds=round(time.monotonic() - started, 1),
-        )
-        if result.rate_limits:
-            self.store.add_quota_snapshot(reviewer.harness, result.rate_limits)
         coverage["reload_sections"] = [heading for heading, _ in sections]
         coverage["reload_unresolved"] = list(unresolved)
         self.store.add_review(
@@ -2242,6 +2232,30 @@ class Orchestrator:
 
     def _log_path(self, run: Run, task: Task, name: str) -> Path:
         return self.data_dir / "logs" / run.id / f"{task.key}-a{task.attempt}-{name}.log"
+
+
+def _ready_tasks(tasks: Sequence[Task]) -> list[Task]:
+    """Queued, unlocked tasks whose dependencies are all done, in the given priority order."""
+    status = {t.id: t.status for t in tasks}
+    return [
+        t
+        for t in tasks
+        if t.status is TaskStatus.QUEUED
+        and not t.locked
+        and all(status.get(dep) in DONE_TASK_STATUSES for dep in t.depends_on)
+    ]
+
+
+def _time_bound_reached(run: Run, now: datetime) -> str | None:
+    """Why the run must not start more work: its maximum duration or deadline passed."""
+    limits = run.limits
+    if limits.max_duration_minutes is not None and now - run.started_at >= timedelta(
+        minutes=limits.max_duration_minutes
+    ):
+        return f"maximum run time of {limits.max_duration_minutes} min reached"
+    if limits.deadline is not None and now >= limits.deadline:
+        return "deadline reached"
+    return None
 
 
 def _log_tail(record: TestRecord, chars: int = 3000) -> str:

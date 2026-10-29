@@ -63,18 +63,6 @@ class RunState(StrEnum):
     CANCELLED = "cancelled"
 
 
-OPEN_RUN_STATES = frozenset(
-    {
-        RunState.RUNNING,
-        RunState.PAUSED,
-        RunState.WAITING_LIMIT,
-        RunState.WAITING_WINDOW,
-        RunState.STOPPED,
-        RunState.NEEDS_USER,
-    }
-)
-
-
 class RunControl(StrEnum):
     NONE = "none"
     PAUSE = "pause"

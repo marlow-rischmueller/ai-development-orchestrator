@@ -14,6 +14,8 @@ from zoneinfo import ZoneInfo
 
 from aido.models import ErrorCategory
 
+# A reported reset further away than this is not trusted (a parse error, a wrong clock).
+MAX_PLAUSIBLE_RESET = timedelta(days=8)
 _WEEKLY = re.compile(r"weekly (usage )?limit|limit .{0,20}week|7-day limit", re.IGNORECASE)
 _LIMIT = re.compile(
     r"usage limit|rate[ _-]?limit|hit your (\w+ )?limit|limit reached|too many requests|"

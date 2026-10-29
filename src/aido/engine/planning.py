@@ -15,12 +15,11 @@ import logging
 import shutil
 import threading
 import time
-from datetime import timedelta
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from aido.agents.base import AgentError, PlanRequest
-from aido.agents.limits import backoff_delay
+from aido.agents.limits import MAX_PLAUSIBLE_RESET, backoff_delay
 from aido.agents.rules import rules_for
 from aido.engine import backlog
 from aido.engine.narrative import harness as harness_label
@@ -261,7 +260,7 @@ class PlanningService:
             if exc.category in LIMIT_CATEGORIES and not cancel.is_set():
                 now = self.orch._clock()  # noqa: SLF001
                 reset = exc.reset_at
-                if reset is None or not now < reset < now + timedelta(days=8):
+                if reset is None or not now < reset < now + MAX_PLAUSIBLE_RESET:
                     reset = now + backoff_delay(exc.category, 0)
                 self.store.update_plan(
                     plan_id,
@@ -286,6 +285,12 @@ class PlanningService:
         except (GitError, OSError, ConflictError) as exc:
             self.store.update_plan(plan_id, status="failed", error=str(exc), finished_at=_now())
             self._event(project_id, plan_id, "plan_failed", f"planning failed: {exc}")
+            return
+        except Exception as exc:  # an adapter bug must not leave the plan "running"
+            logger.exception("planning %s failed unexpectedly", plan_id)
+            error = f"unexpected {type(exc).__name__}: {exc}"
+            self.store.update_plan(plan_id, status="failed", error=error, finished_at=_now())
+            self._event(project_id, plan_id, "plan_failed", f"planning failed: {error}")
             return
         finally:
             try:

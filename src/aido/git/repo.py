@@ -187,9 +187,6 @@ class GitRepo:
         out = self.run("status", "--porcelain=v1", "--untracked-files=all").stdout
         return [line for line in out.splitlines() if line.strip()]
 
-    def is_clean(self) -> bool:
-        return not self.status_porcelain()
-
     def diff(self, base: str, head: str, max_bytes: int = 150_000) -> tuple[str, bool]:
         text = self.run("diff", "--no-color", "--no-ext-diff", f"{base}..{head}", "--").stdout
         encoded = text.encode("utf-8", errors="replace")
@@ -215,14 +212,6 @@ class GitRepo:
     def tracked_files(self, sha: str, limit: int = 400) -> list[str]:
         out = self._out("ls-tree", "-r", "--name-only", sha)
         return out.splitlines()[:limit]
-
-    def commits_between(self, base: str, head: str) -> list[str]:
-        out = self._out("rev-list", "--reverse", f"{base}..{head}")
-        return [line for line in out.splitlines() if line]
-
-    def worktree_paths(self) -> list[Path]:
-        out = self._out("worktree", "list", "--porcelain")
-        return [Path(line[9:]) for line in out.splitlines() if line.startswith("worktree ")]
 
     def worktrees(self) -> list[dict[str, str | None]]:
         """Every worktree with its checked-out branch (``None`` if detached)."""
@@ -254,10 +243,6 @@ class GitRepo:
 
     def count_commits(self, base: str, head: str) -> int:
         return int(self._out("rev-list", "--count", f"{base}..{head}") or 0)
-
-    def log_subjects(self, base: str, head: str, limit: int = 50) -> list[tuple[str, str]]:
-        out = self._out("log", f"--max-count={limit}", "--format=%H %s", f"{base}..{head}")
-        return [tuple(line.split(" ", 1)) for line in out.splitlines() if " " in line]  # type: ignore[misc]
 
     def merge_ff_only(self, sha: str) -> None:
         """Fast-forward the branch checked out in this worktree (updates its files)."""
