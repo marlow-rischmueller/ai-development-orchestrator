@@ -798,3 +798,118 @@ def test_the_hybrid_report_shows_each_call_with_its_own_preparation(env: Any) ->
     assert after["gpu_status"] == "HYBRID" and after["gpu_share"] == 0.8
     assert after["load_seconds"] == before["load_seconds"]
     assert after["warmup_seconds"] == before["warmup_seconds"]
+
+
+# --- blind evaluation round across campaigns -------------------------------------------------
+
+
+def test_a_successor_campaign_shows_the_gpu_evidence_of_the_measuring_campaign(
+    env: Any,
+) -> None:
+    fake = FakeOllama(two_models())
+    env.init(fake, "c1")
+    env.run(fake, "c1")
+    env.init(fake, "c2")
+    env.run(fake, "c2")  # nothing left to measure: no model is loaded
+    assert env.cli(fake, "status", "--id", "c2", "--public", str(env.root / "s.md")) == 0
+    text = (env.root / "s.md").read_text(encoding="utf-8")
+    assert "GPU_FULL (16384; aus `c1`)" in text and "GPU_FULL (32768; aus `c1`)" in text
+    assert "NOT_CHECKED" not in text.split("## Planer")[0].split("| # |")[1]
+
+
+def evalround(env: Any, *args: str) -> int:
+    return runner.main(["evalround", *args, "--config", env.config_path])
+
+
+def test_an_evaluation_round_packages_every_answer_once_and_anonymously(env: Any) -> None:
+    from aidobench import evalround as er
+    from aidobench.review import CRITERIA
+
+    fake = FakeOllama(hybrid_models())  # fake-even only hybrid, fake-odd on the GPU
+    env.init(fake, "c1")
+    env.run(fake, "c1")
+    env.init(fake, "c2")
+    env.run(fake, "c2")
+    # fake-odd's P-E1 is already measured on the GPU: a hybrid init including it is refused.
+    assert init_hybrid(env, fake, "h1", "--tasks", "P-E1-csv-export") == 2
+    hybrid = ("init", "--id", "h1", "--models", "fake-even:7b", "--hybrid")
+    assert env.cli(fake, *hybrid, "--tasks", "P-E1-csv-export") == 0
+    env.run(fake, "h1")
+    for cid in ("c1", "c2", "h1"):
+        assert env.cli(fake, "blind", "--id", cid) == 0
+    store = env.store()
+    assert evalround(env, "init", "--id", "r1", "--campaigns", "c2,h1,c1", "--block-size", "3") == 0
+    assert evalround(env, "init", "--id", "r1", "--campaigns", "c2") == 2  # never re-created
+    base = "evaluation-rounds/r1"
+    codes = store.list_dirs(f"{base}/packages")
+    # Every answered call exactly once (c1's packages repeat c2's cases and are skipped).
+    assert len(codes) == len(fake.scored())
+    sources = store.read_json(er.private_rel("r1"))["sources"]
+    assert {s["campaign"] for s in sources} == {"c2", "h1"}
+    for source in sources:
+        for name in er.PACKAGE_FILES:
+            original = store.read_text(
+                f"campaigns/{source['campaign']}/blind/{source['code']}/{name}"
+            )
+            assert store.read_text(f"{base}/packages/{source['code']}/{name}") == original
+    # Nothing in the round reveals a model, a campaign or a result.
+    for path in (env.root / "results" / "evaluation-rounds" / "r1").rglob("*"):
+        if path.is_file():
+            text = path.read_text(encoding="utf-8")
+            assert "fake-" not in text and DIGEST_A not in text and "PROVISIONAL" not in text
+            assert "c2" not in path.relative_to(env.root).parts
+    blocks = store.read_json(f"{base}/blocks.json")
+    assert sorted(c for b in blocks["blocks"] for c in b["codes"]) == codes
+    assert all(len(b["codes"]) <= 3 for b in blocks["blocks"])
+    for block in blocks["blocks"]:
+        roles = {store.read_json(f"{base}/packages/{c}/info.json")["role"] for c in block["codes"]}
+        assert roles == {block["role"]}
+    assert blocks["calibration"] == ["K-1", "K-2", "K-3", "K-4"]
+    assert store.exists(f"{base}/kalibrierung/K-4/output.md")
+
+    def record(code: str, evaluator: str, score: int = 4) -> dict[str, Any]:
+        return {
+            "code": code,
+            "evaluator": evaluator,
+            "rubric_version": "1.0",
+            "scores": dict.fromkeys(CRITERIA, score),
+            "overall": round((score - 1) / 4 * 100),
+            "blocking_issues": [],
+            "rationale": "synthetisch",
+            "confidence": "mittel",
+        }
+
+    # Codex answers read-only; its output is taken over by ingest (never overwriting).
+    answer = "Block R01\n```json\n" + json.dumps(record(codes[0], "codex")) + "\n```\n"
+    answer += json.dumps(record(codes[1], "codex")) + "\n"
+    answer += json.dumps(record(codes[2], "codex") | {"overall": 3}) + "\n"  # not rubric-conform
+    answer += json.dumps(record("B-unknown", "codex")) + "\n"
+    out = env.root / "codex.md"
+    out.write_text(answer, encoding="utf-8")
+    result = er.ingest(store, "r1", "codex", out.read_text(encoding="utf-8"))
+    assert result["stored"] == codes[:2] and len(result["rejected"]) == 2
+    changed = json.dumps(record(codes[0], "codex", 2))
+    again = er.ingest(store, "r1", "codex", changed)
+    assert again["already_present"] == [codes[0]] and not again["stored"]
+    assert store.read_json(f"{base}/evaluations/codex/{codes[0]}.json")["overall"] == 75
+    assert evalround(env, "ingest", "--id", "r1", "--evaluator", "codex", "--file", str(out)) == 0
+    # Claude writes its files directly; the progress shows what is open.
+    for code in codes:
+        store.put(f"{base}/evaluations/claude/{code}.json", json.dumps(record(code, "claude")))
+    info = er.progress(store, "r1")
+    assert sum(
+        r["done"] for r in info["evaluators"]["claude"] if r["block"] != "KALIBRIERUNG"
+    ) == len(codes)
+    assert sum(len(r["open"]) for r in info["evaluators"]["codex"]) == len(codes) - 2 + 4
+    assert store.exists(f"{base}/FORTSCHRITT.md")
+    # collect: into the campaign that owns the package, where the export finds it.
+    collected = er.collect(store, "r1")
+    assert len(collected["copied"]) == len(codes) + 2 and not collected["conflicts"]
+    assert not er.collect(store, "r1")["copied"]
+    hybrid_code = next(s["code"] for s in sources if s["campaign"] == "h1")
+    assert store.exists(f"campaigns/h1/evaluations/claude/{hybrid_code}.json")
+    from aidobench.review import export
+
+    client = OllamaClient("http://192.0.2.10:11434", transport=fake)
+    gpu_runner = Runner(store, client, store.read_json("campaigns/c2/plan.json"), log=print)
+    assert any(a["evaluations"]["claude"] for a in export(gpu_runner)["assessments"])

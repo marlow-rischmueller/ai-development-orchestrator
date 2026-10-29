@@ -540,6 +540,37 @@ def cmd_campaign(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_evalround(args: argparse.Namespace) -> int:
+    from aidobench import evalround
+    from aidobench.store import ResultStore, safe_rel
+
+    config = _config(args.config)
+    safe_rel(args.id)
+    store = ResultStore(config["results_root"], config["spool_root"])
+    try:
+        if args.action == "init":
+            store.check_writable()
+            campaigns = [c for c in (args.campaigns or "").split(",") if c]
+            for cid in campaigns:
+                safe_rel(cid)
+            data: Any = evalround.init(store, args.id, campaigns, block_size=args.block_size)
+        elif args.action == "status":
+            data = evalround.write_progress(store, args.id)
+        elif args.action == "ingest":
+            if not args.file or not args.evaluator:
+                print("ingest needs --evaluator and --file", file=sys.stderr)
+                return 2
+            text = Path(args.file).read_text(encoding="utf-8")
+            data = evalround.ingest(store, args.id, args.evaluator, text)
+        else:
+            data = evalround.collect(store, args.id)
+    except ValueError as exc:
+        print(f"refusing: {exc}", file=sys.stderr)
+        return 2
+    print(_dump(data))
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="aidobench", description=__doc__.splitlines()[0])
     sub = parser.add_subparsers(dest="command", required=True)
@@ -582,6 +613,15 @@ def main(argv: list[str] | None = None) -> int:
     )
     p.add_argument("--confirm-model-calls", action="store_true")
     p.set_defaults(func=cmd_campaign)
+    p = sub.add_parser("evalround", help="blind evaluation round across campaigns")
+    p.add_argument("action", choices=("init", "status", "ingest", "collect"))
+    p.add_argument("--id", required=True)
+    p.add_argument("--config")
+    p.add_argument("--campaigns", help="init: comma-separated campaign ids (first wins)")
+    p.add_argument("--block-size", type=int, default=12)
+    p.add_argument("--evaluator", choices=("claude", "codex"))
+    p.add_argument("--file", help="ingest: answer file of the evaluator")
+    p.set_defaults(func=cmd_evalround)
     for name, func in (("score", cmd_score), ("blind", cmd_blind), ("aggregate", cmd_aggregate)):
         p = sub.add_parser(name)
         p.add_argument("--run", required=True)

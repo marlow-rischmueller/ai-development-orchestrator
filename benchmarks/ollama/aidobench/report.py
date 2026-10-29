@@ -21,6 +21,7 @@ from aidobench.campaign import (
     STAGES,
     Runner,
     decide,
+    model_key,
 )
 
 ROLE_DE = {"planner": "Planer", "reviewer": "Reviewer", "worker": "Worker"}
@@ -64,6 +65,34 @@ def task_label_stage(runner: Runner, model: dict[str, Any], role: str, stage: st
     return "open"
 
 
+def gpu_evidence(runner: Runner, model: dict[str, Any], profile: str) -> dict[str, Any]:
+    """GPU state of this campaign; else the stored state of the campaign that measured the
+    model's cases in this profile (``source``). A successor campaign does not load models
+    whose tasks are all measured, so it has no state of its own for them."""
+    own = runner.gpu_state(model, profile)
+    if own:
+        return {"status": own.get("status", "NOT_CHECKED"), "num_ctx": own.get("num_ctx")}
+    key = model_key(model["tag"], model["digest"])
+    for task_id in sorted(runner.tasks):
+        claim = runner.store.claim_of(model["digest"], task_id)
+        if not isinstance(claim, dict) or claim.get("profile") != profile:
+            continue
+        source = claim.get("campaign")
+        if not isinstance(source, str) or source == runner.cid:
+            continue
+        try:
+            state = runner.store.read_json(f"campaigns/{source}/gpu/{key}/{profile}.json")
+        except ValueError:  # not a safe relative path: ignore
+            continue
+        if isinstance(state, dict):
+            return {
+                "status": state.get("status", "NOT_CHECKED"),
+                "num_ctx": state.get("num_ctx"),
+                "source": source,
+            }
+    return {"status": "NOT_CHECKED", "num_ctx": None}
+
+
 def matrix(runner: Runner) -> list[dict[str, Any]]:
     rows = []
     for model in runner.plan["models"]:
@@ -80,11 +109,7 @@ def matrix(runner: Runner) -> list[dict[str, Any]]:
             rows.append(row)
             continue
         for profile in ("A", "B"):
-            gpu = runner.gpu_state(model, profile) or {}
-            row["gpu"][profile] = {
-                "status": gpu.get("status", "NOT_CHECKED"),
-                "num_ctx": gpu.get("num_ctx"),
-            }
+            row["gpu"][profile] = gpu_evidence(runner, model, profile)
         for task in runner.tasks.values():
             profile = runner.effective_profile(model, task.id)
             key = f"{task.role}|{task.difficulty}|{profile}"
@@ -223,6 +248,10 @@ def markdown(runner: Runner, *, public: bool) -> str:
         "",
         "## Modelle, GPU-Nachweis und einmalige Aufrufe",
         "",
+        "GPU-Spalten: Nachweis dieser Kampagne; hat sie ein Modell nicht geladen (alle Aufgaben "
+        "des Profils schon gemessen), der gespeicherte Nachweis der messenden Kampagne "
+        "(„aus …“). `NOT_CHECKED` = in keiner Kampagne für dieses Profil geprüft.",
+        "",
         "| # | Modell | Digest | Zustand | GPU A (num_ctx) | GPU B (num_ctx) | Aufrufe | "
         "Median Wandzeit s |",
         "|---|---|---|---|---|---|---|---|",
@@ -231,7 +260,10 @@ def markdown(runner: Runner, *, public: bool) -> str:
     for index, row in enumerate(rows, start=1):
         total += row["calls"]
         gpu = {
-            p: f"{v['status']} ({v['num_ctx'] or '–'})" for p, v in (row.get("gpu") or {}).items()
+            p: f"{v['status']} ({v['num_ctx'] or '–'}"
+            + (f"; aus `{v['source']}`" if v.get("source") else "")
+            + ")"
+            for p, v in (row.get("gpu") or {}).items()
         }
         median = (
             f"{statistics.median(row['wall_seconds']):.1f}" if row["wall_seconds"] else "unbekannt"
