@@ -1,4 +1,35 @@
-# Aktueller Arbeitsstand: gezielte Sicherheitskorrektur IR-1 (29.10.2026)
+# Aktueller Arbeitsstand: main-Konsolidierung abgeschlossen (29.10.2026)
+
+Nach ausdrücklicher Nutzerfreigabe wurden lokales `main` und GitHub-`main` von
+`7f876b345ed52bf40d21e22df2c29cad9d489224` per Fast-Forward auf exakt
+`6db597361683cd842f5f8c13821f75a3bc056b42` aktualisiert. Normaler Push erfolgreich;
+lokales `main`, `origin/main` und direkte GitHub-Abfrage bestätigen dieselbe SHA.
+Alle bisherigen Entwicklungs-/Sicherungsrefs und beide Git-Bundles unverändert,
+vollständige Historie erhalten, Arbeitsbaum nach Integration sauber.
+
+Unabhängige IR-1-Nachprüfung: **APPROVED** für exakt 6db5973, ursprüngliche
+NULL-Reproduktion sicher blockiert, 149 relevante Tests einschließlich aller 40
+neuen Fälle bestanden. Ruff/Format/Diff sauber. Die vollständigen Hostnachweise
+auf Codecommit b413274 bleiben gültig: **719 passed, 28 skipped**; seitdem nur
+Dokumentation. Kein neuer Sandbox-/Live-GitHub-/Live-Modellnachweis der Produktpfade.
+
+Diese Übergabe liegt ausschließlich auf `docs/main-integration-handoff-20261029`,
+ausgehend von 6db5973; keine zusätzliche Änderung an main. Dauerhafter
+Integrationsnachweis: `docs/evidence/consolidation-20261029/README.md`.
+Der unabhängige Reviewbericht und eigene Prüfprotokolle liegen lokal unter
+`.agent-output/`. Der separate Dokumentationscommit ist mit `git log -1` feststellbar.
+
+Keine Branches/Sicherungen gelöscht, keine Tags/Releases, keine Aktualisierung
+der stabilen Installation, keine Sicherheitsänderung oder neue Funktion.
+Keine offene Störung der main-Integration. Branchbereinigung, erster Release und
+stabile Offline-Einführung bleiben separate Entscheidungen. Ein späterer Rückweg
+nach veröffentlichtem main wäre additiv zu planen, ohne History-Umschreibung.
+
+Alle folgenden Einträge sind historische Nachweise, keine aktuellen Arbeitsaufträge.
+
+---
+
+# Historischer Arbeitsstand: gezielte Sicherheitskorrektur IR-1 (29.10.2026)
 
 Branch `fix/ir1-integration-gate`, ab unverändertem Kandidaten
 `4890dbedbc0409c01061b29ba69ccc6c76f8d906`. Code/Testcommit:

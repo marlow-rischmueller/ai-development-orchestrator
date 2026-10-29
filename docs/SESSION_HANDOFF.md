@@ -1,4 +1,39 @@
-# Aktuelle Übergabe: IR-1-Nachprüfung (29.10.2026)
+# Aktuelle Übergabe: main erfolgreich konsolidiert (29.10.2026)
+
+Die ausdrücklich genehmigte Integration ist abgeschlossen: lokales `main`,
+`origin/main` und direkt abgefragtes GitHub-`main` stehen auf exakt
+`6db597361683cd842f5f8c13821f75a3bc056b42`. Ausgang war
+`7f876b345ed52bf40d21e22df2c29cad9d489224`. Ausschließlich Fast-Forward,
+anschließend normaler Push; keine neue Merge-SHA, kein Rebase oder Force-Push.
+Alle bisherigen Entwicklungsbranches, Sicherungsrefs und Git-Bundles erhalten;
+vollständige Commit-Historie und sauberer Arbeitsbaum nach Integration bestätigt.
+
+Unabhängige IR-1-Nachprüfung auf 6db5973: **APPROVED**, 149 relevante Tests
+bestanden, einschließlich der 40 neuen Fälle. Originalprobe und unabhängige
+lokale/Fake-GitHub-Gegenproben blockieren unvollständige Nachweise; gültige
+geerbte und automatische Übernahmen bestehen. Ruff/Format/Diff sauber.
+Dokumentierte vollständige Host-Suite auf b413274 weiterhin gültig:
+**719 passed, 28 skipped**. Keine neue Produktvalidierung in AIDOs Sandbox
+oder mit Live-Agenten/GitHub-Mergepfaden; der tatsächliche normale main-Push
+dieser Sitzung wurde dagegen direkt bei GitHub verifiziert.
+
+Aktueller separater lokaler Dokumentationsbranch:
+`docs/main-integration-handoff-20261029`, Basis 6db5973. Seine Änderungen dürfen
+nicht als bereits nach main übernommen gelten. Integrationsnachweis einschließlich
+Sicherungsprüfung und technischer Durchführung:
+`docs/evidence/consolidation-20261029/README.md`.
+
+Nächste Schritte bedürfen eigener Entscheidungen: Dokumentationsbranch übernehmen,
+Branches bereinigen, erstes offizielles Release veröffentlichen und die stabile
+Installation offline aktualisieren. Nichts davon ist mit der main-Freigabe
+automatisch genehmigt. Keine offene Störung oder ausstehender main-Push.
+
+Alle folgenden Übergaben sind historisch; ihre früheren Freigabevorbehalte für
+die jetzt abgeschlossene main-Integration sind überholt.
+
+---
+
+# Historische Übergabe: IR-1-Nachprüfung (29.10.2026)
 
 Gezielter Fix auf `fix/ir1-integration-gate` ab
 `4890dbedbc0409c01061b29ba69ccc6c76f8d906`. Code/Testcommit:
