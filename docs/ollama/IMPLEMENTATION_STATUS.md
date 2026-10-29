@@ -36,10 +36,44 @@ Commits dieses Auftrags: siehe Abschnitt „Verlauf“.
 - Experiment `:root`=read + Benutzerprofil=`none` (nur AIDOs eigenes Prüfprogramm, nicht übernommen): AIDOs Proben melden **nicht isoliert** – Lesen außerhalb des Arbeitsverzeichnisses, Verbindung zu 127.0.0.1, DNS, Öffnen von `.credentials.json`/`auth.json`, Kindprozess liest außerhalb.
 - Folge: Mit dieser Codex-Version gibt es auf diesem PC keine nachweisbare Isolation. Keine Host-Ausführung, kein Fallback. **Objektive Worker-Bewertung (verdeckte Tests) und Worker-Stufen ab „mittel“ bleiben `NOT_RUN_INFRA`/blockiert**, bis der Nutzer eine Lösung freigibt (z. B. andere Codex-Version; jede Variante benötigt erneuten Nachweis durch `verify_sandbox`). Worker-Antworten der einfachen Stufe dürfen erzeugt und gespeichert werden (kein Code wird ausgeführt).
 
+### GPU-Telemetrie (Live-Vorprüfung, keine bewerteten Aufgaben)
+
+- `nemotron-cascade-2:30b-a3b-q4_K_M` bei `num_ctx` 16384: `/api/ps` `size` 25,6 GB, `size_vram` 23,3 GB → **HYBRID** (passt nicht vollständig).
+- gemma4-Familie (`gemma4:31b…`, `gemma4:e4b…`): `/api/ps` meldet `size` ≈ 0,3–2 GB bei 6,6–20 GB Modelldatei → Telemetrie deckt die Gewichte nicht ab → **UNVERIFIABLE**; Messung im Primärprofil erst nach GPU-seitiger Bestätigung durch den Nutzer (siehe „Offene Nutzerangaben“).
+- Ladezeiten großer Modelle 70–85 s, kleiner Modelle ~30–60 s.
+
+## Benchmark-Harness v2 (Protokoll 2.0)
+
+Vorregistriert in [BENCHMARK_PROTOCOL.md](BENCHMARK_PROTOCOL.md) (committet vor dem ersten bewerteten Aufruf). Commits `7a0ba46` (Kampagnen, Ledger, GPU-Gate, A/B, adaptive Stufen), `b1a6e1b` (Ladezeitlimit 600 s, Protokollierung). Tests: `tests/test_ollama_campaign.py` + `tests/test_ollama_benchmark.py` → **60 passed, 1 skipped** (Host, Fake-Server, ohne Netzwerk).
+
+## Live-Lauf
+
+| | |
+|---|---|
+| Kampagne | `live-20261029b` (Plan eingefroren, 13 Modelle READY) |
+| Harness | eingefrorener Worktree `C:\Users\Darts\aobw` (detached) auf `b1a6e1b`, Harness-Digest `dfd81fdde87b…` |
+| Start | 29.10.2026 15:30:23 UTC, Launcher-PID 9616, Python-PID 7432 (`Start-Process`, versteckt) |
+| Startbefehl | `cd C:\Users\Darts\aobw\benchmarks\ollama; <repo>\.venv\Scripts\python.exe -u -m aidobench campaign run --id live-20261029b --config %LOCALAPPDATA%\AIDO\ollama-bench\aidobench.local.json --confirm-model-calls` |
+| Logs | `%LOCALAPPDATA%\AIDO\benchmark-spool\campaigns\live-20261029b\runner-*.out.log` / `.err.log` |
+| Zustand | `status.json`/`checkpoint.json` im Kampagnenordner des externen Ergebnisordners |
+| Stoppen | Datei `STOP` in `%LOCALAPPDATA%\AIDO\benchmark-spool\campaigns\live-20261029b\` anlegen (Ende nach aktuellem Fall) |
+| Fortsetzen | denselben Startbefehl erneut ausführen (Ledger verhindert Doppelaufrufe) |
+| Status | `python -m aidobench campaign status --id live-20261029b --config … [--public datei]` |
+
+Ob der Prozess nach Ende der Claude-Sitzung weiterläuft, ist **nicht nachgewiesen** – bei Wiederaufnahme zuerst Prozess (`Get-Process -Id 7432`), Log und `status.json` prüfen.
+
+Vorgänger `live-20261029`: vor dem ersten bewerteten Aufruf abgebrochen (keine Ledger-Einträge). **Korrektur:** Der erste Ladevorgang lief laut Logzeitstempeln nur ~4–5 min (nicht „> 20 min“, wie in Commit `b1a6e1b` und `ABANDONED.md` irrtümlich angegeben; Korrekturdatei liegt daneben). Ein echter Hänger ist nicht belegt; das Limit bleibt als Schutz.
+
 ## Verlauf
 
 - 29.10.2026: Branch angelegt; Live-Erstprüfung API/Inventar/Speicher; Sandbox-Befund dokumentiert.
+- 29.10.2026: Harness v2 + Protokoll; Live-Kampagne `live-20261029b` gestartet.
+
+## Offene Nutzerangaben
+
+1. **GPU-Bestätigung gemma4** (4 Modelle): auf dem Ollama-PC je Modell nach dem Laden `ollama ps` und `nvidia-smi` (und ggf. Serverlog „offloaded N/N layers to GPU“) – Ergebnis als `gpu_attestations` (Digest → Kontextgrößen) in die lokale Konfiguration; danach Läufer neu starten.
+2. **Sandbox**: Entscheidung, wie eine nachweisbare Isolation für Worker-Tests hergestellt werden soll (siehe Sandbox-Befund).
 
 ## Nächster ausführbarer Schritt
 
-Benchmark-Harness v2 (Einmal-Regel, Ledger, Profile A/B, GPU-Gate, externe Ablage) implementieren und testen.
+Produktintegration (Adapter, Konfiguration, Fähigkeiten, Gate, Warten auf Ollama, GUI) parallel zum Live-Lauf.
