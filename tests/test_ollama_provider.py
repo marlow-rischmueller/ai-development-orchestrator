@@ -1040,3 +1040,31 @@ def test_review_9_and_further_forms_lose_every_fragment(tmp_path: Path) -> None:
         "TOKEN_LIMIT = 9",
     ):
         assert scrub(keep) == (keep, 0), keep
+
+
+def test_review_10_forms_lose_every_fragment(tmp_path: Path) -> None:
+    lines = [
+        '+API_KEYS = ["pluralpw31", "pluralpw32"]',
+        '+PASSWORDS = ["pluralpw33"]',
+        '+secrets: {db: "pluralpw34"}',
+        '+var token = @"first ""quoted"" verbpw35',
+        '+verbpw36";',
+        '+config["password"] = "indexpw37"',
+        '+config["password"] = """indexpw38',
+        '+indexpw39"""',
+        "+default login alice password netrcpw40",
+        '+os.environ.setdefault("API_KEY", "kvpw41")',
+        '+:password => "rocketpw42"',
+        '+password := "gopw43"',
+        "+next: 1",
+    ]
+    server = FakeServer()
+    OllamaReviewer(CONFIG, transport=server).review(
+        _review_request(tmp_path, diff="\n".join(["@@ -0,0 +1,13 @@", *lines]))
+    )
+    sent = server.chats[-1]["messages"][0]["content"]
+    for number in range(31, 44):
+        assert f"pw{number}" not in sent, number
+    assert "+next: 1" in sent
+    for keep in ("if password == other:", "max_tokens = 100", "prompt_tokens: 12"):
+        assert scrub(keep) == (keep, 0), keep

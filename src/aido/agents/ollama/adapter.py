@@ -96,19 +96,23 @@ def _endpoint_lock(endpoint: str) -> threading.Lock:
 _CREDENTIAL_KEY = re.compile(
     r"(?i)(?<![A-Za-z0-9])(?P<name>[A-Za-z0-9_.-]*(?:PASSWORD|PASSWD|PWD|PASSPHRASE|SECRET|"
     r"TOKEN|API[_-]?KEY|PRIVATE[_-]?KEY|CREDENTIALS?|ACCESS[_-]?KEY|AUTH[_-]?KEY)"
-    r"[A-Za-z0-9_.-]*)[\"']?\s*(?:=|:(?!:))[ \t]*"
+    # name, optional closing quote/bracket (config["password"] = ...), then an assignment
+    # operator: = := += ?= ||= => or ":" - but not a comparison (==)
+    r"[A-Za-z0-9_.-]*)[\"']?\]?\s*(?:=>|[:+?|&.]?=(?!=)|:(?!:))[ \t]*"
 )
-# Names that contain a marker but describe something else (counts, limits, files, paths).
-# Only what FOLLOWS the last credential word decides (``max_tokens``, ``tokens_per_second``,
-# ``TOKEN_LIMIT``, ``PASSWORD_FILE``); ``ID_TOKEN`` or ``PASSWORD_RESET_TOKEN`` stay credentials.
+# Only what FOLLOWS the last credential word decides (``TOKEN_LIMIT``, ``PASSWORD_FILE``);
+# ``ID_TOKEN``, ``PASSWORD_RESET_TOKEN``, ``API_KEYS`` or ``secrets`` stay credentials.
+# Plural "tokens" alone (``max_tokens``, ``prompt_tokens``) are counts of language-model
+# tokens, the only plural treated as metadata.
 _MARKER = re.compile(
     r"(?i)PASSWORD|PASSWD|PWD|PASSPHRASE|SECRET|TOKEN|API[_-]?KEY|PRIVATE[_-]?KEY|"
     r"CREDENTIALS?|ACCESS[_-]?KEY|AUTH[_-]?KEY"
 )
 _METADATA_SUFFIX = re.compile(
-    r"(?i)^(?:S(?:$|[_.-])|[_.-](?:COUNT|LIMIT|USAGE|BUDGET|LENGTH|SIZE|TYPE|FILE|PATH|DIR|"
-    r"NAME|URL|ENV|VAR|ID|FIELD|HINT|POLICY|EXPIRES?|EXPIRY|TTL|TIMEOUT|PER)(?:$|[_.-]))"
+    r"(?i)^[_.-](?:COUNT|LIMIT|USAGE|BUDGET|LENGTH|SIZE|TYPE|FILE|PATH|DIR|NAME|URL|ENV|VAR|"
+    r"ID|FIELD|HINT|POLICY|EXPIRES?|EXPIRY|TTL|TIMEOUT|PER)(?:$|[_.-])"
 )
+_TOKEN_COUNT_SUFFIX = re.compile(r"(?i)^S(?:$|[_.-])")
 _JWT = re.compile(r"\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}")
 # Python string prefixes (r, b, f, u and pairs) and PowerShell here-strings (@" ... "@).
 _PREFIXED_QUOTE = re.compile(r'(?i)(?:[rbfu]{1,2}|\$?@\$?|\$)(?="""|\'\'\'|"|\')')
@@ -122,9 +126,11 @@ _SPACED_CREDENTIAL = (
     re.compile(r"(?i)^[ \t]*[+-]?[ \t]*(?:ENV|ARG)[ \t]+" + _MARKED_NAME + r"[ \t]+(?=\S)"),
     re.compile(r"(?i)(?:^|(?<=[\s(]))--?" + _MARKED_NAME + r"[ \t]+(?=[^\s-])"),
     re.compile(
-        r"(?i)^[ \t]*[+-]?[ \t]*(?:machine[ \t]+\S+[ \t]+)?(?:login[ \t]+\S+[ \t]+)?"
-        r"(?P<name>password)[ \t]+(?=\S)"
+        r"(?i)^[ \t]*[+-]?[ \t]*(?:(?:machine[ \t]+\S+|default)[ \t]+)?"
+        r"(?:login[ \t]+\S+[ \t]+)?(?P<name>password)[ \t]+(?=\S)"
     ),
+    # key-value calls: set("password", "..."), os.environ.setdefault("API_KEY", "...")
+    re.compile(r"(?i)[\"'](?!-)" + _MARKED_NAME + r"[\"']\s*,\s*"),  # not "--option"
 )
 _HERE_STRING = re.compile(r"""@(["'])[ \t]*$""")
 _REFERENCE_ONLY = re.compile(
@@ -152,36 +158,49 @@ def _indent(line: str) -> int:
 
 
 def _scan(text: str, quote: str | None, depth: int) -> tuple[str | None, int]:
-    """Open quote and bracket depth after ``text``, starting from the given state."""
+    """Open string and bracket depth after ``text``, starting from the given state.
+
+    String states: a quote ('"', "'", triple quotes, backtick; backslash escapes), 'V"' (C#
+    verbatim string: "" is a quote inside, no backslash escapes), 'H"' / "H'" (PowerShell
+    here-string: ends at a line starting with "@ or '@).
+    """
+    if quote is not None and quote.startswith("H"):
+        return (None if text.lstrip().startswith(quote[1] + "@") else quote), depth
     index = 0
     while index < len(text):
         char = text[index]
+        if quote == 'V"':
+            if text.startswith('""', index):
+                index += 2
+            else:
+                quote = None if char == '"' else quote
+                index += 1
+            continue
         if quote is not None:
             if char == "\\":
                 index += 2
-                continue
-            if text.startswith(quote, index):
+            elif text.startswith(quote, index):
                 index += len(quote)
                 quote = None
-                continue
-            index += 1
+            else:
+                index += 1
             continue
         if char == "#":
             break  # a comment: the rest of the line is no code
         previous = text[:index].rstrip()[-1:] if text[:index].strip() else ""
-        at_start = previous == "" or previous in _OPENERS
-        here = _HERE_STRING.match(text, index)
-        if here is not None and at_start:  # PowerShell here-string: ends at a line "@ / '@
-            return f"{here.group(1)}@", depth
-        prefix = _PREFIXED_QUOTE.match(text, index)
-        if prefix is not None and at_start:
-            index = prefix.end()  # r"...", f'...', rb"...": the quote follows the prefix
-        opener = next((q for q in _QUOTES if text.startswith(q, index)), None)
-        # A quote opens a string only where a value or argument can start (not "it's").
-        if opener is not None and (at_start or prefix is not None):
-            quote = opener
-            index += len(opener)
-            continue
+        # A string opens only where a value or argument can start (not in "it's").
+        if previous == "" or previous in _OPENERS:
+            here = _HERE_STRING.match(text, index)
+            if here is not None:
+                return "H" + here.group(1), depth
+            prefix = _PREFIXED_QUOTE.match(text, index)
+            start = prefix.end() if prefix is not None else index
+            opener = next((q for q in _QUOTES if text.startswith(q, start)), None)
+            if opener is not None:
+                verbatim = prefix is not None and "@" in prefix.group(0) and opener == '"'
+                quote = 'V"' if verbatim else opener
+                index = start + len(opener)
+                continue
         if char in "([{":
             depth += 1
         elif char in ")]}":
@@ -197,7 +216,9 @@ def _credential_match(body: str) -> re.Match[str] | None:
     for match in sorted(candidates, key=lambda m: m.start()):
         name = match.group("name")
         last = list(_MARKER.finditer(name))[-1]
-        if not _METADATA_SUFFIX.match(name[last.end() :]):
+        suffix = name[last.end() :]
+        tokens = last.group(0).upper() == "TOKEN" and _TOKEN_COUNT_SUFFIX.match(suffix)
+        if not (_METADATA_SUFFIX.match(suffix) or tokens):
             return match
     return None
 
