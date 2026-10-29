@@ -14,7 +14,9 @@ same two numbers. They are interpreted strictly:
                     recorded by the user (``ollama ps``/``nvidia-smi``/server log on the GPU PC).
 * ``NOT_LOADED`` / ``WRONG_DIGEST`` / ``PROFILE_MISMATCH`` / ``CONTENDED`` (other models loaded).
 
-The primary profile measures only on ``GPU_FULL`` or ``GPU_FULL_ATTESTED``.
+The primary profile measures only on ``GPU_FULL`` or ``GPU_FULL_ATTESTED``. The separate
+hybrid profile (own campaigns only, explicit user approval) measures only on ``HYBRID`` with a
+plausible size, so the reported GPU share covers the weights (``hybrid_proven``).
 """
 
 from __future__ import annotations
@@ -79,6 +81,19 @@ def residency(
     return Residency("GPU_FULL", detail)
 
 
+def hybrid_proven(found: Residency) -> bool:
+    """Hybrid profile: the expected digest alone with the profile's context, partly on the GPU.
+
+    ``size`` must cover the model file (as for ``GPU_FULL``); a model that fits the GPU
+    completely is not a hybrid case and belongs to the GPU profiles.
+    """
+    if found.status != "HYBRID" or not found.detail.get("gpu_share"):
+        return False
+    size = found.detail["loaded"][0].get("size")  # HYBRID implies the model is loaded alone
+    file_size = found.detail.get("file_size")
+    return not file_size or (isinstance(size, int) and size >= PLAUSIBLE_SHARE * file_size)
+
+
 def _brief(model: dict[str, Any]) -> dict[str, Any]:
     keys = ("name", "digest", "size", "size_vram", "context_length", "expires_at", "runner")
     return {k: model.get(k) for k in keys}
@@ -114,11 +129,12 @@ def prepare(
     think: bool | str | None,
     keep_alive: str,
     attested_ctx: tuple[int, ...] = (),
+    accept: Callable[[Residency], bool] = lambda found: found.proven,
     clock: Callable[[], float] = time.monotonic,
     sleep: Callable[[float], None] = time.sleep,
     log: Callable[[str], None] = lambda _text: None,
 ) -> Prepared:
-    """Try the context sizes in order; the first one with proven residency after warm-up wins.
+    """Try the context sizes in order; the first one ``accept``-ed after warm-up wins.
 
     Load and warm-up times are recorded here and never mixed into measured inference times.
     """
@@ -153,7 +169,7 @@ def prepare(
         attempt["after_preload"] = {"status": after_load.status, **after_load.detail}
         result.status = after_load.status
         log(f"{model}: num_ctx={num_ctx} after load: {after_load.status}")
-        if not after_load.proven:
+        if not accept(after_load):
             continue
         started = clock()
         try:
@@ -183,7 +199,7 @@ def prepare(
         )
         attempt["after_warmup"] = {"status": after_warm.status, **after_warm.detail}
         result.status = after_warm.status
-        if after_warm.proven:
+        if accept(after_warm):
             result.ok, result.num_ctx = True, num_ctx
             return result
     unload_all(client, sleep)

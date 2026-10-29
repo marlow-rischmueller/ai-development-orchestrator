@@ -18,7 +18,7 @@ import secrets
 import statistics
 from typing import Any
 
-from aidobench.campaign import Runner, model_key
+from aidobench.campaign import OTHER_MODE, Runner, model_key
 from aidobench.store import dump
 
 ANSWERED = ("SCORED", "TRUNCATED", "PENDING_SANDBOX")
@@ -169,8 +169,8 @@ def aido_profile(metrics: Any) -> str | None:
 
     ``num_predict`` is only an output cap and is not compared.
     """
-    if not isinstance(metrics, dict):
-        return None
+    if not isinstance(metrics, dict) or metrics.get("hybrid"):
+        return None  # hybrid measurements never stand for an AIDO profile
     options = metrics.get("options") or {}
     think = metrics.get("think")
     sampling = (options.get("temperature"), options.get("top_p"))
@@ -183,6 +183,8 @@ def aido_profile(metrics: Any) -> str | None:
 
 
 def export(runner: Runner) -> dict[str, Any]:
+    if runner.hybrid:
+        raise ValueError("hybrid campaigns are no evidence for AIDO profiles (no export)")
     store, base = runner.store, runner.base
     codes: dict[str, str] = {}
     if store.exists(f"{base}/private/blind"):
@@ -195,6 +197,8 @@ def export(runner: Runner) -> dict[str, Any]:
         task = runner.tasks[task_id]
         if verdict.get("status") == "OTHER_TASK_VERSION":
             continue  # measured with another version of the task: never certified for this one
+        if verdict.get("status") in OTHER_MODE:
+            continue  # consumed by a hybrid measurement: no GPU result for this task
         if task.kind == "control" and verdict.get("status") not in ANSWERED:
             continue
         key = (f"{model['tag']}@{model['digest']}", task.role, task.difficulty, verdict["profile"])

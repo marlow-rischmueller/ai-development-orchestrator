@@ -117,3 +117,27 @@ Harness-Digest; ein geänderter Harness verweigert die Fortsetzung), `environmen
 `summaries/`. Rohdateien werden nur neu angelegt, nie überschrieben. Fällt die Freigabe nach
 einer Antwort aus, landen Dateien im lokalen Spool und werden mit `campaign sync`
 SHA-256-geprüft übertragen.
+
+## 7. Hybrid-Kurztest – Profil H (Nachtrag 30.10.2026, vor dem ersten Hybridaufruf)
+
+Nur auf ausdrückliche Nutzerfreigabe (erteilt 29.10.2026 für einen Kurztest mit je einer
+einfachen Aufgabe) und **nur in eigenen Kampagnen** (`campaign init --hybrid --models …
+--tasks …`, `plan.json` mit `"kind": "hybrid"`). Nie mit A/B vermischt.
+
+- **Profil H:** `num_ctx 16384` (einziger Versuch), sonst wie A (`temperature 0.2`,
+  `top_p 0.9`, Denken aus, `seed`, `num_predict`). Nur die genannten Modelle und Aufgaben,
+  keine Stufenlogik, keine Umlegung.
+- **Gate:** gemessen wird nur bei `HYBRID` – genau der erwartete Digest allein geladen, Kontext
+  = Profil, `0 < size_vram < size` und `size` ≥ 90 % der Modelldatei (sonst wäre der Anteil
+  bedeutungslos). Passt das Modell ganz auf die GPU (`GPU_FULL`/`GPU_FULL_ATTESTED`), gehört es
+  in A/B und wird in H nicht gemessen (`HYBRID_NOT_ELIGIBLE`). Ein nur per Nutzerbestätigung
+  belegbarer Hybridzustand (gemma4-Familie, `/api/ps` zu klein) ist nicht messbar.
+- **Aufzeichnung:** `metrics.json` mit `hybrid: true` und `gpu_share` (`size_vram/size` direkt
+  vor dem Aufruf), `verdict.json` mit `hybrid: true`, GPU-Datei `gpu/<modell>/H.json`.
+- **Einmal-Regel:** gilt profilübergreifend. `init` verweigert bereits gemessene Aufgaben. In
+  GPU-Kampagnen erscheint eine in H gemessene Aufgabe als `HYBRID_MEASURED` (kein Ergebnis,
+  kein Aufruf, Stufe bleibt offen, nicht im Export); umgekehrt in Hybrid-Kampagnen
+  `GPU_MEASURED`.
+- **Auswertung:** eigener Bericht („Hybrid-Kurztest“) mit Dauer, Ladezeit, Token/s,
+  GPU-Anteil und objektivem Ergebnis. `campaign export` verweigert Hybrid-Kampagnen; Hybrid-
+  Fälle stehen nie für ein AIDO-Profil (`aido_profile = None`). Blinde Pakete sind möglich.

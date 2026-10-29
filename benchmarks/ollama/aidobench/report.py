@@ -2,8 +2,10 @@
 
 Cell labels: PROVISIONAL_PASS / PROVISIONAL_FAIL (objective check only - a final PASS/FAIL
 needs both blind evaluations), PENDING_SANDBOX, INFRA_BLOCKED, TIMEOUT, INTERRUPTED,
-NOT_RUN_ADAPTIVE, NOT_RUN_INFRA, GPU_NOT_ELIGIBLE, NOT_RUN_YET. The public variant contains
-no paths, prompts, answers or addresses.
+NOT_RUN_ADAPTIVE, NOT_RUN_INFRA, GPU_NOT_ELIGIBLE, NOT_RUN_YET; HYBRID_MEASURED / GPU_MEASURED
+for tasks consumed in the other mode. Hybrid campaigns get their own report (``hybrid_markdown``),
+never mixed with the GPU profiles. The public variant contains no paths, prompts, answers or
+addresses.
 """
 
 from __future__ import annotations
@@ -11,7 +13,15 @@ from __future__ import annotations
 import statistics
 from typing import Any
 
-from aidobench.campaign import ROLE_ORDER, STAGES, Runner, decide
+from aidobench.campaign import (
+    HYBRID_PROFILE,
+    OTHER_MODE,
+    PROFILES,
+    ROLE_ORDER,
+    STAGES,
+    Runner,
+    decide,
+)
 
 ROLE_DE = {"planner": "Planer", "reviewer": "Reviewer", "worker": "Worker"}
 STAGE_DE = {"easy": "einfach", "medium": "mittel", "hard": "schwer"}
@@ -28,6 +38,8 @@ def task_label(runner: Runner, model: dict[str, Any], task_id: str, profile: str
     case = runner.case_state(model, task_id)
     if case["status"] != "NOT_RUN":
         return _label(case)
+    if runner.hybrid:  # selected tasks only, no stage rule
+        return "HYBRID_NOT_ELIGIBLE" if runner.ineligible(model, profile) else "NOT_RUN_YET"
     if runner.ineligible(model, profile):
         return "GPU_NOT_ELIGIBLE"
     task = runner.tasks[task_id]
@@ -83,7 +95,7 @@ def matrix(runner: Runner) -> list[dict[str, Any]]:
                 label += " (umgelegt)"
             row["cells"].setdefault(key, []).append(f"{task.id}: {label}")
             case = runner.case_state(model, task.id)
-            if case["status"] != "NOT_RUN":
+            if case["status"] not in ("NOT_RUN", *OTHER_MODE):  # a hybrid call is no GPU call
                 row["calls"] += 1
             if case.get("status") in ("SCORED", "TRUNCATED", "PENDING_SANDBOX") and isinstance(
                 case.get("wall_seconds"), int | float
@@ -93,7 +105,97 @@ def matrix(runner: Runner) -> list[dict[str, Any]]:
     return rows
 
 
+def _number(value: Any, digits: int = 1) -> str:
+    return f"{value:.{digits}f}" if isinstance(value, int | float) else "unbekannt"
+
+
+def hybrid_rows(runner: Runner) -> list[dict[str, Any]]:
+    """One row per model x selected task of a hybrid campaign, values from stored files."""
+    rows = []
+    for model in runner.plan["models"]:
+        if model.get("state") != "READY":
+            rows.append({"model": model["tag"], "state": model.get("state")})
+            continue
+        gpu = runner.gpu_state(model, HYBRID_PROFILE) or {}
+        chosen = next(
+            (a for a in gpu.get("attempts") or [] if a.get("num_ctx") == gpu.get("num_ctx")), {}
+        )
+        for task_id in sorted(runner.tasks):
+            case = runner.case_state(model, task_id)
+            metrics: dict[str, Any] = {}
+            if case.get("status") not in ("NOT_RUN", *OTHER_MODE):
+                found = runner.store.read_json(
+                    f"{runner.actual_case_rel(model, task_id)}/metrics.json"
+                )
+                metrics = found if isinstance(found, dict) else {}
+            timings = metrics.get("timings") or {}
+            rows.append(
+                {
+                    "model": model["tag"],
+                    "digest": (model.get("digest") or "")[:12],
+                    "state": model.get("state"),
+                    "task": task_id,
+                    "label": task_label(runner, model, task_id, HYBRID_PROFILE),
+                    "gpu_status": gpu.get("status", "NOT_CHECKED"),
+                    "gpu_share": metrics.get("gpu_share"),
+                    "num_ctx": metrics.get("num_ctx") or gpu.get("num_ctx"),
+                    "load_seconds": chosen.get("preload_seconds"),
+                    "warmup_seconds": chosen.get("warmup_seconds"),
+                    "wall_seconds": metrics.get("wall_seconds"),
+                    "server_seconds": timings.get("total_seconds"),
+                    "prompt_tokens": timings.get("prompt_tokens"),
+                    "prompt_tps": timings.get("prompt_tokens_per_second"),
+                    "output_tokens": timings.get("output_tokens"),
+                    "tps": timings.get("tokens_per_second"),
+                    "done_reason": metrics.get("done_reason"),
+                }
+            )
+    return rows
+
+
+def hybrid_markdown(runner: Runner, *, public: bool) -> str:
+    plan = runner.plan
+    spec = PROFILES[HYBRID_PROFILE]
+    lines = [
+        "# Hybrid-Kurztest (CPU+GPU) – getrennt von den GPU-Profilen",
+        "",
+        f"Kampagne `{plan['campaign']}` · Protokoll {plan['protocol_version']} · Harness "
+        f"`{plan['harness_digest'][:12]}` · Plan erstellt {plan['created_at']}",
+        "",
+        f"Profil H: num_ctx {spec['ctx_ladder']}, Sampling {spec['sampling']}, Denken aus "
+        "(wie A). Gemessen nur, wenn das Modell allein und teilweise auf der CPU geladen war; "
+        "GPU-Anteil = `size_vram/size` laut `/api/ps` direkt vor dem Aufruf. Einzelmessung, "
+        "kein Eignungsnachweis, kein Export nach AIDO; nicht mit A/B vergleichbar ohne "
+        "diesen Hinweis.",
+        "",
+        "| Modell | Digest | Aufgabe | Ergebnis | GPU-Status | GPU-Anteil | num_ctx | "
+        "Laden s | Warm-up s | Wandzeit s | Serverzeit s | Prompt-Token (tok/s) | "
+        "Ausgabe-Token | Token/s | Ende |",
+        "|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|",
+    ]
+    for row in hybrid_rows(runner):
+        if "task" not in row:
+            lines.append(f"| `{row['model']}` | – | – | {row['state']} |" + " – |" * 11)
+            continue
+        share = row["gpu_share"]
+        lines.append(
+            f"| `{row['model']}` | `{row['digest']}` | {row['task']} | {row['label']} | "
+            f"{row['gpu_status']} | "
+            f"{f'{share:.0%}' if isinstance(share, int | float) else 'unbekannt'} | "
+            f"{row['num_ctx'] or '–'} | {_number(row['load_seconds'])} | "
+            f"{_number(row['warmup_seconds'])} | {_number(row['wall_seconds'])} | "
+            f"{_number(row['server_seconds'])} | {row['prompt_tokens'] or 'unbekannt'} "
+            f"({_number(row['prompt_tps'])}) | {row['output_tokens'] or 'unbekannt'} | "
+            f"{_number(row['tps'])} | {row['done_reason'] or '–'} |"
+        )
+    if not public:
+        lines += ["", "## Ablage", "", f"Ergebnisordner: `{runner.store.root}`"]
+    return "\n".join(lines) + "\n"
+
+
 def markdown(runner: Runner, *, public: bool) -> str:
+    if runner.hybrid:
+        return hybrid_markdown(runner, public=public)
     rows = matrix(runner)
     plan = runner.plan
     lines = [
@@ -219,7 +321,7 @@ def current_status(runner: Runner) -> str:
         "- `PROVISIONAL_*` heißt: nur objektive Prüfung einer Einzelmessung; endgültig erst mit "
         "den blinden Bewertungen von Claude und Codex.",
         "",
-        "## Fortschritt je Modell (20 Aufgaben je Modell)",
+        f"## Fortschritt je Modell ({len(runner.tasks)} Aufgaben je Modell)",
         "",
         "| Modell | Zustand | beantwortet | objektiv bewertet | Infra/Zeitlimit | offen | "
         "nicht ausgeführt (Grund) |",

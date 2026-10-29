@@ -115,7 +115,23 @@ Modell laden (`ollama run <tag> --keepalive 10m "hi"`), `ollama ps` (PROCESSOR =
 `nvidia-smi` und im Serverlog „offloaded N/N layers to GPU“ prüfen; nur bei vollständiger
 GPU-Auslagerung den Digest mit den geprüften Kontextgrößen in `gpu_attestations` eintragen
 (`{"<sha256>": [16384, 32768]}`) und den Läufer neu starten. Hybridmessungen nur nach
-ausdrücklicher Freigabe und getrennt.
+ausdrücklicher Freigabe und getrennt (§4.6).
+
+### 4.6 Hybrid-Kurztest (nur nach ausdrücklicher Freigabe)
+
+Eigene Kampagne mit Profil H ([Protokoll §7](BENCHMARK_PROTOCOL.md)); nur genannte Modelle
+und Aufgaben, gemessen nur bei teilweiser CPU-Auslagerung:
+
+```powershell
+python -m aidobench campaign init --id hybrid-<datum> --config $cfg --hybrid `
+  --models "<tag>" --tasks "P-E1-csv-export"
+```
+
+Start/Stopp wie §4.3; `campaign status` zeigt den eigenen Hybridbericht (GPU-Anteil, Dauer,
+Token/s). `campaign export` ist für Hybrid-Kampagnen gesperrt. Die Aufgabe ist danach für
+diese Modellversion verbraucht (GPU-Kampagnen zeigen sie als `HYBRID_MEASURED`). Status und
+Export **älterer** GPU-Kampagnen nach einem Hybridlauf nur mit einer Harness ab Profil H
+erzeugen (ältere Stände kennen die Trennung nicht).
 
 ### 4.5 Bewertung und Übernahme in AIDO
 

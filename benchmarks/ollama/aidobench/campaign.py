@@ -37,7 +37,7 @@ from pathlib import Path
 from typing import Any
 
 from aidobench import SUITE_VERSION
-from aidobench.gpu import Prepared, prepare, residency
+from aidobench.gpu import Prepared, Residency, hybrid_proven, prepare, residency
 from aidobench.ollama_client import (
     OllamaClient,
     OllamaError,
@@ -75,7 +75,22 @@ PROFILES: dict[str, dict[str, Any]] = {
         "num_predict": 24576,
         "think": "on",
     },
+    # Only in hybrid campaigns (``campaign init --hybrid``; explicit user approval): settings
+    # as A, but measured only when part of the model runs on the CPU. Never mixed with A/B.
+    "H": {
+        "label": "H - Hybrid CPU/GPU (getrennt ausgewiesen, Einstellungen wie A)",
+        "ctx_ladder": [16384],
+        "sampling": {"temperature": 0.2, "top_p": 0.9},
+        "num_predict": 12288,
+        "think": "off",
+        "hybrid": True,
+    },
 }
+HYBRID_PROFILE = "H"
+# Ledger cases measured in the other mode (GPU vs. hybrid): consumed, never shown as a result.
+HYBRID_MEASURED = "HYBRID_MEASURED"
+GPU_MEASURED = "GPU_MEASURED"
+OTHER_MODE = (HYBRID_MEASURED, GPU_MEASURED)
 
 # The two tasks of every role x difficulty (and the two reviewer controls). Even-indexed
 # models measure the first of each pair in A, odd-indexed ones in B.
@@ -189,13 +204,25 @@ def build_plan(
     include_new: bool,
     hardware_note: str,
     git_commit: str,
+    hybrid_tasks: list[str] | None = None,
 ) -> tuple[dict[str, Any], dict[str, Any]]:
-    """(plan, environment) from the live inventory; nothing is generated."""
+    """(plan, environment) from the live inventory; nothing is generated.
+
+    With ``hybrid_tasks`` the plan is a separate hybrid campaign: only the named models and
+    tasks, all in profile H, no adaptive stages and no other models.
+    """
     tasks = load_tasks()
     ids = {t.id for t in tasks}
     paired = [i for pair in PAIRS for i in pair]
     if sorted(paired) != sorted(ids):
         raise ValueError("task pairs do not cover the suite exactly once")
+    if hybrid_tasks is not None:
+        unknown = sorted(set(hybrid_tasks) - ids)
+        if unknown or not hybrid_tasks or not models or include_new:
+            raise ValueError(
+                "a hybrid campaign needs known --tasks, explicit --models and no --include-new"
+                + (f" (unknown: {', '.join(unknown)})" if unknown else "")
+            )
     inventory = {str(m.get("name") or m.get("model")): m for m in client.models()}
     names = list(models)
     if include_new:
@@ -222,10 +249,15 @@ def build_plan(
                 ),
                 state="CLOUD_REFUSED" if is_cloud_model(entry, show) else "READY",
             )
-            record["assignment"] = assignment(record["index"])
+            record["assignment"] = (
+                assignment(record["index"])
+                if hybrid_tasks is None
+                else dict.fromkeys(sorted(set(hybrid_tasks)), HYBRID_PROFILE)
+            )
         entries.append(record)
     plan = {
         "campaign": campaign_id,
+        "kind": "gpu" if hybrid_tasks is None else "hybrid",
         "protocol_version": PROTOCOL_VERSION,
         "created_at": _now(),
         "suite_version": SUITE_VERSION,
@@ -246,6 +278,20 @@ def build_plan(
         "order": "pass 1: easy (A, B) for every model; pass 2: medium (B, A), hard (A, B)",
         "models": entries,
     }
+    if hybrid_tasks is not None:
+        plan.update(
+            profiles={HYBRID_PROFILE: PROFILES[HYBRID_PROFILE]},
+            hybrid_tasks=sorted(set(hybrid_tasks)),
+            adaptive_rules=[
+                "Hybrid-Kurztest: nur die ausgewählten Aufgaben je Modell, keine Stufenlogik.",
+                "Gemessen wird nur, wenn das Modell allein, mit dem Profilkontext und teilweise "
+                "auf der CPU geladen ist (HYBRID); passt es ganz auf die GPU, gehört es in die "
+                "GPU-Profile und wird hier nicht gemessen.",
+                "Die Einmal-Regel gilt profilübergreifend: die Aufgabe ist danach für diese "
+                "Modellversion verbraucht und erscheint in GPU-Kampagnen als HYBRID_MEASURED.",
+            ],
+            order="per model: the selected tasks in profile H",
+        )
     environment = {
         "at": _now(),
         "ollama_version": client.version(),
@@ -297,6 +343,16 @@ class Runner:
         self.tasks = {t.id: t for t in load_tasks()}
         self.cid = str(self.plan["campaign"])
         self.base = f"campaigns/{self.cid}"
+        self.hybrid = self.plan.get("kind") == "hybrid"
+        if self.hybrid:  # only the selected tasks exist for a hybrid campaign
+            selected = set(self.plan.get("hybrid_tasks") or [])
+            self.tasks = {k: v for k, v in self.tasks.items() if k in selected}
+
+    def accept(self, profile: str) -> Callable[[Residency], bool]:
+        """Residency that allows a measurement: proven GPU, or hybrid in profile H only."""
+        if PROFILES[profile].get("hybrid"):
+            return hybrid_proven
+        return lambda found: found.proven
 
     # --- state files ----------------------------------------------------------------------
 
@@ -359,6 +415,8 @@ class Runner:
 
     def effective_profile(self, model: dict[str, Any], task_id: str) -> str:
         planned = str(model["assignment"][task_id])
+        if self.hybrid:  # never moved to a GPU profile
+            return planned
         other = "B" if planned == "A" else "A"
         if self.ineligible(model, planned) and not self.ineligible(model, other):
             return other
@@ -386,6 +444,12 @@ class Runner:
         if self.other_task_version(model, task_id):
             # Never reused for this plan (and never sent again: the claim stays).
             return {"status": "OTHER_TASK_VERSION", "passed": None, "case": rel}
+        claim = self.store.claim_of(model["digest"], task_id)
+        if isinstance(claim, dict):
+            hybrid_case = bool(PROFILES.get(str(claim.get("profile")), {}).get("hybrid"))
+            if hybrid_case != self.hybrid:  # GPU and hybrid results are never mixed
+                status = HYBRID_MEASURED if hybrid_case else GPU_MEASURED
+                return {"status": status, "passed": None, "case": rel}
         found = self.store.read_json(f"{rel}/verdict.json")
         return found if isinstance(found, dict) else None
 
@@ -444,6 +508,11 @@ class Runner:
         return 0
 
     def passes(self) -> None:
+        if self.hybrid:  # only the selected tasks, no stage rule
+            for model in self.models():
+                for stage in STAGES:
+                    self.run_stage(model, HYBRID_PROFILE, stage)
+            return
         for model in self.models():
             for profile in ("A", "B", "A", "B"):  # repeat picks up re-assigned tasks
                 self.run_stage(model, profile, "easy")
@@ -508,7 +577,11 @@ class Runner:
                         raise
 
     def ensure_loaded(self, model: dict[str, Any], profile: str) -> bool:
-        """True when the model runs with the profile, alone and proven on the GPU."""
+        """True when the model runs with the profile, alone and proven on the GPU.
+
+        Profile H instead requires a proven hybrid placement (``gpu.hybrid_proven``).
+        """
+        accept = self.accept(profile)
         same = self.loaded.tag == model["tag"] and self.loaded.profile == profile
         if same and self.loaded.num_ctx:
             check = residency(
@@ -518,7 +591,7 @@ class Runner:
                 file_size=model.get("file_size"),
                 attested_ctx=tuple(self.attestations.get(model["digest"], [])),
             )
-            if check.proven:
+            if accept(check):
                 return True
             self.log(f"{model['tag']}/{profile}: residency lost ({check.status}); reloading")
         self.status("preparing_model", model=model["tag"], profile=profile)
@@ -533,9 +606,16 @@ class Runner:
             think=think,
             keep_alive=KEEP_ALIVE,
             attested_ctx=tuple(self.attestations.get(model["digest"], [])),
+            accept=accept,
             clock=self.clock,
             sleep=self.sleep,
             log=self.log,
+        )
+        hybrid = bool(PROFILES[profile].get("hybrid"))
+        # Final only when every context size was tried and none is acceptable for the
+        # profile (for H also: the model fits the GPU completely, so it is no hybrid case).
+        final_states = ("HYBRID", "UNVERIFIABLE", "LOAD_FAILED") + (
+            ("GPU_FULL", "GPU_FULL_ATTESTED") if hybrid else ()
         )
         record = {
             "model": model["tag"],
@@ -545,9 +625,8 @@ class Runner:
             "ok": prepared.ok,
             "num_ctx": prepared.num_ctx,
             "status": prepared.status,
-            # Final only when every context size was tried and none is proven on the GPU.
-            "final": not prepared.ok
-            and prepared.status in ("HYBRID", "UNVERIFIABLE", "LOAD_FAILED"),
+            "hybrid": hybrid,
+            "final": not prepared.ok and prepared.status in final_states,
             "attempts": prepared.attempts,
         }
         key = model_key(model["tag"], model["digest"])
@@ -580,7 +659,7 @@ class Runner:
             file_size=model.get("file_size"),
             attested_ctx=tuple(self.attestations.get(model["digest"], [])),
         )
-        if not check.proven:  # the last check before sending decides; nothing is claimed
+        if not self.accept(profile)(check):  # the last check before sending decides
             self.log(f"{model['tag']}/{profile}: {check.status} right before {task.id}; reload")
             self.loaded = Loaded()
             return
@@ -612,6 +691,7 @@ class Runner:
             "stage": task.difficulty,
             "kind": task.kind,
             "profile": profile,
+            "hybrid": bool(PROFILES[profile].get("hybrid")),
             "relocated": profile != model["assignment"][task.id],
             "model": model["tag"],
             "digest": model["digest"],
@@ -621,6 +701,9 @@ class Runner:
             "num_ctx": num_ctx,
             "options": options,
             "think": think,
+            "hybrid": verdict["hybrid"],
+            # Share of the model in GPU memory per /api/ps right before sending (size_vram/size).
+            "gpu_share": check.detail.get("gpu_share"),
             "gpu_record": self.loaded.gpu_record,
             "residency_before": residency(
                 before,

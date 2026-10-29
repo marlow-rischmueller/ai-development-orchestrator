@@ -441,14 +441,36 @@ def cmd_campaign(args: argparse.Namespace) -> int:
         if store.exists(f"{base}/plan.json"):
             print(f"campaign {args.id} exists; its plan is frozen", file=sys.stderr)
             return 1
-        plan, environment = build_plan(
-            client,
-            args.id,
-            [m for m in (args.models or "").split(",") if m],
-            include_new=args.include_new,
-            hardware_note=args.hardware_note or config.get("hardware_note", ""),
-            git_commit=_git_commit(),
-        )
+        hybrid_tasks = None
+        if args.hybrid:
+            hybrid_tasks = [t for t in (args.tasks or "").split(",") if t]
+        elif args.tasks:
+            print("--tasks is only valid with --hybrid", file=sys.stderr)
+            return 2
+        try:
+            plan, environment = build_plan(
+                client,
+                args.id,
+                [m for m in (args.models or "").split(",") if m],
+                include_new=args.include_new,
+                hardware_note=args.hardware_note or config.get("hardware_note", ""),
+                git_commit=_git_commit(),
+                hybrid_tasks=hybrid_tasks,
+            )
+        except ValueError as exc:
+            print(f"refusing: {exc}", file=sys.stderr)
+            return 2
+        if hybrid_tasks is not None:  # the one-shot rule: nothing already measured
+            used = [
+                f"{m['tag']}/{t}"
+                for m in plan["models"]
+                if m.get("state") == "READY"
+                for t in plan["hybrid_tasks"]
+                if store.claim_of(m["digest"], t) is not None
+            ]
+            if used:
+                print(f"refusing: already measured: {', '.join(used)}", file=sys.stderr)
+                return 2
         store.put(f"{base}/plan.json", dump(plan))
         store.put(f"{base}/environment.json", dump(environment))
         for model in plan["models"]:
@@ -494,7 +516,11 @@ def cmd_campaign(args: argparse.Namespace) -> int:
         elif args.action == "handoff":
             print(_dump({"written": review.handoff(runner)}))
         else:
-            data = review.export(runner)
+            try:
+                data = review.export(runner)
+            except ValueError as exc:
+                print(f"refusing: {exc}", file=sys.stderr)
+                return 2
             if args.out:
                 Path(args.out).write_text(_dump(data), encoding="utf-8", newline="\n")
             print(_dump({"assessments": len(data["assessments"])}))
@@ -540,6 +566,12 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--config")
     p.add_argument("--models", help="comma-separated tags in plan order (init)")
     p.add_argument("--include-new", action="store_true", help="add other local models (init)")
+    p.add_argument(
+        "--hybrid",
+        action="store_true",
+        help="init: separate hybrid (CPU+GPU) short test in profile H - explicit approval only",
+    )
+    p.add_argument("--tasks", help="hybrid init: comma-separated task ids")
     p.add_argument("--hardware-note")
     p.add_argument("--max-wait-minutes", type=float, default=360)
     p.add_argument("--public", help="write the data-poor status (no paths) to this file")

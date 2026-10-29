@@ -654,3 +654,122 @@ def test_records_spooled_outside_cases_are_recovered_but_derived_state_is_not(
     write_new(spool / "derived" / "campaigns" / "c" / "status.json", "{}")
     write_new(spool / "campaigns" / "c" / "runner.pid", "1")
     assert ResultStore(tmp_path / "r", spool).sync()["copied"] == ["campaigns/c/environment.json"]
+
+
+# --- hybrid short test (profile H, separate campaigns) ---------------------------------------
+
+
+def hybrid_models() -> dict[str, dict[str, Any]]:
+    # fake-even does not fit the GPU (80 % in VRAM); fake-odd fits completely.
+    return two_models(fake_even_7b={"vram": lambda ctx, size: size * 8 // 10})
+
+
+def init_hybrid(env: Any, fake: FakeOllama, cid: str = "h1", *extra: str) -> int:
+    models = ",".join(fake.models)
+    return env.cli(fake, "init", "--id", cid, "--models", models, "--hybrid", *extra)
+
+
+def test_a_hybrid_campaign_measures_only_the_selected_task_on_a_hybrid_placement(
+    env: Any, tmp_path: Path
+) -> None:
+    fake = FakeOllama(hybrid_models())
+    assert init_hybrid(env, fake, "h1", "--tasks", "P-E1-csv-export") == 0
+    store = env.store()
+    plan = store.read_json("campaigns/h1/plan.json")
+    assert plan["kind"] == "hybrid" and set(plan["profiles"]) == {"H"}
+    assert plan["models"][0]["assignment"] == {"P-E1-csv-export": "H"}
+    assert env.run(fake, "h1") == 0
+    # Only the hybrid model is measured, once, with A's settings at 16k.
+    assert fake.scored() == [("fake-even:7b", "P-E1-csv-export")]
+    sent = next(c for c in fake.chats if "format" in c)
+    assert sent["options"]["num_ctx"] == 16384 and sent["options"]["temperature"] == 0.2
+    even = campaign.model_key("fake-even:7b", DIGEST_A)
+    metrics = store.read_json(f"campaigns/h1/cases/{even}/P-E1-csv-export/metrics.json")
+    assert metrics["hybrid"] is True and metrics["gpu_share"] == 0.8
+    verdict = env.verdict(DIGEST_A, "fake-even:7b", "P-E1-csv-export", "h1")
+    assert verdict["profile"] == "H" and verdict["hybrid"] and verdict["status"] == "SCORED"
+    # A model that fits the GPU completely is no hybrid case and stays unmeasured.
+    odd = campaign.model_key("fake-odd:7b", DIGEST_B)
+    gpu = store.read_json(f"campaigns/h1/gpu/{odd}/H.json")
+    assert gpu["status"] == "GPU_FULL" and gpu["final"] and not gpu["ok"] and gpu["hybrid"]
+    assert env.cli(fake, "status", "--id", "h1", "--public", str(tmp_path / "h.md")) == 0
+    text = (tmp_path / "h.md").read_text(encoding="utf-8")
+    assert "Hybrid-Kurztest" in text and "80%" in text and "HYBRID_NOT_ELIGIBLE" in text
+    assert "## Planer" not in text  # never the GPU profile matrix
+    # Never evidence for an AIDO profile; blind packages are still possible.
+    assert env.cli(fake, "export", "--id", "h1", "--out", str(tmp_path / "x.json")) == 2
+    assert not (tmp_path / "x.json").exists()
+    assert env.cli(fake, "blind", "--id", "h1") == 0
+    assert len(store.list_dirs("campaigns/h1/blind")) == 1
+    # The task is used up for this model version: a second hybrid campaign refuses it.
+    assert init_hybrid(env, fake, "h2", "--tasks", "P-E1-csv-export") == 2
+    assert not store.exists("campaigns/h2/plan.json")
+
+
+def test_a_hybrid_case_never_appears_as_a_gpu_result(env: Any, tmp_path: Path) -> None:
+    fake = FakeOllama(hybrid_models())
+    init_hybrid(env, fake, "h1", "--tasks", "P-E1-csv-export")
+    env.run(fake, "h1")
+    fake.models["fake-even:7b"]["vram"] = lambda ctx, size: size  # now fits the GPU
+    env.init(fake, "c1")
+    assert env.run(fake, "c1") == 0
+    sent = fake.scored()
+    assert sent.count(("fake-even:7b", "P-E1-csv-export")) == 1  # never sent again
+    assert len(sent) == len(set(sent))
+    store = env.store()
+    plan = store.read_json("campaigns/c1/plan.json")
+    client = OllamaClient("http://192.0.2.10:11434", transport=fake)
+    gpu_runner = Runner(store, client, plan, log=lambda _t: None)
+    even = gpu_runner.models()[0]
+    assert gpu_runner.case_state(even, "P-E1-csv-export")["status"] == "HYBRID_MEASURED"
+    # The stage stays open instead of counting the hybrid answer.
+    decision, _ = decide(gpu_runner.stage_cases(even, "planner", "easy"))
+    assert decision == "undecided"
+    from aidobench.review import aido_profile, export
+
+    rows = [
+        a
+        for a in export(gpu_runner)["assessments"]
+        if a["model_version"].startswith("fake-even") and a["role"] == "planner"
+    ]
+    assert rows and all(a["source_campaigns"] == ["c1"] for a in rows)
+    assert sum(a["cases"] for a in rows if a["difficulty"] == "easy") == 1
+    metrics = store.read_json(
+        f"campaigns/h1/cases/{campaign.model_key('fake-even:7b', DIGEST_A)}"
+        "/P-E1-csv-export/metrics.json"
+    )
+    assert aido_profile(metrics) is None  # identical options, but hybrid
+    assert env.cli(fake, "status", "--id", "c1", "--public", str(tmp_path / "c.md")) == 0
+    assert "P-E1-csv-export: HYBRID_MEASURED" in (tmp_path / "c.md").read_text(encoding="utf-8")
+    # ... and a GPU result is never shown in a hybrid campaign.
+    hybrid_plan = store.read_json("campaigns/h1/plan.json")
+    hybrid_plan["hybrid_tasks"].append("P-E2-duration-days")
+    hybrid_runner = Runner(store, client, hybrid_plan, log=lambda _t: None)
+    found = hybrid_runner.case_state(hybrid_runner.models()[0], "P-E2-duration-days")
+    assert found["status"] == "GPU_MEASURED"
+
+
+def test_a_hybrid_campaign_needs_an_explicit_selection(env: Any) -> None:
+    fake = FakeOllama(hybrid_models())
+    assert init_hybrid(env, fake, "h1") == 2  # no tasks
+    assert init_hybrid(env, fake, "h1", "--tasks", "P-X9-unknown") == 2
+    assert init_hybrid(env, fake, "h1", "--tasks", "P-E1-csv-export", "--include-new") == 2
+    tasks_only = ("init", "--id", "h1", "--models", "fake-even:7b", "--tasks", "P-E1-csv-export")
+    assert env.cli(fake, *tasks_only) == 2
+    assert not env.store().exists("campaigns/h1/plan.json")
+
+
+def test_the_hybrid_gate_needs_a_plausible_partial_placement() -> None:
+    from aidobench.gpu import hybrid_proven
+
+    def found(size: int, vram: int, file_size: int = 5 * GB, **extra: Any) -> bool:
+        loaded = [{"digest": DIGEST_A, "size": size, "size_vram": vram, "context_length": 16384}]
+        loaded += extra.get("others", [])
+        return hybrid_proven(residency(loaded, digest=DIGEST_A, num_ctx=16384, file_size=file_size))
+
+    assert found(5 * GB, 4 * GB)
+    assert not found(5 * GB, 5 * GB)  # completely on the GPU: no hybrid case
+    assert not found(5 * GB, 0)  # nothing on the GPU
+    assert not found(GB, GB // 2)  # size does not cover the model file: share meaningless
+    other = {"digest": DIGEST_B, "size": GB, "size_vram": GB, "context_length": 4096}
+    assert not found(5 * GB, 4 * GB, others=[other])
