@@ -499,6 +499,12 @@ def cmd_campaign(args: argparse.Namespace) -> int:
                 Path(args.out).write_text(_dump(data), encoding="utf-8", newline="\n")
             print(_dump({"assessments": len(data["assessments"])}))
         return 0
+    if args.current:
+        text = report.current_status(runner)
+        runner.store.replace(f"{base}/AKTUELLER_STAND.md", text)
+        runner.store.replace("AKTUELLER_STAND.md", text)
+        print(f"AKTUELLER_STAND.md updated ({len(text)} characters)")
+        return 0
     text = report.markdown(runner, public=bool(args.public))
     if args.public:
         Path(args.public).write_text(text, encoding="utf-8", newline="\n")
@@ -537,6 +543,11 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--hardware-note")
     p.add_argument("--max-wait-minutes", type=float, default=360)
     p.add_argument("--public", help="write the data-poor status (no paths) to this file")
+    p.add_argument(
+        "--current",
+        action="store_true",
+        help="status: replace AKTUELLER_STAND.md in the results folder (text + tables)",
+    )
     p.add_argument("--confirm-model-calls", action="store_true")
     p.set_defaults(func=cmd_campaign)
     for name, func in (("score", cmd_score), ("blind", cmd_blind), ("aggregate", cmd_aggregate)):

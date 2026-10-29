@@ -150,3 +150,92 @@ def markdown(runner: Runner, *, public: bool) -> str:
     if not public:
         lines += ["## Ablage", "", f"Ergebnisordner: `{runner.store.root}`", ""]
     return "\n".join(lines) + "\n"
+
+
+DONE = ("PROVISIONAL_PASS", "PROVISIONAL_FAIL")
+BLOCKED = ("GPU_NOT_ELIGIBLE", "NOT_RUN_ADAPTIVE", "NOT_RUN_INFRA")
+OPEN_CALL = ("INFRA_BLOCKED", "TIMEOUT", "INTERRUPTED", "PENDING_SANDBOX")
+
+
+def progress(runner: Runner) -> dict[str, Any]:
+    """Counts per model: answered, objectively scored, open, not run (with reason)."""
+    out: dict[str, Any] = {"models": [], "totals": {}}
+    totals = {"answered": 0, "scored": 0, "pending": 0, "open": 0, "skipped": 0}
+    for model in runner.plan["models"]:
+        row: dict[str, Any] = {"model": model["tag"], "state": model.get("state")}
+        counts = dict.fromkeys(totals, 0)
+        reasons: dict[str, int] = {}
+        if model.get("state") == "READY":
+            for task in runner.tasks.values():
+                profile = runner.effective_profile(model, task.id)
+                label = task_label(runner, model, task.id, profile)
+                if label in DONE:
+                    counts["answered"] += 1
+                    counts["scored"] += 1
+                elif label == "PENDING_SANDBOX":
+                    counts["answered"] += 1  # answer stored, hidden tests not yet run
+                elif label in OPEN_CALL:
+                    counts["pending"] += 1
+                elif label == "NOT_RUN_YET":
+                    counts["open"] += 1
+                else:
+                    counts["skipped"] += 1
+                    reasons[label] = reasons.get(label, 0) + 1
+        row.update(counts, reasons=reasons)
+        for key in totals:
+            totals[key] += counts[key]
+        out["models"].append(row)
+    out["totals"] = totals
+    return out
+
+
+def current_status(runner: Runner) -> str:
+    """Human-readable current state (text + tables) for the results folder, not for Git."""
+    state = runner.store.read_json(f"{runner.base}/status.json") or {}
+    info = progress(runner)
+    totals = info["totals"]
+    lines = [
+        "# Aktueller Stand – Ollama-Benchmark",
+        "",
+        f"Erzeugt: {_now()} (UTC) · Kampagne `{runner.cid}` · wird regelmäßig ersetzt.",
+        "",
+        "## Kurz",
+        "",
+        f"- Läufer: **{state.get('state', 'unbekannt')}**"
+        + (
+            f", gerade `{state.get('model')}` / Profil {state.get('profile')}"
+            if state.get("model")
+            else ""
+        )
+        + (f" / `{state.get('task')}`" if state.get("task") else "")
+        + f" (Stand {state.get('updated_at', '?')}).",
+        f"- Beantwortete Aufgaben: **{totals['answered']}**, davon objektiv bewertet "
+        f"{totals['scored']}; Worker-Antworten ohne Testausführung (Sandbox blockiert) zählen "
+        "als beantwortet, aber unbewertet.",
+        f"- Aufgaben ohne Ergebnis wegen Infrastruktur/Zeitlimit: {totals['pending']}.",
+        f"- Noch offen (werden in diesem Lauf noch versucht): **{totals['open']}**.",
+        f"- Nicht ausgeführt (GPU-Nachweis fehlt, adaptiv gestoppt oder Vorstufe offen): "
+        f"{totals['skipped']}.",
+        "- `PROVISIONAL_*` heißt: nur objektive Prüfung einer Einzelmessung; endgültig erst mit "
+        "den blinden Bewertungen von Claude und Codex.",
+        "",
+        "## Fortschritt je Modell (20 Aufgaben je Modell)",
+        "",
+        "| Modell | Zustand | beantwortet | objektiv bewertet | Infra/Zeitlimit | offen | "
+        "nicht ausgeführt (Grund) |",
+        "|---|---|---|---|---|---|---|",
+    ]
+    for row in info["models"]:
+        reasons = ", ".join(f"{k} ×{v}" for k, v in sorted(row["reasons"].items())) or "–"
+        lines.append(
+            f"| `{row['model']}` | {row['state']} | {row['answered']} | {row['scored']} | "
+            f"{row['pending']} | {row['open']} | {row['skipped']} ({reasons}) |"
+        )
+    detail = markdown(runner, public=False).split("\n", 2)[2]
+    return "\n".join(lines) + "\n\n" + detail
+
+
+def _now() -> str:
+    import datetime as dt
+
+    return dt.datetime.now(dt.UTC).isoformat(timespec="seconds")
