@@ -140,16 +140,16 @@ _SPACED_CREDENTIAL = (
     ),
     # key-value calls: set("password", "..."), os.environ.setdefault("API_KEY", "...")
     re.compile(r"(?i)[\"'](?!-)" + _MARKED_NAME + r"[\"']\s*,\s*"),  # not "--option"
-    # configuration entries: <add key="ClearTextPassword" value="..."/>, name="token" value=
-    re.compile(r"(?i)\b(?:key|name)\s*=\s*[\"']" + _MARKED_NAME + r"[\"']\s*"),
-    # attributes of a credential-named tag: <password value="..."/>, <apiToken id="1" v="..">
-    re.compile(r"(?i)<" + _MARKED_NAME.replace("_.-", "_.:-") + r"(?=\s)"),
 )
-# XML elements: <password>...</password>, <apiToken>...</apiToken> (also across lines)
-_XML_ELEMENT = re.compile(
-    r"(?i)<(?P<name>[A-Za-z0-9_.:-]*(?:PASSWORD|PASSWD|PWD|PASSPHRASE|SECRET|TOKEN|API[_-]?KEY|"
-    r"PRIVATE[_-]?KEY|CREDENTIALS?|ACCESS[_-]?KEY|AUTH[_-]?KEY)[A-Za-z0-9_.:-]*)(?=(?:\s[^<>]*)?(?<!/)>)"
+# XML: any start tag - also across lines and in any attribute order - whose name or one of
+# whose attribute values is a credential name (<password>, key="ClearTextPassword"). Its
+# attributes go, and for a credential-named element everything up to the closing tag.
+_XML_TAG = re.compile(
+    # not right after an identifier: List<Token> / Promise<AccessToken> are generic types
+    r"(?<![A-Za-z0-9_$])<(?P<tag>[A-Za-z_][A-Za-z0-9_.:-]*)(?P<attrs>(?:\s[^<>]*?)?)(?P<close>/?)>",
+    re.DOTALL,
 )
+_XML_ATTR_VALUE = re.compile(r"""=\s*(["'])(?P<value>[^"'<>]*)\1""")
 _YAML_PROPERTIES = re.compile(r"^(?:[&!][^\s]*\s*)+")
 _HERE_STRING = re.compile(r"""@(["'])[ \t]*$""")
 _REFERENCE_ONLY = re.compile(
@@ -228,17 +228,50 @@ def _scan(text: str, quote: str | None, depth: int) -> tuple[str | None, int]:
     return quote, depth
 
 
+def _is_credential_name(name: str) -> bool:
+    markers = list(_MARKER.finditer(name))
+    if not markers:
+        return False
+    suffix = name[markers[-1].end() :]
+    return not (_METADATA_SUFFIX.match(suffix) or _TOKEN_COUNT.match(name))
+
+
 def _credential_match(body: str) -> re.Match[str] | None:
     candidates = [*_CREDENTIAL_KEY.finditer(body)]
-    for pattern in (_XML_ELEMENT, *_SPACED_CREDENTIAL):  # the element wins (closing tag)
+    for pattern in _SPACED_CREDENTIAL:
         candidates += pattern.finditer(body)
     for match in sorted(candidates, key=lambda m: m.start()):
-        name = match.group("name")
-        last = list(_MARKER.finditer(name))[-1]
-        suffix = name[last.end() :]
-        if not (_METADATA_SUFFIX.match(suffix) or _TOKEN_COUNT.match(name)):
+        if _is_credential_name(match.group("name")):
             return match
     return None
+
+
+def _scrub_xml(text: str) -> tuple[str, int]:
+    parts: list[str] = []
+    count = 0
+    position = 0
+    while (tag := _XML_TAG.search(text, position)) is not None:
+        name = tag.group("tag")
+        named = _is_credential_name(name)
+        values = [m.group("value") for m in _XML_ATTR_VALUE.finditer(tag.group("attrs"))]
+        if not (named or any(_is_credential_name(v) for v in values)):
+            parts.append(text[position : tag.end()])
+            position = tag.end()
+            continue
+        count += 1
+        parts.append(f"{text[position : tag.start()]}<{name} {REMOVED}{tag.group('close')}>")
+        position = tag.end()
+        if named and not tag.group("close"):
+            end = re.compile(rf"</{re.escape(name)}\s*>", re.IGNORECASE).search(text, position)
+            if end is None:  # not closed in this text: the rest of this line goes
+                newline = text.find("\n", position)
+                parts.append(REMOVED)
+                position = len(text) if newline < 0 else newline
+            else:
+                parts.append(f"{REMOVED}</{name}>")
+                position = end.end()
+    parts.append(text[position:])
+    return "".join(parts), count
 
 
 def _scrub_assignments(text: str) -> tuple[str, int]:
@@ -259,7 +292,8 @@ def _scrub_assignments(text: str) -> tuple[str, int]:
             continue
         out.append(body[: match.end()] + REMOVED + cr)
         count += 1
-        quote, depth = _scan(rest, None, 0)
+        # YAML node properties (anchors &a, tags !!str) come before the value itself.
+        quote, depth = _scan(_YAML_PROPERTIES.sub("", rest.lstrip()), None, 0)
         continued = value.endswith("\\")
         # A comment-only remainder (YAML "password: # note") leaves the value to the next
         # lines; so do YAML node properties (anchors &a, tags !!str) before it.
@@ -267,17 +301,8 @@ def _scrub_assignments(text: str) -> tuple[str, int]:
         bare = _YAML_PROPERTIES.sub("", bare)
         deeper = bare == "" or bare[:1] in "|>"
         base = _indent(_content(body))
-        # An XML element whose value continues: everything up to its closing tag.
-        closing = f"</{match.group('name')}" if match.re is _XML_ELEMENT else None
-        if closing is not None and closing.lower() in rest.lower():
-            closing = None
         while index < len(lines):
             following = _content(lines[index].rstrip("\r"))
-            if closing is not None:
-                index += 1
-                if closing.lower() in following.lower():
-                    closing = None
-                continue
             if quote is not None or depth > 0 or continued:
                 quote, depth = _scan(following, quote, depth)
                 continued = following.rstrip().endswith("\\")
@@ -301,6 +326,8 @@ def scrub(text: str) -> tuple[str, int]:
     text, n = _JWT.subn(REMOVED, text)
     count += n
     text, n = _URL_CREDENTIALS.subn(lambda m: f"{m.group('scheme')}{REMOVED}@", text)
+    count += n
+    text, n = _scrub_xml(text)
     count += n
     text, n = _scrub_assignments(text)
     return text, count + n

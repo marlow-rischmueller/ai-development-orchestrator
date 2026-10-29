@@ -1115,3 +1115,30 @@ def test_review_12_forms_lose_every_fragment(tmp_path: Path) -> None:
     for number in range(61, 68):
         assert f"pw{number}" not in sent, number
     assert '+<passwordPolicy minLength="8"/>' in sent and "+next: 1" in sent
+
+
+def test_review_13_forms_lose_every_fragment(tmp_path: Path) -> None:
+    lines = [
+        '+password: &db_password "first',
+        '+  quotedpw71"',
+        '+db_secret: !!str "first',
+        '+  taggedpw72"',
+        '+<add value="reorderpw73" key="ClearTextPassword" />',
+        "+<add",
+        '+  key="ClearTextPassword"',
+        '+  value="multipw74" />',
+        "+<password",
+        '+  xmlns="urn:config">',
+        "+splitpw75",
+        "+</password>",
+        "+const t: Promise<AccessToken> = load();",
+        "+next: 1",
+    ]
+    server = FakeServer()
+    OllamaReviewer(CONFIG, transport=server).review(
+        _review_request(tmp_path, diff="\n".join(["@@ -0,0 +1,14 @@", *lines]))
+    )
+    sent = server.chats[-1]["messages"][0]["content"]
+    for number in range(71, 76):
+        assert f"pw{number}" not in sent, number
+    assert "+const t: Promise<AccessToken> = load();" in sent and "+next: 1" in sent
