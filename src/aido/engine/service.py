@@ -18,13 +18,12 @@ import sys
 import threading
 import time
 import uuid
-from datetime import datetime, timedelta
+from datetime import timedelta
 from typing import Any
 
 from aido.engine.scheduler import Orchestrator
 from aido.models import RunControl, RunState
 from aido.storage.database import StorageError, data_operation
-from aido.storage.engine import utcnow
 
 logger = logging.getLogger("aido.scheduler")
 
@@ -96,14 +95,27 @@ class SchedulerService:
                 self.orchestrator.store.release_lease(LEASE_SCOPE, self.owner_id)
 
     def run_until_idle(self, max_ticks: int = 10_000) -> int:
-        """Synchronous driver for CLI and tests: tick until nothing changes."""
+        """Synchronous driver for CLI and tests: tick until nothing changes.
+
+        A heartbeat renews the lease during long steps; losing it to another process raises
+        instead of looking like "nothing left to do".
+        """
         if not self._acquire():
             raise RuntimeError("another AIDO process holds the scheduler lease")
+        stop = threading.Event()
+        heartbeat = threading.Thread(
+            target=self._watch, args=(stop,), name="aido-watch-sync", daemon=True
+        )
+        heartbeat.start()
         ticks = 0
         try:
             while ticks < max_ticks and self._tick_all():
                 ticks += 1
+            if not self.holds_lease:
+                raise RuntimeError("the scheduler lease was taken over by another process")
         finally:
+            stop.set()
+            heartbeat.join()
             self.orchestrator.store.release_lease(LEASE_SCOPE, self.owner_id)
             self.holds_lease = False
         return ticks
@@ -127,12 +139,10 @@ class SchedulerService:
         another AIDO process; from then on it must not take further steps.
         """
         try:
-            info = self.orchestrator.store.lease_info(LEASE_SCOPE)
+            if self.orchestrator.store.lease_held(LEASE_SCOPE, self.owner_id):
+                return True
         except StorageError:
             return False
-        mine = bool(info) and info["owner_id"] == self.owner_id  # type: ignore[index]
-        if mine and datetime.fromisoformat(info["expires_at"]) > utcnow():  # type: ignore[index]
-            return True
         if self.holds_lease:
             logger.error("the scheduler lease is no longer held by this process; pausing steps")
             self.holds_lease = False
@@ -153,8 +163,10 @@ class SchedulerService:
                 break
             self._cancel.clear()
             try:
+                if not self.lease_is_mine():
+                    break
                 progressed |= self.orchestrator.tick(
-                    run.id, self._cancel, holds_lease=self.lease_is_mine
+                    run.id, self._cancel, lease=(LEASE_SCOPE, self.owner_id)
                 )
             except StorageError as exc:
                 self.last_error = str(exc)
@@ -197,10 +209,11 @@ class SchedulerService:
         if busy != self.keeping_awake:
             self.keeping_awake = _set_keep_awake(busy) and busy
 
-    def _watch(self) -> None:
+    def _watch(self, stop: threading.Event | None = None) -> None:
         store = self.orchestrator.store
-        last_renewal = 0.0
-        while not self._stop.wait(STOP_POLL_SECONDS):
+        stop = stop or self._stop
+        last_renewal = time.monotonic()  # the lease was just acquired
+        while not stop.wait(STOP_POLL_SECONDS):
             try:
                 now = time.monotonic()
                 if self.holds_lease and now - last_renewal >= HEARTBEAT_SECONDS:

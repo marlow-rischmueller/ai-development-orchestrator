@@ -131,13 +131,36 @@ class EvidenceRecords:
             ).fetchone()
         return None if row is None else _call_from_row(row)
 
-    def interrupt_call(self, call_id: str, detail: str, now: datetime | None = None) -> bool:
-        """Mark one call ``interrupted`` only if it is still ``running``; True if it was."""
+    def interrupt_call(
+        self,
+        call_id: str,
+        detail: str,
+        *,
+        lease: tuple[str, str] | None = None,
+        now: datetime | None = None,
+    ) -> bool:
+        """Mark one call ``interrupted`` only if it is still ``running``; True if it was.
+
+        With ``lease`` = (scope, owner) this happens only while that owner still holds the
+        unexpired lease - checked in the same transaction, so a scheduler process that lost
+        the lease cannot touch its successor's calls.
+        """
+        now = now or utcnow()
         with self._tx() as conn:
+            if lease is not None:
+                row = conn.execute(
+                    "SELECT owner_id, expires_at FROM leases WHERE scope = ?", (lease[0],)
+                ).fetchone()
+                if (
+                    row is None
+                    or row["owner_id"] != lease[1]
+                    or datetime.fromisoformat(row["expires_at"]) <= now
+                ):
+                    return False
             changed = conn.execute(
                 "UPDATE agent_calls SET status = 'interrupted', error_category = 'tool_crash', "
                 "error_detail = ?, finished_at = ? WHERE id = ? AND status = 'running'",
-                (detail[:2000], _ts(now or utcnow()), call_id),
+                (detail[:2000], _ts(now), call_id),
             ).rowcount
         return changed == 1
 

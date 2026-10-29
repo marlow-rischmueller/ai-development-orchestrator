@@ -132,6 +132,8 @@ class Orchestrator(RunStartChecks, WorkerSteps, VerificationSteps, TaskOutcomes)
         # Held while new work is admitted (run start, plan start) and while the updater reserves
         # its maintenance window, so the two cannot interleave.
         self.work_lock = threading.Lock()
+        # The scheduler lease (scope, owner) of the tick in progress, if a service drives it.
+        self._tick_lease: tuple[str, str] | None = None
 
     def agents_for(self, settings: ProjectSettings) -> AgentSet:
         return self._agents(settings)
@@ -392,18 +394,27 @@ class Orchestrator(RunStartChecks, WorkerSteps, VerificationSteps, TaskOutcomes)
         run_id: str,
         cancel: threading.Event | None = None,
         *,
-        holds_lease: Callable[[], bool] | None = None,
+        lease: tuple[str, str] | None = None,
     ) -> bool:
         """Perform at most one step of ``run_id``; return True if anything changed.
 
-        ``holds_lease`` (from the scheduler service) is asked first: a process that lost the
-        scheduler lease to another one - e.g. after being suspended - must not take a step.
+        ``lease`` = (scope, owner) of the scheduler service: a process that lost the scheduler
+        lease to another one - e.g. after being suspended - takes no step, and calls of the
+        step are only closed as orphans while it still holds the lease (checked again in the
+        same transaction).
         """
         cancel = cancel or threading.Event()
         if self.maintenance:
             return False  # an update is being prepared; the run continues afterwards
-        if holds_lease is not None and not holds_lease():
+        if lease is not None and not self.store.lease_held(*lease):
             return False
+        self._tick_lease = lease
+        try:
+            return self._tick(run_id, cancel)
+        finally:
+            self._tick_lease = None
+
+    def _tick(self, run_id: str, cancel: threading.Event) -> bool:
         run = self.store.get_run(run_id)
         if not run.is_open:
             return False

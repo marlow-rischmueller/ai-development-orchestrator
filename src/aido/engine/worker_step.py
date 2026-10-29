@@ -275,9 +275,12 @@ class WorkerSteps:
         closed = [
             c
             for c in orphans
-            if self.store.interrupt_call(c.id, "the outcome of this call was not recorded")
+            if self.store.interrupt_call(
+                c.id, "the outcome of this call was not recorded", lease=self._tick_lease
+            )
         ]
         if len(closed) != len(orphans):
+            # Finished meanwhile, or this process lost the scheduler lease: change nothing.
             raise ConflictError("an agent call of this task changed meanwhile")
         raise AgentError(
             ErrorCategory.TOOL_CRASH,

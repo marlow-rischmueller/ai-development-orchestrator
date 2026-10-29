@@ -251,7 +251,7 @@ def test_a_scheduler_that_lost_its_lease_takes_no_further_step(tmp_path: Path) -
     assert not old.holds_lease
     assert env.store.get_run(run.id).active_task_id is None  # T1 was not started
     assert env.task("T1").status is TaskStatus.QUEUED
-    assert not env.orchestrator.tick(run.id, holds_lease=lambda: False)
+    assert not env.orchestrator.tick(run.id, lease=(LEASE_SCOPE, old.owner_id))
 
 
 def test_the_heartbeat_cancels_the_running_step_when_the_lease_is_gone(tmp_path: Path) -> None:
@@ -267,3 +267,64 @@ def test_the_heartbeat_cancels_the_running_step_when_the_lease_is_gone(tmp_path:
 
     assert old._cancel.is_set() and not old.holds_lease  # noqa: SLF001
     assert env.store.lease_info(LEASE_SCOPE)["owner_id"] == "other-process"
+
+
+def test_a_takeover_during_an_admitted_tick_cannot_touch_the_new_owners_call(
+    tmp_path: Path,
+) -> None:
+    from aido.engine.service import LEASE_SCOPE, LEASE_TTL
+
+    env = make_env(tmp_path)
+    task = env.store.create_task(env.project_id, title="A", description="a", acceptance="-")
+    run = env.orchestrator.start_run(env.project_id)
+    env.orchestrator.tick(run.id)  # starts T1
+    old = env.service()
+    assert old._acquire()  # noqa: SLF001
+    # The call of the new lease holder, already running when the old process resumes.
+    call, _ = env.store.start_agent_call(
+        run_id=run.id,
+        task_id=task.id,
+        idempotency_key=f"{task.id}:a1:worker:n1",
+        role="worker",
+        harness="mock-worker",
+        requested_model=None,
+        effort=None,
+    )
+    real_list = env.store.list_agent_calls
+    taken = []
+
+    def takeover_then_list(*args: Any, **kwargs: Any) -> Any:
+        if not taken:  # the lease moves after the tick was admitted
+            taken.append(True)
+            env.store.acquire_lease(LEASE_SCOPE, old.owner_id, timedelta(seconds=-1))
+            env.store.acquire_lease(LEASE_SCOPE, "new-owner", LEASE_TTL)
+        return real_list(*args, **kwargs)
+
+    env.store.list_agent_calls = takeover_then_list  # type: ignore[method-assign]
+    old._tick_all()  # noqa: SLF001
+
+    assert env.store.get_agent_call(call.id).status == "running"
+    assert env.task("T1").technical_retries == 0
+    assert env.store.get_run(run.id).resume_at is None
+    assert env.worker.requests == []
+
+
+def test_the_synchronous_driver_reports_a_lost_lease_instead_of_idling(tmp_path: Path) -> None:
+    from aido.engine.service import LEASE_SCOPE, LEASE_TTL
+
+    env = make_env(tmp_path)
+    env.store.create_task(env.project_id, title="A", description="a", acceptance="-")
+    env.store.create_task(env.project_id, title="B", description="b", acceptance="-")
+    env.orchestrator.start_run(env.project_id)
+    service = env.service()
+    real_implement = env.worker.implement
+
+    def implement_and_lose_the_lease(request: WorkerRequest) -> WorkerResult:
+        env.store.acquire_lease(LEASE_SCOPE, service.owner_id, timedelta(seconds=-1))
+        env.store.acquire_lease(LEASE_SCOPE, "new-owner", LEASE_TTL)
+        return real_implement(request)
+
+    env.worker.implement = implement_and_lose_the_lease  # type: ignore[method-assign]
+    with pytest.raises(RuntimeError, match="taken over"):
+        service.run_until_idle()
+    assert env.store.lease_info(LEASE_SCOPE)["owner_id"] == "new-owner"

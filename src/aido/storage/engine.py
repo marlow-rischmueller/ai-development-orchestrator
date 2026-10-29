@@ -811,6 +811,15 @@ class EngineStore(EvidenceRecords, PlanAndMessageRecords):
         with self._tx() as conn:
             conn.execute("DELETE FROM leases WHERE scope = ? AND owner_id = ?", (scope, owner_id))
 
+    def lease_held(self, scope: str, owner_id: str, now: datetime | None = None) -> bool:
+        """True if ``owner_id`` holds the unexpired lease ``scope``."""
+        info = self.lease_info(scope)
+        return (
+            info is not None
+            and info["owner_id"] == owner_id
+            and datetime.fromisoformat(info["expires_at"]) > (now or utcnow())
+        )
+
     def lease_info(self, scope: str) -> dict[str, Any] | None:
         with self._read() as conn:
             row = conn.execute("SELECT * FROM leases WHERE scope = ?", (scope,)).fetchone()
