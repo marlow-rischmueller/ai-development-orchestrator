@@ -287,6 +287,8 @@ class Runner:
     loaded: Loaded = field(default_factory=Loaded)
     tasks: dict[str, Task] = field(default_factory=dict)
     cases_run: int = 0
+    # Models whose load hung in this session: skipped until the next start of the runner.
+    load_timeouts: set[str] = field(default_factory=set)
 
     def __post_init__(self) -> None:
         self.tasks = {t.id: t for t in load_tasks()}
@@ -455,7 +457,7 @@ class Runner:
             and self.effective_profile(model, t.id) == profile
         ]
         runnable = [t for t in candidates if self.store.claim_of(model["digest"], t.id) is None]
-        if not runnable or self.ineligible(model, profile):
+        if not runnable or self.ineligible(model, profile) or model["tag"] in self.load_timeouts:
             return
         for task in runnable:
             if self.stop_requested():
@@ -502,6 +504,7 @@ class Runner:
             attested_ctx=tuple(self.attestations.get(model["digest"], [])),
             clock=self.clock,
             sleep=self.sleep,
+            log=self.log,
         )
         record = {
             "model": model["tag"],
@@ -525,6 +528,8 @@ class Runner:
         self.log(f"{model['tag']}/{profile}: GPU {prepared.status} (num_ctx={prepared.num_ctx})")
         if not prepared.ok:
             self.loaded = Loaded()
+            if prepared.status == "LOAD_TIMEOUT":
+                self.load_timeouts.add(model["tag"])
             return False
         self.loaded = Loaded(model["tag"], profile, prepared.num_ctx, attempt_rel)
         return True

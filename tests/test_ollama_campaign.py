@@ -108,6 +108,8 @@ class FakeOllama:
             data = {"models": self.loaded}
         elif path == "/api/generate":
             tag = request["model"]
+            if request.get("keep_alive") != 0 and self.models[tag].get("hang"):
+                raise OllamaTimeout("load timed out")
             self.loaded = [x for x in self.loaded if x["name"] != tag]
             if request.get("keep_alive") != 0:
                 m = self.models[tag]
@@ -439,3 +441,18 @@ def test_the_stage_rule_is_the_registered_one() -> None:
     assert decide([ok, ok, control])[0] == "stop"
     assert decide([{"kind": "task", "status": "TRUNCATED", "passed": False}])[0] == "stop"
     assert decide([{"kind": "task", "status": "NOT_RUN"}])[0] == "undecided"
+
+
+def test_a_hanging_load_skips_the_model_for_this_session_only(env: Any) -> None:
+    fake = FakeOllama(two_models(fake_even_7b={"hang": True}))
+    env.init(fake)
+    assert env.run(fake) == 0
+    assert not [c for c in fake.chats if c["model"] == "fake-even:7b"]
+    assert [c for c in fake.chats if c["model"] == "fake-odd:7b" and "format" in c]
+    gpu = env.store().read_json(
+        f"campaigns/c1/gpu/{campaign.model_key('fake-even:7b', DIGEST_A)}/A.json"
+    )
+    assert gpu["status"] == "LOAD_TIMEOUT" and not gpu["final"]
+    fake.models["fake-even:7b"]["hang"] = False
+    assert env.run(fake) == 0  # a new start tries again
+    assert [c for c in fake.chats if c["model"] == "fake-even:7b" and "format" in c]

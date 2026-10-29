@@ -129,9 +129,17 @@ class OllamaClient:
         self._transport = transport or urllib_transport
         self.timeout = timeout
 
-    def _call(self, method: str, path: str, payload: dict[str, Any] | None = None) -> Any:
+    def _call(
+        self,
+        method: str,
+        path: str,
+        payload: dict[str, Any] | None = None,
+        timeout: float | None = None,
+    ) -> Any:
         body = json.dumps(payload).encode("utf-8") if payload is not None else None
-        status, data = self._transport(method, self.endpoint + path, body, self.timeout)
+        status, data = self._transport(
+            method, self.endpoint + path, body, timeout if timeout is not None else self.timeout
+        )
         try:
             decoded = json.loads(data.decode("utf-8")) if data else {}
         except (UnicodeDecodeError, json.JSONDecodeError) as exc:
@@ -156,13 +164,20 @@ class OllamaClient:
     def unload(self, model: str) -> None:
         self._call("POST", "/api/generate", {"model": model, "keep_alive": 0})
 
-    def preload(self, model: str, options: dict[str, Any], keep_alive: str) -> dict[str, Any]:
+    def preload(
+        self,
+        model: str,
+        options: dict[str, Any],
+        keep_alive: str,
+        timeout: float | None = None,
+    ) -> dict[str, Any]:
         """Load ``model`` with ``options`` (e.g. ``num_ctx``) without generating anything."""
         return dict(
             self._call(
                 "POST",
                 "/api/generate",
                 {"model": model, "keep_alive": keep_alive, "options": options},
+                timeout,
             )
         )
 

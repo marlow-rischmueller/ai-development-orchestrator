@@ -24,9 +24,10 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import Any
 
-from aidobench.ollama_client import OllamaClient, OllamaError, OllamaUnavailable
+from aidobench.ollama_client import OllamaClient, OllamaError, OllamaTimeout, OllamaUnavailable
 
 PROVEN = ("GPU_FULL", "GPU_FULL_ATTESTED")
+LOAD_TIMEOUT = 600.0  # a load that takes longer is abandoned (seen once: a hanging load)
 PLAUSIBLE_SHARE = 0.9
 WARMUP_PROMPT = "Antworte nur mit dem Wort OK."
 
@@ -111,6 +112,7 @@ def prepare(
     attested_ctx: tuple[int, ...] = (),
     clock: Callable[[], float] = time.monotonic,
     sleep: Callable[[float], None] = time.sleep,
+    log: Callable[[str], None] = lambda _text: None,
 ) -> Prepared:
     """Try the context sizes in order; the first one with proven residency after warm-up wins.
 
@@ -122,8 +124,13 @@ def prepare(
         result.attempts.append(attempt)
         attempt["unloaded_before"] = unload_all(client, sleep)
         started = clock()
+        log(f"{model}: loading with num_ctx={num_ctx}")
         try:
-            response = client.preload(model, {"num_ctx": num_ctx}, keep_alive)
+            response = client.preload(model, {"num_ctx": num_ctx}, keep_alive, LOAD_TIMEOUT)
+        except OllamaTimeout as exc:  # the server may be stuck: give up on this model for now
+            attempt.update(preload_seconds=round(clock() - started, 3), error=str(exc))
+            result.status = "LOAD_TIMEOUT"
+            break
         except OllamaUnavailable:
             raise
         except OllamaError as exc:  # e.g. not enough memory for this context
@@ -141,6 +148,7 @@ def prepare(
         )
         attempt["after_preload"] = {"status": after_load.status, **after_load.detail}
         result.status = after_load.status
+        log(f"{model}: num_ctx={num_ctx} after load: {after_load.status}")
         if not after_load.proven:
             continue
         started = clock()
