@@ -1003,3 +1003,40 @@ def test_metric_and_file_names_are_not_treated_as_credentials() -> None:
         "prompt_tokens: 12",
     ):
         assert scrub(line) == (line, 0), line
+
+
+def test_review_9_and_further_forms_lose_every_fragment(tmp_path: Path) -> None:
+    jwt = "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJzeW50aGV0aWMifQ.c3ludGhldGljc2ln"
+    lines = [
+        f"+ID_TOKEN={jwt}",
+        "+PASSWORD_RESET_TOKEN=resetpw11",
+        '+password = r"""rawpw12',
+        '+rawpw13"""',
+        '+$DB_PASSWORD = @"',
+        "+herepw14",
+        '+"@',
+        "+db_password: # production",
+        "+  commentpw15",
+        "+ENV DB_PASSWORD dockerpw16",
+        "+mysql --password clipw17 -h db",
+        "+Connect-Db -Password pspw18",
+        "+machine h login me password netrcpw19",
+        '+var token = @"cspw20',
+        '+cspw21";',
+        "+next: 1",
+    ]
+    server = FakeServer()
+    OllamaReviewer(CONFIG, transport=server).review(
+        _review_request(tmp_path, diff="\n".join(["@@ -0,0 +1,16 @@", *lines]))
+    )
+    sent = server.chats[-1]["messages"][0]["content"]
+    for secret in [jwt, *(f"pw{n}" for n in range(11, 22))]:
+        assert secret not in sent, secret
+    assert "+next: 1" in sent
+    for keep in (
+        'parser.add_argument("--password", help="db password")',
+        "Der Nutzer gibt sein password ein.",
+        "--max-tokens 100",
+        "TOKEN_LIMIT = 9",
+    ):
+        assert scrub(keep) == (keep, 0), keep

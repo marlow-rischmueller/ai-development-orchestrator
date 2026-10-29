@@ -15,6 +15,7 @@ Branch `feat/ollama-integration-20261029`, Basis `8b1fdf5`. Status und Testläuf
 | `review-request-6.md` | `codex-review-6-de7056d.md` | CHANGES_REQUESTED: R4-1, R5-1 behoben; R2-1 (`@set`), R6-1 (Kleinbuchstaben/Gruppierung) | Folgecommit: Werte werden vor dem Senden entfernt statt Aufruf verweigert |
 | `review-request-7.md` | `codex-review-7-fb5c35f.md` | CHANGES_REQUESTED: R6-1 behoben; R2-1 (Punkte, YAML-Blöcke), R7-1 (escapte Anführungszeichen) | Folgecommit: Rest der Zeile wird entfernt (erster Lauf brach mit „model at capacity“ ab und wurde wiederholt) |
 | `review-request-8.md` | `codex-review-8-96c081c.md` | CHANGES_REQUESTED: R7-1 behoben; R8-1 (PWD/Suffixe), R8-2 (Wert in Folgezeile), R8-3 (Diff-Präfixe), R8-4 (offene Anführungszeichen/Klammern) | Folgecommit: Fortsetzungs-Parser (Anführungszeichen, Klammertiefe, YAML/Einrückung mit Diff-Markern) |
+| `review-request-9.md` | `codex-review-9-4c91fad.md` | CHANGES_REQUESTED: R8-1, R8-3 behoben; R9-1 (ID/RESET-Ausnahmen), R9-2 (r/f-Präfixe, PowerShell-Here-Strings), R9-3 (YAML-Kommentar); sonst kein Blocker | Folgecommit: Ausnahmen nur als Suffix, Präfixe/Here-Strings/C#, JWT, ENV/CLI/.netrc-Formen |
 
 In beiden Berichten wurden nachträglich nur Leerzeichen am Zeilenende entfernt
 (`git diff --check`); der Inhalt ist unverändert.

@@ -99,10 +99,34 @@ _CREDENTIAL_KEY = re.compile(
     r"[A-Za-z0-9_.-]*)[\"']?\s*(?:=|:(?!:))[ \t]*"
 )
 # Names that contain a marker but describe something else (counts, limits, files, paths).
-_NOT_A_CREDENTIAL = re.compile(
-    r"(?i)(?:TOKENS|_PER_|(?:^|[_.-])(?:COUNT|LIMIT|USAGE|BUDGET|LENGTH|SIZE|TYPE|FILE|PATH|"
-    r"DIR|NAME|URL|ENV|VAR|ID|FIELD|HINT|POLICY|EXPIRES?|EXPIRY|TTL|TIMEOUT|RESET)(?:$|[_.-]))"
+# Only what FOLLOWS the last credential word decides (``max_tokens``, ``tokens_per_second``,
+# ``TOKEN_LIMIT``, ``PASSWORD_FILE``); ``ID_TOKEN`` or ``PASSWORD_RESET_TOKEN`` stay credentials.
+_MARKER = re.compile(
+    r"(?i)PASSWORD|PASSWD|PWD|PASSPHRASE|SECRET|TOKEN|API[_-]?KEY|PRIVATE[_-]?KEY|"
+    r"CREDENTIALS?|ACCESS[_-]?KEY|AUTH[_-]?KEY"
 )
+_METADATA_SUFFIX = re.compile(
+    r"(?i)^(?:S(?:$|[_.-])|[_.-](?:COUNT|LIMIT|USAGE|BUDGET|LENGTH|SIZE|TYPE|FILE|PATH|DIR|"
+    r"NAME|URL|ENV|VAR|ID|FIELD|HINT|POLICY|EXPIRES?|EXPIRY|TTL|TIMEOUT|PER)(?:$|[_.-]))"
+)
+_JWT = re.compile(r"\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}")
+# Python string prefixes (r, b, f, u and pairs) and PowerShell here-strings (@" ... "@).
+_PREFIXED_QUOTE = re.compile(r'(?i)(?:[rbfu]{1,2}|\$?@\$?|\$)(?="""|\'\'\'|"|\')')
+_MARKED_NAME = (
+    r"(?P<name>[A-Za-z0-9_.-]*(?:PASSWORD|PASSWD|PWD|PASSPHRASE|SECRET|TOKEN|API[_-]?KEY|"
+    r"PRIVATE[_-]?KEY|CREDENTIALS?|ACCESS[_-]?KEY|AUTH[_-]?KEY)[A-Za-z0-9_.-]*)"
+)
+# Forms without "=" or ":": Dockerfile "ENV NAME value", command-line flags
+# "--password value" / PowerShell "-Password value", .netrc "password value".
+_SPACED_CREDENTIAL = (
+    re.compile(r"(?i)^[ \t]*[+-]?[ \t]*(?:ENV|ARG)[ \t]+" + _MARKED_NAME + r"[ \t]+(?=\S)"),
+    re.compile(r"(?i)(?:^|(?<=[\s(]))--?" + _MARKED_NAME + r"[ \t]+(?=[^\s-])"),
+    re.compile(
+        r"(?i)^[ \t]*[+-]?[ \t]*(?:machine[ \t]+\S+[ \t]+)?(?:login[ \t]+\S+[ \t]+)?"
+        r"(?P<name>password)[ \t]+(?=\S)"
+    ),
+)
+_HERE_STRING = re.compile(r"""@(["'])[ \t]*$""")
 _REFERENCE_ONLY = re.compile(
     r"""^["']?(?:\$\{?[A-Za-z_][A-Za-z0-9_]*\}?|%[A-Za-z_][A-Za-z0-9_]*%)["']?"""
     r"""[ \t]*(?:[;,)]|&&|\|\|)?[ \t]*(?:#.*)?$"""
@@ -144,10 +168,17 @@ def _scan(text: str, quote: str | None, depth: int) -> tuple[str | None, int]:
             continue
         if char == "#":
             break  # a comment: the rest of the line is no code
-        opener = next((q for q in _QUOTES if text.startswith(q, index)), None)
         previous = text[:index].rstrip()[-1:] if text[:index].strip() else ""
+        at_start = previous == "" or previous in _OPENERS
+        here = _HERE_STRING.match(text, index)
+        if here is not None and at_start:  # PowerShell here-string: ends at a line "@ / '@
+            return f"{here.group(1)}@", depth
+        prefix = _PREFIXED_QUOTE.match(text, index)
+        if prefix is not None and at_start:
+            index = prefix.end()  # r"...", f'...', rb"...": the quote follows the prefix
+        opener = next((q for q in _QUOTES if text.startswith(q, index)), None)
         # A quote opens a string only where a value or argument can start (not "it's").
-        if opener is not None and (previous == "" or previous in _OPENERS):
+        if opener is not None and (at_start or prefix is not None):
             quote = opener
             index += len(opener)
             continue
@@ -160,8 +191,13 @@ def _scan(text: str, quote: str | None, depth: int) -> tuple[str | None, int]:
 
 
 def _credential_match(body: str) -> re.Match[str] | None:
-    for match in _CREDENTIAL_KEY.finditer(body):
-        if not _NOT_A_CREDENTIAL.search(match.group("name")):
+    candidates = [*_CREDENTIAL_KEY.finditer(body)]
+    for pattern in _SPACED_CREDENTIAL:
+        candidates += pattern.finditer(body)
+    for match in sorted(candidates, key=lambda m: m.start()):
+        name = match.group("name")
+        last = list(_MARKER.finditer(name))[-1]
+        if not _METADATA_SUFFIX.match(name[last.end() :]):
             return match
     return None
 
@@ -186,7 +222,9 @@ def _scrub_assignments(text: str) -> tuple[str, int]:
         count += 1
         quote, depth = _scan(rest, None, 0)
         continued = value.endswith("\\")
-        deeper = value == "" or value[:1] in "|>"
+        # A comment-only remainder (YAML "password: # note") leaves the value to the next lines.
+        bare = re.sub(r"(?:^|\s)#.*$", "", rest).strip()
+        deeper = bare == "" or bare[:1] in "|>"
         base = _indent(_content(body))
         while index < len(lines):
             following = _content(lines[index].rstrip("\r"))
@@ -210,6 +248,8 @@ def scrub(text: str) -> tuple[str, int]:
     redacted = redact(text)  # known token formats (Anthropic, OpenAI, GitHub, bearer)
     count += redacted.count("[REDACTED]") - text.count("[REDACTED]")
     text = redacted
+    text, n = _JWT.subn(REMOVED, text)
+    count += n
     text, n = _URL_CREDENTIALS.subn(lambda m: f"{m.group('scheme')}{REMOVED}@", text)
     count += n
     text, n = _scrub_assignments(text)
