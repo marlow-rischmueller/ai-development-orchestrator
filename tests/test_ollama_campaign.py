@@ -489,11 +489,37 @@ def test_blind_packages_hide_the_model_and_the_export_stays_provisional(
     assert load(tmp_path / "aido-data")
     # Both evaluations present and in agreement: planner/reviewer final; workers stay
     # provisional while their hidden tests wait for the sandbox.
+    from aidobench.review import CRITERIA, valid_evaluation
+
+    def record(key: str, evaluator: str, score: int, **change: Any) -> dict[str, Any]:
+        return {
+            "code": key,
+            "evaluator": evaluator,
+            "rubric_version": "1.0",
+            "scores": dict.fromkeys(CRITERIA, score),
+            "overall": round((score - 1) / 4 * 100),
+            "blocking_issues": [],
+            "rationale": "synthetisch",
+            "confidence": "mittel",
+            **change,
+        }
+
+    first = codes[0]
+    # Records that do not follow the rubric never count.
+    for bad in (
+        record(first, "claude", 5, code="B-other"),
+        record(first, "codex", 5),
+        record(first, "claude", 5, overall=999),
+        record(first, "claude", 5, blocking_issues=["schadet"]),
+        record(first, "claude", 6),
+    ):
+        assert valid_evaluation(bad, "claude", first) is None
+    assert valid_evaluation(record(first, "claude", 2, blocking_issues=["x"]), "claude", first)
     for code in codes:
-        for evaluator, overall in (("claude", 90), ("codex", 85)):
+        for evaluator, score in (("claude", 5), ("codex", 5)):  # 100 vs 75 would diverge
             store.put(
                 f"campaigns/c1/evaluations/{evaluator}/{code}.json",
-                json.dumps({"code": code, "overall": overall}),
+                json.dumps(record(code, evaluator, score)),
             )
     out.unlink()
     assert env.cli(fake, "export", "--id", "c1", "--out", str(out)) == 0
@@ -501,3 +527,91 @@ def test_blind_packages_hide_the_model_and_the_export_stays_provisional(
         (a["role"], a["status"]) for a in json.loads(out.read_text(encoding="utf-8"))["assessments"]
     }
     assert ("planner", "PASS") in statuses and ("worker", "PROVISIONAL") in statuses
+
+
+# --- regressions for the independent review 1 ----------------------------------------------
+
+
+def test_incomplete_telemetry_is_never_proven() -> None:
+    base = {"name": "m", "digest": DIGEST_A, "size": 10, "size_vram": 10}
+    assert residency([base], digest=DIGEST_A, num_ctx=16, file_size=10).status == "UNVERIFIABLE"
+    larger = {**base, "size_vram": 11, "context_length": 16}
+    assert residency([larger], digest=DIGEST_A, num_ctx=16, file_size=10).status == ("UNVERIFIABLE")
+    empty = {**base, "size": 0, "size_vram": 0, "context_length": 16}
+    assert residency([empty], digest=DIGEST_A, num_ctx=16, file_size=None).status == (
+        "UNVERIFIABLE"
+    )
+
+
+def test_an_unexecuted_stage_task_keeps_the_decision_open() -> None:
+    ok = {"kind": "task", "status": "SCORED", "passed": True}
+    assert decide([ok, {"kind": "task", "status": "NOT_RUN"}])[0] == "undecided"
+
+
+def test_nothing_is_claimed_when_residency_is_lost_right_before_sending(env: Any) -> None:
+    fake = FakeOllama(two_models())
+    env.init(fake)
+    store = env.store()
+    client = OllamaClient("http://192.0.2.10:11434", transport=fake)
+    plan = store.read_json("campaigns/c1/plan.json")
+    runner_ = Runner(store, client, plan, log=lambda _t: None)
+    model = runner_.models()[0]
+    assert runner_.ensure_loaded(model, "A")
+    fake.loaded[0]["size_vram"] -= 1  # spilled to the CPU after the load check
+    runner_.run_case(model, "A", TASKS["P-E1-csv-export"])
+    assert store.claim_of(DIGEST_A, "P-E1-csv-export") is None
+    assert not fake.scored()
+
+
+def test_a_second_runner_on_the_same_computer_is_refused(env: Any) -> None:
+    from aidobench.campaign import runner_lock
+
+    fake = FakeOllama(two_models())
+    env.init(fake)
+    held = runner_lock(env.root / "spool")
+    try:
+        assert env.run(fake) == 6
+        assert not fake.chats
+    finally:
+        held.close()
+
+
+def test_spooled_files_are_found_even_without_an_index_entry(tmp_path: Path) -> None:
+    spool = tmp_path / "s"
+    write_new(spool / "campaigns" / "c" / "cases" / "m" / "t" / "response.md", "answer")
+    write_new(spool / "campaigns" / "c" / "runner.log", "not a record")
+    report = ResultStore(tmp_path / "r", spool).sync()
+    assert report["copied"] == ["campaigns/c/cases/m/t/response.md"]
+
+
+def test_a_failing_telemetry_call_after_the_answer_keeps_it(env: Any) -> None:
+    fake = FakeOllama(two_models())
+    original = fake.__call__
+    calls = {"after": False}
+
+    def flaky(method: str, url: str, body: bytes | None, timeout: float) -> Any:
+        if url.endswith("/api/ps") and calls["after"]:
+            calls["after"] = False
+            return 500, b'{"error": "busy"}'
+        result = original(method, url, body, timeout)
+        if url.endswith("/api/chat") and body and b'"format"' in body:
+            calls["after"] = True
+        return result
+
+    env.init(fake)
+    assert env.cli(flaky, "run", "--id", "c1", "--confirm-model-calls") == 0
+    verdict = env.verdict(DIGEST_A, "fake-even:7b", "P-E1-csv-export")
+    assert verdict["status"] == "SCORED"
+
+
+def test_a_successor_campaign_sees_earlier_cases_through_the_ledger(env: Any) -> None:
+    fake = FakeOllama(two_models())
+    env.init(fake, "c1")
+    env.run(fake, "c1")
+    sent = len(fake.scored())
+    env.init(fake, "c2")
+    assert env.run(fake, "c2") == 0
+    assert len(fake.scored()) == sent
+    assert env.cli(fake, "status", "--id", "c2", "--public", str(env.root / "s2.md")) == 0
+    status = (env.root / "s2.md").read_text(encoding="utf-8")
+    assert "PROVISIONAL_PASS" in status and "INTERRUPTED" not in status

@@ -58,14 +58,18 @@ def residency(
     if others:
         return Residency("CONTENDED", {**detail, "others": others})
     size, vram, ctx = entry.get("size"), entry.get("size_vram"), entry.get("context_length")
-    if not all(isinstance(v, int) for v in (size, vram)):
-        return Residency("UNVERIFIABLE", {**detail, "reason": "size fields missing"})
-    if isinstance(ctx, int) and ctx != num_ctx:
+    if not all(isinstance(v, int) and not isinstance(v, bool) for v in (size, vram, ctx)):
+        return Residency("UNVERIFIABLE", {**detail, "reason": "size or context unknown"})
+    if size <= 0 or vram < 0:
+        return Residency("UNVERIFIABLE", {**detail, "reason": "implausible size fields"})
+    if ctx != num_ctx:
         return Residency("PROFILE_MISMATCH", {**detail, "context_length": ctx})
-    share = round(vram / size, 4) if size else None
+    share = round(vram / size, 4)
     detail.update(gpu_share=share, file_size=file_size)
     if vram < size:
         return Residency("HYBRID", detail)
+    if vram != size:
+        return Residency("UNVERIFIABLE", {**detail, "reason": "size_vram exceeds size"})
     if file_size and size < PLAUSIBLE_SHARE * file_size:
         if num_ctx in attested_ctx:
             return Residency("GPU_FULL_ATTESTED", {**detail, "reason": "user attestation"})

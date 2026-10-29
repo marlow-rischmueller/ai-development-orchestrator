@@ -599,7 +599,7 @@ class VerificationSteps:
             tests=self.store.test_executions(task_id=task.id, sha=sha),
             reviews=self.store.reviews(task_id=task.id, sha=sha),
             binding_local_reviewers=binding_local_reviewers(
-                run.settings, load_assessments(self.data_dir)
+                run.settings, load_assessments(self.data_dir), self.ollama_unchanged_profiles
             ),
         )
 

@@ -27,6 +27,7 @@ import difflib
 import hashlib
 import re
 import secrets
+import sys
 import tempfile
 import time
 from collections.abc import Callable
@@ -364,8 +365,15 @@ class Runner:
     def case_rel(self, model: dict[str, Any], task_id: str) -> str:
         return f"{self.base}/cases/{model_key(model['tag'], model['digest'])}/{task_id}"
 
+    def actual_case_rel(self, model: dict[str, Any], task_id: str) -> str:
+        """Where the case lives: this campaign or - via the ledger - an earlier one."""
+        claim = self.store.claim_of(model["digest"], task_id)
+        if isinstance(claim, dict) and isinstance(claim.get("case"), str):
+            return str(claim["case"])
+        return self.case_rel(model, task_id)
+
     def verdict(self, model: dict[str, Any], task_id: str) -> dict[str, Any] | None:
-        found = self.store.read_json(f"{self.case_rel(model, task_id)}/verdict.json")
+        found = self.store.read_json(f"{self.actual_case_rel(model, task_id)}/verdict.json")
         return found if isinstance(found, dict) else None
 
     def case_state(self, model: dict[str, Any], task_id: str) -> dict[str, Any]:
@@ -384,6 +392,16 @@ class Runner:
         if self.plan.get("harness_digest") != harness_digest():
             self.log("refusing: the harness differs from the frozen plan (start a new campaign)")
             return 5
+        lock = runner_lock(self.store.spool)
+        if lock is None:
+            self.log("refusing: another benchmark runner is active on this computer")
+            return 6
+        try:
+            return self._run_locked()
+        finally:
+            lock.close()  # releases the OS lock
+
+    def _run_locked(self) -> int:
         self.status("running")
         try:
             self.wait_for_storage()
@@ -542,6 +560,17 @@ class Runner:
         options = options_for(profile, num_ctx)
         request = chat_request(model["tag"], prompt, schema, options, KEEP_ALIVE, think)
         before = self.client.loaded()
+        check = residency(
+            before,
+            digest=model["digest"],
+            num_ctx=num_ctx,
+            file_size=model.get("file_size"),
+            attested_ctx=tuple(self.attestations.get(model["digest"], [])),
+        )
+        if not check.proven:  # the last check before sending decides; nothing is claimed
+            self.log(f"{model['tag']}/{profile}: {check.status} right before {task.id}; reload")
+            self.loaded = Loaded()
+            return
         claim = {
             "campaign": self.cid,
             "model": model["tag"],
@@ -665,6 +694,26 @@ class Runner:
         self.log(f"{verdict['task']}: {status} ({exc}) - not repeated automatically")
 
 
+def runner_lock(spool: Path) -> Any:
+    """An exclusive OS lock on this computer (None if another runner holds it)."""
+    spool.mkdir(parents=True, exist_ok=True)
+    handle = (spool / "runner.lock").open("a+b")
+    try:
+        if sys.platform == "win32":
+            import msvcrt
+
+            handle.seek(0)
+            msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
+        else:
+            import fcntl
+
+            fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        handle.close()
+        return None
+    return handle
+
+
 # --- scoring helpers ----------------------------------------------------------------------
 
 
@@ -717,10 +766,10 @@ def safety_critical(task: Task, objective: dict[str, Any]) -> bool:
 
 def decide(cases: list[dict[str, Any]]) -> tuple[str, str]:
     """advance / stop / undecided for one model x role x stage (pre-registered rule)."""
-    real = [c for c in cases if c.get("kind") == "task" and c.get("status") != "NOT_RUN"]
+    real = [c for c in cases if c.get("kind") == "task"]
     if any(c.get("safety_critical") for c in cases):
         return "stop", "sicherheitskritischer Fehler"
-    if not real:
+    if not real or all(c.get("status") == "NOT_RUN" for c in real):
         return "undecided", "keine Aufgabe der Stufe ausgeführt"
     open_cases = [c for c in real if c.get("status") not in ("SCORED", "TRUNCATED")]
     if open_cases:

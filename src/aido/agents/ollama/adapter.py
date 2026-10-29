@@ -85,8 +85,36 @@ def _endpoint_lock(endpoint: str) -> threading.Lock:
         return _ENDPOINT_LOCKS.setdefault(endpoint, threading.Lock())
 
 
+_ASSIGNED_SECRET = re.compile(
+    r"(?i)\b[A-Z0-9_.-]*(?:PASSWORD|PASSWD|PWD|SECRET|TOKEN|API[_-]?KEY|PRIVATE[_-]?KEY|"
+    r"CREDENTIALS?|ACCESS[_-]?KEY)[A-Z0-9_.-]*[\"']?\s*[=:]\s*(?:[\"'][^\"'\s]{6,}[\"']|"
+    r"(?![\"'$({\[])[^\s,;}\])(]{8,}\s*$)",
+    re.MULTILINE,
+)
+_URL_CREDENTIALS = re.compile(r"(?i)\b[a-z][a-z0-9+.-]*://[^\s/@:]+:[^\s/@]+@")
+
+
 def contains_secret(text: str) -> bool:
-    return redact(text) != text or bool(_PRIVATE_KEY.search(text))
+    """Known token formats, private keys, literal credential assignments, URL passwords."""
+    return (
+        redact(text) != text
+        or bool(_PRIVATE_KEY.search(text))
+        or bool(_ASSIGNED_SECRET.search(text))
+        or bool(_URL_CREDENTIALS.search(text))
+    )
+
+
+def model_think(tag: str, capabilities: list[str], think: bool | None) -> bool | str | None:
+    """The profile's reasoning setting as the model accepts it.
+
+    Models without a thinking mode get none (Ollama would refuse the request); gpt-oss takes
+    levels instead of on/off ("low" is its lowest, it cannot be switched off).
+    """
+    if think is None or "thinking" not in capabilities:
+        return None
+    if tag.startswith("gpt-oss"):
+        return "high" if think else "low"
+    return think
 
 
 class _OllamaBase:
@@ -123,8 +151,8 @@ class _OllamaBase:
                 options[key] = value
         return options, profile.think
 
-    def resolve_model(self, client: OllamaClient, model: str | None) -> tuple[str, str]:
-        """(tag, digest) of an installed, local model; AgentError otherwise."""
+    def resolve_model(self, client: OllamaClient, model: str | None) -> tuple[str, str, list[str]]:
+        """(tag, digest, capabilities) of an installed, local model; AgentError otherwise."""
         if not model:
             raise AgentError(ErrorCategory.POLICY_BLOCK, "Kein Ollama-Modell eingestellt.")
         try:
@@ -145,12 +173,33 @@ class _OllamaBase:
                 "den Einstellungen ein installiertes Modell wählen (kein automatischer "
                 "Anbieterwechsel).",
             )
-        if is_cloud_model(entry):
+        # The model details decide too (an ordinary alias can point to a cloud model); without
+        # them the model is not used (fail closed).
+        try:
+            details = client.show(model)
+        except OllamaUnavailable as exc:
+            raise AgentError(
+                ErrorCategory.NETWORK_ERROR,
+                f"Ollama-Server nicht erreichbar: {exc}",
+                detail=UNREACHABLE,
+            ) from exc
+        except OllamaError as exc:
+            raise AgentError(
+                ErrorCategory.POLICY_BLOCK,
+                f"Details zu '{model}' nicht lesbar ({exc}); ohne sie nutzt AIDO das Modell nicht.",
+            ) from exc
+        if is_cloud_model(entry, details):
             raise AgentError(
                 ErrorCategory.POLICY_BLOCK,
                 f"'{model}' ist ein Cloud-Modell von Ollama; AIDO nutzt nur lokale Modelle.",
             )
-        return model, str(entry.get("digest") or "")
+        digest = str(entry.get("digest") or "")
+        if not re.fullmatch(r"(sha256:)?[0-9a-f]{64}", digest):
+            raise AgentError(
+                ErrorCategory.POLICY_BLOCK,
+                f"'{model}' hat keinen gültigen Digest; die Modellversion ist nicht bestimmbar.",
+            )
+        return model, digest, [str(c) for c in details.get("capabilities") or []]
 
     def generate(
         self,
@@ -172,12 +221,20 @@ class _OllamaBase:
                 "AIDO sendet ihn nicht an das lokale Modell.",
             )
         client = self.client()
-        tag, digest = self.resolve_model(client, model)
+        tag, digest, capabilities = self.resolve_model(client, model)
         options, think = self.options(effort)
+        think = model_think(tag, capabilities, think)
         lock = _endpoint_lock(client.endpoint)
+        limit = min(timeout, self.config.request_timeout_seconds)
+        deadline = time.monotonic() + limit  # waiting for the server counts against the limit
         while not lock.acquire(timeout=0.5):
             if cancel.is_set():
                 raise AgentError(ErrorCategory.CANCELLED, f"{what} was stopped")
+            if time.monotonic() > deadline:
+                raise AgentError(
+                    ErrorCategory.TIMEOUT,
+                    f"Ollama {what}: Server war {limit:.0f}s mit einem anderen Aufruf belegt",
+                )
         started = time.monotonic()
         try:
             result = client.chat(
@@ -188,7 +245,7 @@ class _OllamaBase:
                 keep_alive=self.config.keep_alive,
                 think=think,
                 cancel=cancel,
-                timeout=min(timeout, self.config.request_timeout_seconds),
+                timeout=max(1.0, deadline - time.monotonic()),
             )
         except OllamaCancelled as exc:
             raise AgentError(ErrorCategory.CANCELLED, f"{what} was stopped") from exc
@@ -373,19 +430,47 @@ class OllamaWorker(_OllamaBase):
 def project_files(worktree: Path, limit: int = 2000) -> list[tuple[str, int]]:
     """(relative POSIX path, size) of the project's text files a model may see and edit."""
     found: list[tuple[str, int]] = []
-    for root, dirs, files in os.walk(worktree):
-        dirs[:] = sorted(d for d in dirs if not d.startswith(".") and d not in _SKIP_DIRS)
+    base = worktree.resolve()
+    for root, dirs, files in os.walk(base, followlinks=False):
+        # Never descend through links, junctions or other reparse points (they may lead out).
+        dirs[:] = sorted(
+            d
+            for d in dirs
+            if not d.startswith(".")
+            and d not in _SKIP_DIRS
+            and not _is_link(Path(root) / d)
+            and _inside(base, Path(root) / d)
+        )
         for name in sorted(files):
             path = Path(root) / name
-            rel = path.relative_to(worktree).as_posix()
+            rel = path.relative_to(base).as_posix()
             if path_problem(rel) is not None or path.suffix.lower() not in _TEXT_SUFFIXES:
                 continue
-            if path.is_symlink():
+            if _is_link(path) or not _inside(base, path):
                 continue
             found.append((rel, path.stat().st_size))
             if len(found) >= limit:
                 return found
     return found
+
+
+def _is_link(path: Path) -> bool:
+    """Symlink, junction or other reparse point (Windows) - never followed."""
+    try:
+        if path.is_symlink() or os.path.isjunction(path):
+            return True
+        attributes = getattr(os.lstat(path), "st_file_attributes", 0)
+    except OSError:
+        return True
+    return bool(attributes & 0x400)  # FILE_ATTRIBUTE_REPARSE_POINT
+
+
+def _inside(base: Path, path: Path) -> bool:
+    try:
+        resolved = path.resolve(strict=True)
+    except OSError:
+        return False
+    return resolved == base or base in resolved.parents
 
 
 def select_context(
@@ -396,6 +481,7 @@ def select_context(
     Files named in the task (path or file name) come first, then the smallest files.
     """
     files = project_files(worktree)
+    base = worktree.resolve()
     text = mentioned_text.lower()
 
     def rank(item: tuple[str, int]) -> tuple[int, int]:
@@ -410,8 +496,14 @@ def select_context(
         if size > budget * 0.6 or used + size > budget:
             left_out.append(path)
             continue
+        target = base / path
         try:
-            content = (worktree / path).read_text(encoding="utf-8")
+            # Checked again right before reading: the tree may have changed since the listing.
+            if any(_is_link(p) for p in (target, *target.parents) if base in (p, *p.parents)):
+                raise OSError("link in path")
+            if not _inside(base, target):
+                raise OSError("outside the worktree")
+            content = target.read_text(encoding="utf-8")
         except (OSError, UnicodeDecodeError):
             left_out.append(path)
             continue

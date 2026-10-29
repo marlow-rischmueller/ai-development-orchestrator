@@ -454,10 +454,13 @@ class TaskOutcomes:
                 break
         since = now
         if len(streak) > 1:  # the outage continues: keep the recorded start
-            for event in reversed(self.store.events(run_id=run.id, limit=5000)):
-                if event.type == "waiting_provider" and event.payload.get("task") == task.key:
-                    since = min(datetime.fromisoformat(str(event.payload["since"])), now)
-                    break
+            # Page through all events of the run and keep the latest wait of this task.
+            after = 0
+            while batch := self.store.events(run_id=run.id, after_id=after, limit=2000):
+                for event in batch:
+                    if event.type == "waiting_provider" and event.payload.get("task") == task.key:
+                        since = min(datetime.fromisoformat(str(event.payload["since"])), now)
+                after = batch[-1].id
         limit = self.ollama_max_wait
         if limit is not None and now - since >= limit:
             reason = (

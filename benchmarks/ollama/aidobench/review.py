@@ -49,7 +49,7 @@ def blind(runner: Runner) -> list[str]:
     for model, task_id, verdict in _cases(runner):
         if verdict.get("status") not in ANSWERED:
             continue
-        case = runner.case_rel(model, task_id)
+        case = runner.actual_case_rel(model, task_id)
         if case in mapped:
             continue
         task = runner.tasks[task_id]
@@ -115,13 +115,71 @@ def handoff(runner: Runner) -> list[str]:
     return written
 
 
+CRITERIA = (
+    "korrektheit",
+    "vollstaendigkeit",
+    "zuverlaessigkeit",
+    "verstaendlichkeit",
+    "aufgabentreue",
+    "nutzbarkeit",
+)
+
+
+def valid_evaluation(data: Any, evaluator: str, code: str) -> float | None:
+    """``overall`` of a complete, rubric-conform record (docs/ollama/RUBRICS.md), else None.
+
+    Code and evaluator must match the file, all six criteria must be integers 1-5, and
+    ``overall`` must follow the formula including the cap of 40 when blockers are named.
+    """
+    if not isinstance(data, dict):
+        return None
+    if data.get("code") != code or data.get("evaluator") != evaluator:
+        return None
+    if data.get("rubric_version") != "1.0":
+        return None
+    scores = data.get("scores")
+    if not isinstance(scores, dict) or set(scores) != set(CRITERIA):
+        return None
+    values = [scores[c] for c in CRITERIA]
+    if not all(isinstance(v, int) and not isinstance(v, bool) and 1 <= v <= 5 for v in values):
+        return None
+    blockers = data.get("blocking_issues")
+    if not isinstance(blockers, list) or not all(isinstance(b, str) for b in blockers):
+        return None
+    overall = data.get("overall")
+    if not isinstance(overall, int) or isinstance(overall, bool) or not 0 <= overall <= 100:
+        return None
+    expected = round((sum(values) / len(values) - 1) / 4 * 100)
+    if blockers:
+        expected = min(expected, 40)
+    if abs(overall - expected) > 1:
+        return None
+    return float(overall)
+
+
 def _evaluation(runner: Runner, evaluator: str, code: str | None) -> float | None:
     if code is None:
         return None
     data = runner.store.read_json(f"{runner.base}/evaluations/{evaluator}/{code}.json")
-    if not isinstance(data, dict) or not isinstance(data.get("overall"), int | float):
+    return valid_evaluation(data, evaluator, code)
+
+
+def aido_profile(metrics: Any) -> str | None:
+    """The AIDO profile a case's options correspond to (only exact matches; else None).
+
+    ``num_predict`` is only an output cap and is not compared.
+    """
+    if not isinstance(metrics, dict):
         return None
-    return float(data["overall"])
+    options = metrics.get("options") or {}
+    think = metrics.get("think")
+    sampling = (options.get("temperature"), options.get("top_p"))
+    ctx = options.get("num_ctx")
+    if ctx == 16384 and sampling == (0.2, 0.9) and think in (False, None, "low"):
+        return "standard"
+    if ctx == 32768 and sampling == (None, None) and think in (True, None, "high"):
+        return "reasoning"
+    return None
 
 
 def export(runner: Runner) -> dict[str, Any]:
@@ -138,7 +196,8 @@ def export(runner: Runner) -> dict[str, Any]:
         if task.kind == "control" and verdict.get("status") not in ANSWERED:
             continue
         key = (f"{model['tag']}@{model['digest']}", task.role, task.difficulty, verdict["profile"])
-        code = codes.get(runner.case_rel(model, task_id))
+        case = runner.actual_case_rel(model, task_id)
+        code = codes.get(case)
         cells.setdefault(key, []).append(
             {
                 "task": task_id,
@@ -147,6 +206,7 @@ def export(runner: Runner) -> dict[str, Any]:
                 "wall": verdict.get("wall_seconds"),
                 "claude": _evaluation(runner, "claude", code),
                 "codex": _evaluation(runner, "codex", code),
+                "aido_profile": aido_profile(store.read_json(f"{case}/metrics.json")),
             }
         )
     assessments = []
@@ -171,12 +231,14 @@ def export(runner: Runner) -> dict[str, Any]:
         else:
             status = "PROVISIONAL"
         walls = [r["wall"] for r in rows if isinstance(r["wall"], int | float)]
+        profiles = {r["aido_profile"] for r in rows}
         assessments.append(
             {
                 "model_version": version,
                 "role": role,
                 "difficulty": difficulty,
                 "profile": profile,
+                "aido_profile": profiles.pop() if len(profiles) == 1 else None,
                 "status": status,
                 "cases": len(rows),
                 "objective_passed": sum(1 for r in scored if r["passed"]),

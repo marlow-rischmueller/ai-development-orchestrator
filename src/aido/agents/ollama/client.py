@@ -12,8 +12,10 @@ import contextlib
 import http.client
 import ipaddress
 import json
+import re
 import socket
 import threading
+import time
 import urllib.parse
 from collections.abc import Callable
 from dataclasses import dataclass, field
@@ -75,8 +77,14 @@ def _local_host(host: str) -> bool:
     try:
         address = ipaddress.ip_address(host)
     except ValueError:
-        return "." not in host  # single-label name of the home network (e.g. "gpu-pc")
+        # A single-label name of the home network (e.g. "gpu-pc"). Purely numeric or hex
+        # labels are refused: Windows would read "134744072" or "0x8080808" as an address.
+        return bool(_LABEL.fullmatch(host)) and not _NUMERIC.fullmatch(host)
     return address.is_private or address.is_loopback or address.is_link_local
+
+
+_LABEL = re.compile(r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?")
+_NUMERIC = re.compile(r"(?i)(?:0x)?[0-9a-f]+")
 
 
 def http_transport(
@@ -113,6 +121,8 @@ def http_transport(
 
     worker = threading.Thread(target=exchange, name="ollama-request", daemon=True)
     worker.start()
+    # One deadline for the whole exchange: a server trickling bytes cannot extend it.
+    deadline = time.monotonic() + read_timeout
     try:
         while worker.is_alive():
             worker.join(0.2)
@@ -120,6 +130,10 @@ def http_transport(
                 _close(connection)
                 worker.join(5)
                 raise OllamaCancelled("request cancelled")
+            if time.monotonic() > deadline and worker.is_alive():
+                _close(connection)
+                worker.join(5)
+                raise OllamaTimeout(f"no complete answer within {read_timeout:.0f}s")
     finally:
         _close(connection)
     if "result" in outcome:
@@ -256,7 +270,7 @@ class OllamaClient:
         schema: dict[str, Any] | None,
         options: dict[str, Any],
         keep_alive: str,
-        think: bool | None,
+        think: bool | str | None,
         cancel: threading.Event | None = None,
         timeout: float | None = None,
     ) -> ChatResult:

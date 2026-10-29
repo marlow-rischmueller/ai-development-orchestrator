@@ -72,6 +72,8 @@ class FakeServer:
             {"action": "write_file", "path": "feature.py", "content": "VALUE = 1\n"}
         ]
         self.done_reason = "stop"
+        self.capabilities = ["completion"]
+        self.show_extra: dict[str, Any] = {}
 
     def __call__(
         self,
@@ -88,6 +90,8 @@ class FakeServer:
         request = json.loads(body) if body else {}
         if path == "/api/tags":
             return 200, json.dumps({"models": self.models}).encode()
+        if path == "/api/show":
+            return 200, json.dumps({"capabilities": self.capabilities, **self.show_extra}).encode()
         if path == "/api/version":
             return 200, b'{"version": "0.0-fake"}'
         assert path == "/api/chat", path
@@ -174,17 +178,26 @@ def ollama_env(tmp_path: Path, server: FakeServer, **settings: Any) -> Any:
     return env
 
 
-def assess(data_dir: Path, status: str = "PASS", **evaluations: bool) -> None:
-    entry = {
-        "model_version": VERSION,
-        "role": "reviewer",
-        "difficulty": "medium",
-        "status": status,
-        "cases": 2,
-        "evaluations": evaluations or {"objective": True, "claude": True, "codex": True},
-    }
+def assess(
+    data_dir: Path,
+    status: str = "PASS",
+    levels: tuple[str, ...] = ("easy", "medium", "hard"),
+    profile: str = "standard",
+) -> None:
+    entries = [
+        {
+            "model_version": VERSION,
+            "role": "reviewer",
+            "difficulty": level,
+            "aido_profile": profile,
+            "status": status,
+            "cases": 1,
+            "evaluations": {"objective": True, "claude": True, "codex": True},
+        }
+        for level in levels
+    ]
     source = data_dir / "assessment-source.json"
-    source.write_text(json.dumps({"assessments": [entry]}), encoding="utf-8")
+    source.write_text(json.dumps({"assessments": entries}), encoding="utf-8")
     import_file(source, data_dir)
 
 
@@ -238,12 +251,28 @@ def test_an_activated_and_assessed_local_reviewer_approves_after_a_correction(
 
 def test_a_provisional_or_incomplete_assessment_never_binds(tmp_path: Path) -> None:
     settings = ProjectSettings(ollama_binding_reviews=True, ollama_binding_review_models=[VERSION])
+    bound = {(VERSION, "standard")}
     assess(tmp_path, status="PROVISIONAL")
     assert binding_local_reviewers(settings, load(tmp_path)) == frozenset()
-    assess(tmp_path, objective=True, claude=True)  # Codex evaluation missing
+    assess(tmp_path, levels=("easy", "medium"))  # hard not proven
     assert binding_local_reviewers(settings, load(tmp_path)) == frozenset()
     assess(tmp_path)
-    assert binding_local_reviewers(settings, load(tmp_path)) == {VERSION}
+    assert binding_local_reviewers(settings, load(tmp_path)) == bound
+    # Only for the assessed profile, and only while it keeps its built-in options.
+    assert binding_local_reviewers(settings, load(tmp_path), frozenset({"long"})) == frozenset()
+    # Malformed evidence is refused on import (no truthy strings, no zero cases).
+    bad = {
+        "model_version": VERSION,
+        "role": "reviewer",
+        "difficulty": "easy",
+        "aido_profile": "standard",
+        "status": "PASS",
+        "cases": 0,
+        "evaluations": {"objective": "false", "claude": True, "codex": True},
+    }
+    (tmp_path / "bad.json").write_text(json.dumps({"assessments": [bad]}), encoding="utf-8")
+    with pytest.raises(ValueError):
+        import_file(tmp_path / "bad.json", tmp_path / "other")
     off = settings.model_copy(update={"ollama_binding_reviews": False})
     assert binding_local_reviewers(off, load(tmp_path)) == frozenset()
     other = settings.model_copy(update={"ollama_binding_review_models": [f"{TAG}@{'e' * 64}"]})
@@ -587,7 +616,11 @@ def test_the_gate_treats_local_reviews_as_advisory_unless_bound() -> None:
     }
     advisory = evaluate_gate(**common)
     assert advisory.outcome == "blocked" and "advisory" in advisory.reasons[0]
-    bound = evaluate_gate(**common, binding_local_reviewers=frozenset({VERSION}))
+    bound = evaluate_gate(**common, binding_local_reviewers=frozenset({(VERSION, "standard")}))
+    other_profile = evaluate_gate(
+        **common, binding_local_reviewers=frozenset({(VERSION, "reasoning")})
+    )
+    assert other_profile.outcome == "blocked" and "advisory" in other_profile.reasons[0]
     assert bound.outcome in ("approved", "blocked")
     if bound.outcome == "blocked":  # only for a coverage reason, never for "advisory"
         assert "advisory" not in bound.reasons[0]
@@ -608,3 +641,69 @@ def test_the_client_reads_server_errors_without_crashing() -> None:
 
     with pytest.raises(OllamaModelMissing):
         OllamaClient("http://10.0.0.2:11434", transport=transport).show("x")
+
+
+def test_cloud_aliases_secrets_and_numeric_hosts_are_refused(tmp_path: Path) -> None:
+    server = FakeServer()
+    server.show_extra = {"remote_host": "https://ollama.com", "remote_model": "big"}
+    with pytest.raises(AgentError) as cloud:
+        OllamaReviewer(CONFIG, transport=server).review(_review_request(tmp_path))
+    assert cloud.value.category is ErrorCategory.POLICY_BLOCK and not server.chats
+    for text in (
+        'DB_PASSWORD="ordinary-private-password"',
+        "postgres://app:hunter2secret@db.local/app",
+        "API_KEY=abcdefghijk123",
+    ):
+        assert contains_secret(text), text
+    assert not contains_secret("password = os.environ['DB_PASSWORD']")
+    for bad in ("http://134744072:11434", "http://0x8080808:11434", "http://-x:11434"):
+        with pytest.raises(ValueError):
+            validate_endpoint(bad)
+    assert path_problem("src/secrets/credentials.json") is not None
+    assert path_problem("app/credentials/x.py") is not None
+
+
+def test_reasoning_is_only_sent_to_models_that_have_it() -> None:
+    from aido.agents.ollama.adapter import model_think
+
+    assert model_think("m:1b", ["completion"], True) is None
+    assert model_think("m:1b", ["thinking"], False) is False
+    assert model_think("gpt-oss:20b", ["thinking"], True) == "high"
+    assert model_think("gpt-oss:20b", ["thinking"], False) == "low"
+
+
+def test_a_failed_write_undoes_every_change(tmp_path: Path) -> None:
+    (tmp_path / "keep.py").write_text("old\n", encoding="utf-8")
+    edits = [
+        {"action": "write_file", "path": "keep.py", "content": "new\n"},
+        {"action": "write_file", "path": "pkg", "content": "x"},
+        {"action": "write_file", "path": "pkg/file.py", "content": "y"},
+    ]
+    with pytest.raises(EditRejected):
+        apply_edits({"edits": edits}, tmp_path)
+    assert (tmp_path / "keep.py").read_text(encoding="utf-8") == "old\n"
+    assert not (tmp_path / "pkg").exists()
+
+
+def test_the_worker_context_never_follows_a_junction(tmp_path: Path) -> None:
+    import subprocess
+    import sys
+
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "leak.py").write_text("SECRET_VALUE = 1\n", encoding="utf-8")
+    work = tmp_path / "work"
+    work.mkdir()
+    (work / "main.py").write_text("x = 1\n", encoding="utf-8")
+    if sys.platform != "win32":
+        pytest.skip("junctions exist on Windows only")
+    made = subprocess.run(  # noqa: S603 - fixed argv
+        ["cmd", "/c", "mklink", "/J", str(work / "bridge"), str(outside)],  # noqa: S607
+        capture_output=True,
+        check=False,
+    )
+    if made.returncode != 0:
+        pytest.skip("cannot create a junction here")
+    chosen, _, files = select_context(work, "leak.py bridge", 100_000)
+    assert [p for p, _ in files] == ["main.py"]
+    assert all("leak" not in p for p, _ in chosen)

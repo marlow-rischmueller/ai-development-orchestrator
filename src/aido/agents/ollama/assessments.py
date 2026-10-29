@@ -8,9 +8,11 @@ Uses:
 
 * **Recommendations** in the GUI - only recommendations; the user always picks the model.
 * **Binding local reviews** - the gate accepts an approval of an Ollama reviewer only if the
-  project switch is on, the exact ``tag@digest`` is listed for the project, and there is a
-  ``PASS`` assessment for the reviewer role with both independent evaluations present.
-  ``PROVISIONAL``, missing or outdated (other digest) assessments never qualify.
+  project switch is on, the exact ``tag@digest`` is listed for the project, the review ran
+  with an AIDO profile that is still at its built-in options, and that model version has a
+  ``PASS`` assessment for the reviewer role with this profile at *every* difficulty, each
+  with the objective check and both independent evaluations. ``PROVISIONAL``, missing,
+  partial or outdated (other digest/profile) assessments never qualify.
 """
 
 from __future__ import annotations
@@ -36,6 +38,8 @@ STATUSES = frozenset(
 )
 ROLES = frozenset({"planner", "worker", "reviewer"})
 DIFFICULTIES = frozenset({"easy", "medium", "hard"})
+AIDO_PROFILES = frozenset({"standard", "long", "reasoning"})
+EVIDENCE = ("objective", "claude", "codex")
 
 
 class AssessmentError(ValueError):
@@ -56,12 +60,21 @@ def validate(data: Any) -> list[dict[str, Any]]:
             raise AssessmentError(f"entry {index}: unknown role or difficulty")
         if item.get("status") not in STATUSES:
             raise AssessmentError(f"entry {index}: unknown status {item.get('status')!r}")
-        evaluations = item.get("evaluations") or {}
-        if not isinstance(evaluations, dict):
-            raise AssessmentError(f"entry {index}: evaluations must be an object")
+        evaluations = item.get("evaluations")
+        if not isinstance(evaluations, dict) or any(
+            not isinstance(evaluations.get(k), bool) for k in EVIDENCE
+        ):
+            raise AssessmentError(f"entry {index}: evaluations need booleans {EVIDENCE}")
         cases = item.get("cases")
-        if not isinstance(cases, int) or cases < 0:
+        if not isinstance(cases, int) or isinstance(cases, bool) or cases < 0:
             raise AssessmentError(f"entry {index}: cases must be a non-negative integer")
+        if item["status"] in ("PASS", "FAIL") and (
+            cases < 1 or not all(evaluations[k] is True for k in EVIDENCE)
+        ):
+            raise AssessmentError(f"entry {index}: PASS/FAIL needs cases and all evaluations")
+        profile = item.get("aido_profile")
+        if profile is not None and profile not in AIDO_PROFILES:
+            raise AssessmentError(f"entry {index}: unknown aido_profile {profile!r}")
         out.append(item)
     return out
 
@@ -93,18 +106,37 @@ def qualifies_for_binding_review(item: dict[str, Any]) -> bool:
     return (
         item.get("role") == "reviewer"
         and item.get("status") == "PASS"
-        and all(evaluations.get(k) for k in ("objective", "claude", "codex"))
+        and item.get("aido_profile") in AIDO_PROFILES
+        and isinstance(item.get("cases"), int)
+        and item["cases"] >= 1
+        and all(evaluations.get(k) is True for k in EVIDENCE)
     )
 
 
 def binding_local_reviewers(
-    settings: ProjectSettings, assessments: list[dict[str, Any]]
-) -> frozenset[str]:
-    """``tag@digest`` of the local models whose review approvals count for this project."""
+    settings: ProjectSettings,
+    assessments: list[dict[str, Any]],
+    unchanged_profiles: frozenset[str] = AIDO_PROFILES,
+) -> frozenset[tuple[str, str]]:
+    """(``tag@digest``, profile) pairs whose review approvals count for this project.
+
+    A pair qualifies only with PASS at every difficulty for that profile, and only while the
+    profile still has its built-in options (``unchanged_profiles``).
+    """
     if not settings.ollama_binding_reviews:
         return frozenset()
-    proven = {a["model_version"] for a in assessments if qualifies_for_binding_review(a)}
-    return frozenset(m for m in settings.ollama_binding_review_models if m in proven)
+    passed: dict[tuple[str, str], set[str]] = {}
+    for item in assessments:
+        if qualifies_for_binding_review(item):
+            key = (item["model_version"], item["aido_profile"])
+            passed.setdefault(key, set()).add(item["difficulty"])
+    return frozenset(
+        (version, profile)
+        for (version, profile), levels in passed.items()
+        if levels == DIFFICULTIES
+        and profile in unchanged_profiles
+        and version in settings.ollama_binding_review_models
+    )
 
 
 def recommendations(assessments: list[dict[str, Any]], role: str) -> list[dict[str, Any]]:

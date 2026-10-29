@@ -10,6 +10,7 @@ it unusable. In both cases nothing is written.
 
 from __future__ import annotations
 
+import contextlib
 import re
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -47,7 +48,10 @@ MAX_FILE_CHARS = 400_000
 CRLF, LF = "\r\n", "\n"
 MAX_EDITS = 40
 _RESERVED = re.compile(r"^(con|prn|aux|nul|com[0-9]|lpt[0-9])(\..*)?$", re.IGNORECASE)
-_PROTECTED_NAMES = frozenset({"aido.yaml", "config.yaml"})
+_PROTECTED_NAMES = frozenset(
+    {"aido.yaml", "config.yaml", "credentials.json", "id_rsa", "id_ed25519", "id_ecdsa"}
+)
+_SECRET_DIRS = frozenset({"secrets", "secret", "credentials"})
 _SECRET_SUFFIXES = (".pem", ".key", ".p12", ".pfx", ".keystore")
 
 
@@ -87,7 +91,7 @@ def path_problem(path: Any) -> str | None:
     lowered = [part.lower() for part in parts]
     if any(_RESERVED.match(part) for part in lowered):
         return "reserved device name"
-    if lowered[-1] in _PROTECTED_NAMES or lowered[0] == "secrets":
+    if lowered[-1] in _PROTECTED_NAMES or any(p in _SECRET_DIRS for p in lowered):
         return "protected path"
     if lowered[-1].endswith(_SECRET_SUFFIXES):
         return "protected path"
@@ -156,19 +160,62 @@ def apply_edits(answer: dict[str, Any], worktree: Path) -> EditOutcome:
             planned[path] = replaced
         else:
             raise EditRejected(f"edit {index}: unknown action {action!r}", unsafe=False)
+    _check_conflicts(base, planned)
+    # Apply; on any failure restore every file touched so far (no partial changes).
+    originals: dict[str, bytes | None] = {}
+    created_dirs: list[Path] = []
     outcome = EditOutcome()
-    for path, content in planned.items():
-        target = targets[path]
-        if content is None:
-            target.unlink()
-            outcome.deleted.append(path)
-        else:
+    try:
+        for path, content in planned.items():
+            target = targets[path]
+            originals[path] = target.read_bytes() if target.is_file() else None
+            if content is None:
+                target.unlink()
+                outcome.deleted.append(path)
+                continue
+            missing = [p for p in reversed(target.parents) if base in p.parents and not p.exists()]
             target.parent.mkdir(parents=True, exist_ok=True)
+            created_dirs.extend(missing)
             _target(base, path)  # re-check after creating folders
             text = content.replace(CRLF, LF)
             target.write_text(text, encoding="utf-8", newline=CRLF if crlf[path] else LF)
             outcome.written.append(path)
+    except (OSError, EditRejected) as exc:
+        _restore(targets, originals, created_dirs)
+        if isinstance(exc, EditRejected):
+            raise
+        raise EditRejected(f"writing failed, all changes undone: {exc}", unsafe=False) from exc
     return outcome
+
+
+def _check_conflicts(base: Path, planned: dict[str, str | None]) -> None:
+    """A planned file must not be a folder of another planned file or below an existing file."""
+    written = {p for p, c in planned.items() if c is not None}
+    for path in written:
+        parts = path.split("/")
+        for depth in range(1, len(parts)):
+            prefix = "/".join(parts[:depth])
+            if prefix in written:
+                raise EditRejected(f"{path}: {prefix} is written as a file", unsafe=False)
+            if (base / prefix).is_file() and planned.get(prefix, "") is not None:
+                raise EditRejected(f"{path}: {prefix} is an existing file", unsafe=False)
+
+
+def _restore(
+    targets: dict[str, Path], originals: dict[str, bytes | None], created: list[Path]
+) -> None:
+    for path, data in originals.items():
+        target = targets[path]
+        try:
+            if data is None:
+                target.unlink(missing_ok=True)
+            else:
+                target.write_bytes(data)
+        except OSError:
+            pass  # best effort; the worktree is AIDO's own task worktree
+    for folder in reversed(created):
+        with contextlib.suppress(OSError):
+            folder.rmdir()
 
 
 def _read(target: Path) -> str | None:

@@ -142,6 +142,8 @@ class ResultStore:
         write_new(self.spool.joinpath(*parts), raw)
         with (self.spool / "pending.jsonl").open("a", encoding="utf-8") as handle:
             handle.write(json.dumps({"rel": "/".join(parts), "sha256": sha256(raw)}) + "\n")
+            handle.flush()
+            os.fsync(handle.fileno())
         return "spool"
 
     def replace(self, rel: str, data: bytes | str) -> str:
@@ -235,13 +237,31 @@ class ResultStore:
     # --- spool --------------------------------------------------------------------------
 
     def pending(self) -> list[dict[str, str]]:
+        """Indexed spool files plus raw records found by scanning (crash before indexing)."""
         index = self.spool / "pending.jsonl"
-        if not index.is_file():
-            return []
-        entries = []
-        for line in index.read_text(encoding="utf-8").splitlines():
-            if line.strip():
-                entries.append(json.loads(line))
+        entries: list[dict[str, str]] = []
+        if index.is_file():
+            for line in index.read_text(encoding="utf-8").splitlines():
+                try:
+                    entries.append(json.loads(line))
+                except json.JSONDecodeError:
+                    continue  # a cut-off last line; the scan below finds the file
+        known = {e.get("rel") for e in entries}
+        campaigns = self.spool / "campaigns"
+        if campaigns.is_dir():
+            for path in sorted(campaigns.rglob("*")):
+                if not path.is_file() or path.name.startswith("."):
+                    continue
+                rel = path.relative_to(self.spool).as_posix()
+                if rel in known or rel.split("/")[2:3] not in (
+                    ["cases"],
+                    ["gpu"],
+                    ["blind"],
+                    ["private"],
+                    ["evaluations"],
+                ):
+                    continue
+                entries.append({"rel": rel, "sha256": sha256(path.read_bytes())})
         return entries
 
     def sync(self) -> dict[str, list[str]]:
