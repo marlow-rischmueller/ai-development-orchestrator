@@ -11,6 +11,8 @@ from datetime import timedelta
 from pathlib import Path
 from typing import Any
 
+import pytest
+
 from aido.agents.base import ReviewRequest, ReviewResult, WorkerRequest, WorkerResult
 from aido.engine.planning import PlanningService
 from aido.models import TaskStatus
@@ -124,3 +126,84 @@ def test_an_unexpected_planner_error_fails_the_plan(tmp_path: Path) -> None:
     assert current["status"] == "failed"
     assert "TypeError" in (current["error"] or "")
     assert current["finished_at"] is not None
+
+
+def test_a_failing_clean_up_does_not_hide_the_call_failure(tmp_path: Path) -> None:
+    from aido.storage.database import StorageError
+
+    worker = BrokenWorker(failures=99, error=RuntimeError("adapter bug"))
+    env = make_env(tmp_path, worker=worker, max_technical_retries=1)
+    env.store.create_task(env.project_id, title="A", description="a", acceptance="-")
+
+    def broken_return(call_id: str) -> None:
+        raise StorageError("database is locked")
+
+    env.store.return_messages = broken_return  # type: ignore[method-assign]
+    run = env.orchestrator.start_run(env.project_id)
+
+    _drive(env, run.id, "T1")
+
+    task = env.task("T1")
+    assert task.status is TaskStatus.BLOCKED
+    assert len(worker.requests) == 2
+    assert [c.status for c in env.store.list_agent_calls(task_id=task.id)] == ["failed"] * 2
+
+
+def test_a_call_whose_outcome_was_not_saved_is_a_bounded_retry(tmp_path: Path) -> None:
+    from aido.storage.database import StorageError
+
+    worker = BrokenWorker(failures=1, error=RuntimeError("adapter bug"))
+    env = make_env(tmp_path, worker=worker)
+    env.store.create_task(env.project_id, title="A", description="a", acceptance="-")
+    run = env.orchestrator.start_run(env.project_id)
+    real_finish = env.store.finish_agent_call
+    failures = []
+
+    def finish_once_broken(call_id: str, **fields: Any) -> None:
+        if not failures:
+            failures.append(call_id)
+            raise StorageError("disk I/O error")
+        real_finish(call_id, **fields)
+
+    env.store.finish_agent_call = finish_once_broken  # type: ignore[method-assign]
+    env.orchestrator.tick(run.id)  # starts T1
+    with pytest.raises(StorageError):
+        env.orchestrator.tick(run.id)  # the worker fails and its outcome cannot be saved
+    assert env.store.running_agent_call(env.task("T1").id) is not None
+
+    _drive(env, run.id, "T1")
+
+    task = env.task("T1")
+    assert task.status is TaskStatus.COMPLETED
+    assert len(worker.requests) == 2  # no extra start while the orphan was still "running"
+    statuses = [c.status for c in env.store.list_agent_calls(task_id=task.id) if c.role == "worker"]
+    assert statuses == ["interrupted", "done"]
+    assert task.technical_retries == 0  # reset by the successful commit
+
+
+def test_names_from_before_the_module_split_stay_importable() -> None:
+    from aido.engine.scheduler import (  # noqa: F401
+        HARNESS_LABELS,
+        MAX_PLAUSIBLE_RESET,
+        SELF_TEST_COMMAND,
+        SELF_TEST_ENV,
+        AgentFactory,
+        AgentSet,
+        Clock,
+        GitFactory,
+        Orchestrator,
+        QualityStop,
+        RunStartError,
+        _reload_wanted,
+        independence,
+    )
+    from aido.storage.engine import (  # noqa: F401
+        MAX_TEXT,
+        AgentCallRecord,
+        ConflictError,
+        EngineStore,
+        EventIn,
+        NotFoundError,
+        ValidationFailed,
+        utcnow,
+    )

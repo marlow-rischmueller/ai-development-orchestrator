@@ -2,8 +2,10 @@
 
 Stand 29.10.2026. Trennt **aktuelle** Dokumente (beschreiben den heutigen Code und gelten)
 von **historischen** Aufträgen und Nachweisen (bleiben unverändert erhalten, beschreiben
-einen früheren Stand oder einen damaligen Auftrag). Bei Widersprüchen gilt: Code und Tests,
-dann die aktuellen Dokumente, dann die verbindliche Spezifikation für Umfang und Priorität.
+einen früheren Stand oder einen damaligen Auftrag). Umfang und Priorität bestimmt die
+verbindliche Spezifikation (unten). Was tatsächlich umgesetzt ist, zeigen Code und Tests;
+weicht ein aktuelles Dokument davon ab, ist das Dokument zu korrigieren – eine fehlende
+Umsetzung hebt aber keine Anforderung der Spezifikation auf.
 
 ## Aktuell – zuerst lesen
 

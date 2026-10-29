@@ -38,6 +38,7 @@ from aido.storage.database import Database, StorageError
 from aido.storage.evidence import EvidenceRecords
 from aido.storage.plans_messages import PlanAndMessageRecords
 from aido.storage.store_base import (
+    MAX_TEXT,
     AgentCallRecord,
     ConflictError,
     EventIn,
@@ -870,7 +871,9 @@ def _run_from_row(row: sqlite3.Row) -> Run:
     )
 
 
+# Names importable from this module before the split into record modules stay importable.
 __all__ = [
+    "MAX_TEXT",
     "AgentCallRecord",
     "ConflictError",
     "EngineStore",

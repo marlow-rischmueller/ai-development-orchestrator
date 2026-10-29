@@ -46,13 +46,14 @@ from pathlib import Path
 from typing import Any
 
 from aido.agents.base import AgentError, Planner, Reviewer, Worker
+from aido.agents.limits import MAX_PLAUSIBLE_RESET
 from aido.engine.learning import RoutingService
 from aido.engine.run_start import QualityStop, RunStartChecks, RunStartError
 from aido.engine.task_outcome import TaskOutcomes
 from aido.engine.testrun import TestRunner
-from aido.engine.verification import VerificationSteps, independence
+from aido.engine.verification import VerificationSteps, _reload_wanted, independence
 from aido.engine.window import next_window_start, within_window
-from aido.engine.worker_step import WorkerSteps
+from aido.engine.worker_step import SELF_TEST_COMMAND, SELF_TEST_ENV, WorkerSteps
 from aido.git.repo import GitError, GitRepo
 from aido.models import (
     DONE_TASK_STATUSES,
@@ -701,11 +702,19 @@ def _next_action(task: Task) -> str:
     }.get(task.status, "select next ready task")
 
 
+# Names importable from this module before the split into stage modules stay importable.
 __all__ = [
     "HARNESS_LABELS",
+    "MAX_PLAUSIBLE_RESET",
+    "SELF_TEST_COMMAND",
+    "SELF_TEST_ENV",
+    "AgentFactory",
     "AgentSet",
+    "Clock",
+    "GitFactory",
     "Orchestrator",
     "QualityStop",
     "RunStartError",
+    "_reload_wanted",
     "independence",
 ]

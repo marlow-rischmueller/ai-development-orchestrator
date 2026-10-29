@@ -393,6 +393,7 @@ class VerificationSteps:
             if c.role == reviewer.role
             and c.idempotency_key.startswith(f"{task.id}:a{task.attempt}:")
         ]
+        self._close_orphaned_calls(calls)
         log = self._log_path(run, task, f"review-n{len(calls) + 1}")
         stream = log.with_suffix(".jsonl")
         call, created = self.store.start_agent_call(

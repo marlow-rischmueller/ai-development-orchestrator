@@ -102,6 +102,7 @@ class WorkerSteps:
             if c.role == role and c.idempotency_key.startswith(f"{task.id}:a{task.attempt}:")
         ]
         if not any(c.status == "done" for c in calls):
+            self._close_orphaned_calls(calls)
             decision = self._route(
                 lambda: self.routing.worker(run, task, kind, self._last_decision(run, task, role))
             )
@@ -214,7 +215,9 @@ class WorkerSteps:
         Every failure finishes the call record. An exception that is not an ``AgentError``
         (an adapter bug, a file-system problem) counts as a crash of the tool and so takes the
         bounded technical-retry path; it must not leave the call ``running`` and start the
-        agent again on every tick. Git errors keep their own handling in ``tick``.
+        agent again on every tick. Git errors keep their own handling in ``tick``. A
+        ``ConflictError`` raised inside the call is deliberately not passed on as such: ``tick``
+        would only log it and start the agent again without a limit.
         """
         started = time.monotonic()
         try:
@@ -227,8 +230,6 @@ class WorkerSteps:
                 error = AgentError(
                     ErrorCategory.TOOL_CRASH, f"{prefix} in the {call.role} call: {exc}"
                 )
-            if cleanup is not None:
-                cleanup()
             self.store.finish_agent_call(
                 call.id,
                 status="cancelled" if error.category is ErrorCategory.CANCELLED else "failed",
@@ -238,6 +239,11 @@ class WorkerSteps:
                 usage=error.usage,
                 duration_seconds=round(time.monotonic() - started, 1),
             )
+            if cleanup is not None:
+                try:
+                    cleanup()
+                except Exception:  # must not replace the call's own failure
+                    logger.exception("clean-up after the %s call %s failed", call.role, call.id)
             if error is exc or isinstance(exc, GitError):
                 raise
             logger.exception("unexpected error in the %s call %s", call.role, call.id)
@@ -253,6 +259,28 @@ class WorkerSteps:
         if result.rate_limits:
             self.store.add_quota_snapshot(harness, result.rate_limits)
         return result
+
+    def _close_orphaned_calls(self, calls: list[AgentCallRecord]) -> None:
+        """Treat a call of this attempt that is still recorded as running as crashed.
+
+        Steps run one at a time and recovery closes the calls of a dead process, so such a
+        record is not executing: its outcome could not be saved (e.g. a storage error). It
+        becomes a bounded technical retry instead of a silent new start of the agent.
+        """
+        orphans = [c for c in calls if c.status == "running"]
+        if not orphans:
+            return
+        for orphan in orphans:
+            self.store.finish_agent_call(
+                orphan.id,
+                status="interrupted",
+                error_category=ErrorCategory.TOOL_CRASH.value,
+                error_detail="the outcome of this call was not recorded",
+            )
+        raise AgentError(
+            ErrorCategory.TOOL_CRASH,
+            f"the outcome of the previous {orphans[0].role} call was not recorded",
+        )
 
     @staticmethod
     def _route(choose: Callable[[], Decision]) -> Decision:
