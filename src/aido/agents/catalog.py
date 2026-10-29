@@ -49,6 +49,7 @@ STATUS_LABELS = {
     "configured": "in config.yaml eingetragen – bitte zuerst testen",
     "unverified": "nicht bestätigt – bitte zuerst testen",
     "failed": "letzter Test fehlgeschlagen",
+    "unavailable": "nicht wählbar",
 }
 KNOWN_CLAUDE_ALIASES = ("fable", "opus", "sonnet", "haiku")
 _HELP_CACHE_SECONDS = 600.0
@@ -111,12 +112,14 @@ class ModelCatalog:
         runner: Runner = run_process,
         codex_home: Path | None = None,
         which: Callable[[str], list[str]] = resolve_command,
+        ollama: Callable[[], HarnessInfo] | None = None,
     ) -> None:
         self._evidence = evidence
         self._extra = {k: list(v) for k, v in (extra_models or {}).items()}
         self._runner = runner
         self._codex_home = codex_home
         self._which = which
+        self._ollama = ollama  # live inventory of the local-model server (agents/ollama)
         self._lock = threading.Lock()
         self._claude_help: tuple[float, str] | None = None
 
@@ -184,7 +187,10 @@ class ModelCatalog:
 
     def harnesses(self) -> list[HarnessInfo]:
         evidence = self._evidence()
-        return [self._claude(evidence), self._codex(evidence)]
+        found = [self._claude(evidence), self._codex(evidence)]
+        if self._ollama is not None:
+            found.append(self._ollama())
+        return found
 
     def _status(
         self,
@@ -303,6 +309,10 @@ class ModelCatalog:
 
     def check_selection(self, harness: str, model: str, effort: str) -> str | None:
         """A German explanation why this combination cannot run, or None."""
+        if harness == "ollama":
+            info = next((h for h in self.harnesses() if h.harness == harness), None)
+            if info is None or not info.installed:
+                return None  # server unreachable: a run waits for it, the setting may be right
         option = self.find(harness, model)
         label = HARNESS_LABELS.get(harness, harness)
         if option is None:

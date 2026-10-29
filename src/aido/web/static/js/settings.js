@@ -92,6 +92,8 @@ function profileCard() {
     el("h3", { text: profile.label }), el("p", { class: "small", text: profile.explain }),
     button("Übernehmen", () => {
       for (const [key, value] of Object.entries(profile.settings)) {
+        // Local models keep the user's own model and profile choice (no automatic choice).
+        if ((key.endsWith("_model") || key.endsWith("_effort")) && s()[`${key.split("_")[0]}_harness`] === "ollama") continue;
         if (key.endsWith("_effort")) {
           const role = key.split("_")[0];
           const allowed = effortsFor(s()[`${role}_harness`], s()[`${role}_model`]);
@@ -132,7 +134,7 @@ function roleCard(role) {
   const harness = s()[`${role}_harness`];
   const controls = roleControls(role, title, s(), set, catalog, draw);
   const current = s()[`${role}_model`];
-  const check = current !== AUTO && s()[`${role}_effort`] !== AUTO
+  const check = harness !== "ollama" && current !== AUTO && s()[`${role}_effort`] !== AUTO
     ? button("Verfügbarkeit testen", () => checkModel(harness, current, s()[`${role}_effort`]), "small ghost",
       { title: "Macht einen sehr kleinen echten Aufruf (wenige Tokens Ihres Kontingents)." })
     : null;
@@ -347,7 +349,8 @@ function workflowCard() {
       number("codex_pause_percent", "Codex: Pause ab (%)", 50, 100, "5-Stunden- und Wochenfenster")),
     el("p", { class: "muted small", text: "Erreicht ein Fenster den Wert, startet AIDO keine neuen Aufrufe dieses Anbieters mehr; ein laufender Schritt wird sauber beendet. Nach dem Reset geht es selbstständig weiter. 100 % = erst beim echten Limit. Nur echte Anbieterwerte zählen – ohne verlässliche Werte reagiert AIDO auf die Limitmeldung der CLI." }),
     toggle("resume_worker_session", "Korrekturen setzen die Worker-Sitzung fort", "spart Tokens: der Worker kennt Aufgabe und Code schon"),
-    toggle("worker_self_test", "Worker darf die Tests selbst ausführen", "in der Sandbox, wenn isoliert – findet Fehler vor dem Review"));
+    toggle("worker_self_test", "Worker darf die Tests selbst ausführen", "in der Sandbox, wenn isoliert – findet Fehler vor dem Review"),
+    ollamaBinding());
 }
 
 function gitCard() {
@@ -407,4 +410,21 @@ async function save() {
 
 export function hasUnsavedChanges() {
   return dirty;
+}
+
+// Local models: reviews are advisory unless the user binds exact model versions here; the gate
+// additionally needs a complete PASS assessment for reviews (aido/agents/ollama/assessments.py).
+function ollamaBinding() {
+  const uses = ["worker", "reviewer", "planner"].some((r) => s()[`${r}_harness`] === "ollama");
+  if (!uses && !s().ollama_binding_reviews) return null;
+  const list = el("input", { type: "text", value: (s().ollama_binding_review_models || []).join(", "), maxlength: 1200,
+    placeholder: "modell:tag@<sha256-Digest>, …",
+    on: { change: (e) => set("ollama_binding_review_models", e.target.value.split(",").map((x) => x.trim()).filter(Boolean)) } });
+  return el("div", { class: "warn-box" },
+    el("h3", { text: "Lokale Modelle (Ollama)" }),
+    el("p", { class: "small", text: "Reviews lokaler Modelle sind standardmäßig nur beratend: Einwände führen zu Korrekturen, eine Freigabe zählt nicht – die Aufgabe hält dann an. Eine bindende Freigabe ist nur für hier genannte Modellversionen möglich und nur, wenn für sie ein vollständiger Eignungsnachweis (objektiv + Claude + Codex, Status PASS) importiert ist. Lokale Modelle werden nie automatisch gewählt und AIDO wechselt nie selbst den Anbieter." }),
+    el("label", { class: "checkbox" },
+      el("input", { type: "checkbox", checked: s().ollama_binding_reviews || undefined, on: { change: (e) => set("ollama_binding_reviews", e.target.checked) } }),
+      el("span", { text: "Lokale Reviews dürfen in diesem Projekt freigeben (nur unten genannte, nachgewiesen geeignete Modellversionen)" })),
+    el("label", {}, "Freigabeberechtigte Modellversionen (Tag@Digest)", list));
 }

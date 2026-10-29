@@ -40,6 +40,7 @@ async function load() {
     api("/api/doctor"), api("/api/config"), api("/api/power"), api(quotaUrl("/api/quota")), api("/api/sandbox"),
     api("/api/scheduler"), api("/api/projects"),
   ]);
+  const ollama = await api("/api/ollama/status").catch(() => null);
   let settings = null;
   let tasks = [];
   if (state.projectId) {
@@ -54,6 +55,7 @@ async function load() {
     updateCard(),
     projectCard(projects),
     el("div", { class: "grid-2" }, doctorCard(doctor), statusCard({ config, power, quota, scheduler })),
+    ollamaCard(ollama),
     glossaryCard());
 }
 
@@ -155,4 +157,47 @@ function quotaBlock(quota) {
 function glossaryCard() {
   return el("section", { class: "card" }, el("h2", { text: "Begriffe kurz erklärt" }),
     el("dl", { class: "glossary" }, ...GLOSSARY.flatMap(([term, text]) => [el("dt", { text: term }), el("dd", { text })])));
+}
+
+// Local models (Ollama): server, inventory, GPU residency as reported, imported assessments.
+const ROLE_DE = { planner: "Planer", worker: "Worker", reviewer: "Reviewer" };
+const STAGE_DE = { easy: "einfach", medium: "mittel", hard: "schwer" };
+
+function ollamaCard(data) {
+  if (!data || !data.server || !data.server.configured) {
+    return el("section", { class: "card" }, el("h2", { text: "Lokale Modelle (Ollama)" }),
+      el("p", { class: "muted", text: "Nicht konfiguriert. Endpunkt nur in config.yaml (ollama.endpoint) – siehe docs/ollama/RUNBOOK.md." }));
+  }
+  const srv = data.server;
+  const head = el("div", { class: "row wrap" },
+    chip(srv.reachable ? "erreichbar" : "nicht erreichbar", srv.reachable ? "success" : "error", srv.error || ""),
+    el("span", { class: "small", text: `${srv.endpoint} · Version ${srv.version || "unbekannt"}${srv.response_ms != null ? ` · ${srv.response_ms} ms` : ""}` }),
+    button("Verbindung prüfen", async () => { await api("/api/ollama/status?fresh=true"); load(); }, "small ghost"));
+  const warn = srv.plain_http ? el("p", { class: "small warn-box", text: "Unverschlüsselt (HTTP) im Heimnetz: Projektcode geht im Klartext zum Ollama-PC. Firewall des Ollama-PCs auf diesen Rechner beschränken, keine Portfreigabe im Router." }) : null;
+  const models = el("table", { class: "small" },
+    el("tr", {}, ...["Modell", "Größe", "Quant.", "Digest", "Fähigkeiten", "Kontext"].map((h) => el("th", { text: h }))),
+    ...(srv.models || []).map((m) => el("tr", {},
+      el("td", { text: m.name + (m.cloud ? " (Cloud – nicht wählbar)" : "") }), el("td", { text: m.parameters || "?" }),
+      el("td", { text: m.quantization || "?" }), el("td", { text: (m.digest || "").slice(0, 12) }),
+      el("td", { text: (m.capabilities || []).join(", ") }), el("td", { text: m.context_length ?? "unbekannt" }))));
+  const loaded = (srv.loaded || []).length
+    ? el("ul", { class: "small" }, ...srv.loaded.map((m) => el("li", { text: `${m.name} · Kontext ${m.context_length ?? "?"} · ${m.residency} · bis ${dateTime(m.expires_at)}` })))
+    : el("p", { class: "muted small", text: "Kein Modell geladen." });
+  const rows = data.assessments || [];
+  const assessed = rows.length
+    ? el("table", { class: "small" },
+      el("tr", {}, ...["Modellversion", "Rolle", "Stufe", "Profil", "Status", "Fälle", "Bewertungen", "Median s"].map((h) => el("th", { text: h }))),
+      ...rows.map((a) => el("tr", {},
+        el("td", { text: a.model_version.replace(/@(.{12}).*$/, "@$1…") }), el("td", { text: ROLE_DE[a.role] || a.role }),
+        el("td", { text: STAGE_DE[a.difficulty] || a.difficulty }), el("td", { text: a.profile || "?" }),
+        el("td", {}, chip(a.status, a.status === "PASS" ? "success" : a.status === "FAIL" ? "error" : "warning", a.confidence || "")),
+        el("td", { text: String(a.cases) }),
+        el("td", { text: Object.entries(a.evaluations || {}).filter(([, v]) => v).map(([k]) => k).join(", ") || "keine" }),
+        el("td", { text: a.median_wall_seconds ?? "unbekannt" }))))
+    : el("p", { class: "muted small", text: "Noch keine Eignungsnachweise importiert (aido ollama import-assessments). Ohne Nachweis gibt es nur manuelle Wahl und keine bindenden lokalen Reviews." });
+  return el("section", { class: "card" }, el("h2", { text: "Lokale Modelle (Ollama)" }), head, warn,
+    el("h3", { text: "Installierte Modelle" }), models,
+    el("h3", { text: "Geladen (GPU laut Server)" }), loaded,
+    el("h3", { text: "Eignung aus Benchmarks (Einzelmessungen – Konfidenz beachten)" }), assessed,
+    el("p", { class: "muted small", text: `Profile: ${Object.entries(data.profiles || {}).map(([k, v]) => `${k} = ${v.num_ctx} Kontext${v.think ? ", Denken an" : ""}`).join(" · ")}. Wartezeit bei ausgeschaltetem Server: ${data.max_wait_minutes ? data.max_wait_minutes + " min" : "unbegrenzt"}, danach Rückfrage.` }));
 }

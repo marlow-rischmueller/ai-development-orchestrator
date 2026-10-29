@@ -55,6 +55,7 @@ from aido.updater.service import UpdateService
 from aido.web.agents_api import agents_router
 from aido.web.coordination import WriteLeaseMiddleware
 from aido.web.engine_api import engine_router
+from aido.web.ollama_api import ollama_router
 from aido.web.server import Lifecycle, bind_address
 from aido.web.update_api import update_router
 
@@ -267,6 +268,7 @@ def create_app(
         service.planning = planning  # waiting plans continue after a usage reset
     app.include_router(engine_router(orchestrator, service, planning))
     app.include_router(agents_router(orchestrator))
+    app.include_router(ollama_router(config, orchestrator))
     app.include_router(update_router(UpdateService(orchestrator, config, paths, lifecycle)))
 
     app.mount("/static", StaticFiles(directory=STATIC_DIR), name="static")

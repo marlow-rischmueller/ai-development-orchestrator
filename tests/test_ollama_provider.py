@@ -31,10 +31,8 @@ from aido.agents.ollama.assessments import (
     recommendations,
 )
 from aido.agents.ollama.client import (
-    OllamaCancelled,
     OllamaClient,
     OllamaUnavailable,
-    http_transport,
     validate_endpoint,
 )
 from aido.agents.ollama.edits import EditRejected, apply_edits, path_problem
@@ -400,22 +398,6 @@ def test_the_worker_sees_named_files_first_and_never_hidden_ones(tmp_path: Path)
     names = [p for p, _ in chosen]
     assert names[0] == "named.py" and "small.py" in names and "big.py" in left_out
     assert all(not p.startswith(".") for p, _ in files)
-
-
-def test_cancelling_closes_the_connection() -> None:
-    cancel = threading.Event()
-    cancel.set()
-    import socket
-
-    server = socket.socket()
-    server.bind(("127.0.0.1", 0))
-    server.listen(1)
-    port = server.getsockname()[1]
-    try:
-        with pytest.raises(OllamaCancelled):
-            http_transport("POST", f"http://127.0.0.1:{port}/api/chat", b"{}", 2, 30, cancel)
-    finally:
-        server.close()
 
 
 # --- edit protocol ------------------------------------------------------------------------

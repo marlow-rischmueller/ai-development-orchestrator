@@ -94,7 +94,13 @@ def build_orchestrator(config: AidoConfig, paths: AidoPaths, database: Database)
         paths.data_dir / "sandbox-probe",
         CodexSandbox(extra_read_roots=[Path(r) for r in config.sandbox_read_roots]),
     )
-    catalog = ModelCatalog(evidence=store.model_evidence, extra_models=config.extra_models)
+    from aido.agents.ollama.status import harness_info
+
+    catalog = ModelCatalog(
+        evidence=store.model_evidence,
+        extra_models=config.extra_models,
+        ollama=lambda: harness_info(config.ollama),
+    )
     from aido.engine.finalize import auto_finalize
 
     orchestrator = Orchestrator(
