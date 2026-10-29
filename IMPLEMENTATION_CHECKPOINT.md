@@ -1,4 +1,33 @@
-# Aktueller Arbeitsstand: Git-/Release-Vorbereitung (28.10.2026)
+# Aktueller Arbeitsstand: gezielte Sicherheitskorrektur IR-1 (29.10.2026)
+
+Branch `fix/ir1-integration-gate`, ab unverändertem Kandidaten
+`4890dbedbc0409c01061b29ba69ccc6c76f8d906`. Code/Testcommit:
+`b4132741671d7e96d5eb9f0b81d4c2fb650283c2`; nachfolgender Abschluss nur Dokumentation.
+Lokaler und GitHub-Abschluss verwenden dieselbe eingefrorene Gate-Policy wie die
+reguläre Freigabe; auch frühere noch nicht übernommene Runs werden geprüft.
+Altfreigaben ohne vollständige Coverage werden sicher verweigert. Kein neuer
+Wiederaufnahmeablauf für Altruns. Details: `docs/evidence/ir1/README.md`.
+
+40 neue Regressionstests bestanden (Host, Windows 11, Python 3.13.16, Fake-Agenten,
+temporäre Repos); echte v4→v5-Migration mit synthetischem Altbestand geprüft.
+Vollständige Suite auf b413274: A **508 passed, 28 skipped**, B **211 passed**,
+zusammen **719 passed, 28 skipped**, keine Fehler. Beide Auswahlen Host; vor B
+alle AIDO-Instanzen als gestoppt geprüft. JUnit bestätigt vollständige disjunkte
+Abdeckung aller bisherigen 707 Fälle plus 40 neue Fälle. Ruff/Format und
+`git diff --check` bestanden. Eigene Testordner entfernt, keine Testprozesse übrig.
+Kein neuer Sandbox-/Live-GitHub-/Live-Modellnachweis. Kein unabhängiger Review
+dieser Korrektur: separate Codex-Sitzung muss `4890dbe..HEAD` prüfen.
+
+main und origin/main bleiben `7f876b345ed52bf40d21e22df2c29cad9d489224`, Kandidat
+bleibt 4890dbe. Keine Merges/Pushes/Branch-Löschungen/Tags/Releases und keine
+Änderung der stabilen Installation oder realer Benutzerdaten. Nächster Schritt:
+unabhängige Nachprüfung; keine main-/Release-Freigabe durch diese Eigenprüfung.
+
+Alle folgenden Einträge sind historische Nachweise, keine aktuellen Arbeitsaufträge.
+
+---
+
+# Historischer Arbeitsstand: Git-/Release-Vorbereitung (28.10.2026)
 
 **Vorbereitung abgeschlossen; ausdrückliche Freigabe für main ausstehend.**
 Aktiver Branch `prep/main-release-20261028`; genaue Abschluss-SHA: `git log -1`.

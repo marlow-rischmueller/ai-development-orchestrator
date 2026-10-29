@@ -1,4 +1,35 @@
-# Aktuelle Übergabe: Git-/Release-Vorbereitung (28.10.2026)
+# Aktuelle Übergabe: IR-1-Nachprüfung (29.10.2026)
+
+Gezielter Fix auf `fix/ir1-integration-gate` ab
+`4890dbedbc0409c01061b29ba69ccc6c76f8d906`. Code/Testcommit:
+`b4132741671d7e96d5eb9f0b81d4c2fb650283c2`; nachfolgende Änderungen nur Nachweise.
+Erst `AGENTS.md`, aktuellen Checkpoint und `docs/evidence/ir1/README.md` lesen.
+
+Die reguläre Gate-Policy gilt nun auch beim lokalen und GitHub-basierten Abschluss,
+mit exakter integrierter SHA, eingefrorenen Einstellungen und Prüfung geerbter Runs.
+40 neue Regressionstests grün. Vollständige Suite auf b413274: A **508 passed,
+28 skipped**, B **211 passed**; insgesamt **719 passed, 28 skipped**, keine Fehler.
+Host, Windows 11/Python 3.13.16, vor B keine AIDO-Instanzen. JUnit-Inventare
+disjunkt und vollständig (707 bisherige + 40 neue Fälle), Ruff/Format/Diff sauber.
+Die Migrationstests verwenden echte Migrationen mit synthetischen temporären Daten;
+GitHub ist durch lokalen Git-Transport und FakeGh simuliert. Kein neuer Sandboxnachweis.
+
+**Keine unabhängige Freigabe.** Nächste getrennte Codex-Sitzung: finalen HEAD mit
+`git rev-parse HEAD` feststellen und `4890dbe..HEAD` prüfen; Schwerpunkt gemeinsame
+Gate-Policy, alte/geerbte Runs, Pflichtprüfungen, SHA-/Einstellungsbindung und neue
+Transportmarker. Eigenprüfung und Dokumentationsnachfolger ersetzen diesen Review nicht.
+
+main und origin/main unverändert `7f876b345ed52bf40d21e22df2c29cad9d489224`, ursprünglicher
+Kandidat unverändert 4890dbe. Keine Merges, Pushes, Branch-Löschungen, Veröffentlichungen
+oder Eingriffe in stabile Installation/Benutzerdaten. Weiterhin keine Zustimmung für
+main oder Release; nach unabhängigem Review wäre dafür separat konkret vorzubereiten.
+
+Alle folgenden Übergaben sind historisch; insbesondere deren damaliger main-Freigabepunkt
+ist keine Freigabe des korrigierten Kandidaten.
+
+---
+
+# Historische Übergabe: Git-/Release-Vorbereitung (28.10.2026)
 
 **Am ausdrücklichen main-Freigabepunkt angehalten.** Erst `AGENTS.md`,
 `docs/GIT_CONSOLIDATION.md`, `docs/RELEASE_PREPARATION.md` und den aktuellen Eintrag
