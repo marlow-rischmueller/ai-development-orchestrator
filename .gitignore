@@ -80,3 +80,7 @@ reports/
 # Temporary agent outputs
 .agent-output/
 .agent-cache/
+
+# Local Ollama benchmark configuration (endpoint, external results folder) - never commit
+benchmarks/ollama/aidobench.local.json
+benchmarks/ollama/runs/
