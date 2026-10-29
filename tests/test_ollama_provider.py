@@ -1089,3 +1089,29 @@ def test_review_11_forms_lose_every_fragment(tmp_path: Path) -> None:
     for number in range(51, 58):
         assert f"pw{number}" not in sent, number
     assert "+max_tokens = 100" in sent
+
+
+def test_review_12_forms_lose_every_fragment(tmp_path: Path) -> None:
+    lines = [
+        '+MAX_TOKENS_API_KEY = "metricpw61"',
+        "+password: &db_password",
+        "+  anchorpw62",
+        "+db_secret: !!str |",
+        "+  tagpw63",
+        "+<server><id>repo</id><password>xmlpw64</password></server>",
+        "+<password>",
+        "+  xmlpw65",
+        "+</password>",
+        '+<add key="ClearTextPassword" value="nugetpw66" />',
+        '+<apiToken value="attrpw67">x</apiToken>',
+        '+<passwordPolicy minLength="8"/>',
+        "+next: 1",
+    ]
+    server = FakeServer()
+    OllamaReviewer(CONFIG, transport=server).review(
+        _review_request(tmp_path, diff="\n".join(["@@ -0,0 +1,13 @@", *lines]))
+    )
+    sent = server.chats[-1]["messages"][0]["content"]
+    for number in range(61, 68):
+        assert f"pw{number}" not in sent, number
+    assert '+<passwordPolicy minLength="8"/>' in sent and "+next: 1" in sent

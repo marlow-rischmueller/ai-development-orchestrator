@@ -18,6 +18,7 @@ Branch `feat/ollama-integration-20261029`, Basis `8b1fdf5`. Status und Testläuf
 | `review-request-9.md` | `codex-review-9-4c91fad.md` | CHANGES_REQUESTED: R8-1, R8-3 behoben; R9-1 (ID/RESET-Ausnahmen), R9-2 (r/f-Präfixe, PowerShell-Here-Strings), R9-3 (YAML-Kommentar); sonst kein Blocker | Folgecommit: Ausnahmen nur als Suffix, Präfixe/Here-Strings/C#, JWT, ENV/CLI/.netrc-Formen |
 | `review-request-10.md` | `codex-review-10-8d7ce13.md` | CHANGES_REQUESTED: R8-2, R9-3 behoben; R10-1 (Plural-Namen), R10-2 (C#-Verbatim), R10-3 (indizierte Zuweisung), R10-4 (.netrc default); sonst kein Blocker | Folgecommit |
 | `review-request-11.md` | `codex-review-11-2da2b3f.md` | CHANGES_REQUESTED: R8-4, R9-2, R10-2 behoben; R11-1 (Token-Sammlungen), R11-2 (Leerzeichen in Index-Klammern), R11-3 (.netrc account); sonst kein Blocker (erster Start scheiterte am Codex-Abo-Limit, nach Reset wiederholt) | Folgecommit |
+| `review-request-12.md` | `codex-review-12-5ebe7b7.md` | CHANGES_REQUESTED: R10-1, R10-3, R10-4, R11-1…R11-3 behoben; R12-1 (Token-Ausnahme), R12-2 (YAML-Anker/-Tags), R12-3 (XML-Felder); sonst kein Blocker | Folgecommit |
 
 In beiden Berichten wurden nachträglich nur Leerzeichen am Zeilenende entfernt
 (`git diff --check`); der Inhalt ist unverändert.

@@ -108,15 +108,18 @@ _MARKER = re.compile(
     r"(?i)PASSWORD|PASSWD|PWD|PASSPHRASE|SECRET|TOKEN|API[_-]?KEY|PRIVATE[_-]?KEY|"
     r"CREDENTIALS?|ACCESS[_-]?KEY|AUTH[_-]?KEY"
 )
-_METADATA_SUFFIX = re.compile(
-    r"(?i)^[_.-](?:COUNT|LIMIT|USAGE|BUDGET|LENGTH|SIZE|TYPE|FILE|PATH|DIR|NAME|URL|ENV|VAR|"
+_METADATA_SUFFIX = re.compile(  # snake/kebab case or camelCase (passwordPolicy)
+    r"^(?:[_.-](?i:COUNT|LIMIT|USAGE|BUDGET|LENGTH|SIZE|TYPE|FILE|PATH|DIR|NAME|URL|ENV|VAR|"
     r"ID|FIELD|HINT|POLICY|EXPIRES?|EXPIRY|TTL|TIMEOUT|PER)(?:$|[_.-])"
+    r"|(?:Count|Limit|Usage|Budget|Length|Size|Type|File|Path|Dir|Name|Url|Env|Var|Id|Field|"
+    r"Hint|Policy|Expires?|Expiry|Ttl|Timeout|Per)(?:$|[A-Z_.-]))"
 )
 # Language-model token counts by their usual names - not ACCESS_TOKENS or auth_tokens.
-_TOKEN_COUNT = re.compile(
+_TOKEN_COUNT = re.compile(  # the WHOLE name must be such a counter (not MAX_TOKENS_API_KEY)
     r"(?i)^(?:[A-Za-z0-9]+[_.-])*?(?:max|min|prompt|completion|output|input|total|num|context|"
-    r"eval|used|remaining|cached|reasoning|thinking)[_.-]?tokens(?:$|[_.-])"
-    r"|^tokens(?:$|[_.-](?:per|used|count|limit|total|in|out|budget|max|min)(?:$|[_.-]))"
+    r"eval|used|remaining|cached|reasoning|thinking)[_.-]?tokens$"
+    r"|^tokens(?:[_.-](?:per[_.-](?:second|minute|call|request)|used|count|limit|total|in|out|"
+    r"budget|max|min))?$"
 )
 _JWT = re.compile(r"\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}")
 # Python string prefixes (r, b, f, u and pairs) and PowerShell here-strings (@" ... "@).
@@ -137,7 +140,17 @@ _SPACED_CREDENTIAL = (
     ),
     # key-value calls: set("password", "..."), os.environ.setdefault("API_KEY", "...")
     re.compile(r"(?i)[\"'](?!-)" + _MARKED_NAME + r"[\"']\s*,\s*"),  # not "--option"
+    # configuration entries: <add key="ClearTextPassword" value="..."/>, name="token" value=
+    re.compile(r"(?i)\b(?:key|name)\s*=\s*[\"']" + _MARKED_NAME + r"[\"']\s*"),
+    # attributes of a credential-named tag: <password value="..."/>, <apiToken id="1" v="..">
+    re.compile(r"(?i)<" + _MARKED_NAME.replace("_.-", "_.:-") + r"(?=\s)"),
 )
+# XML elements: <password>...</password>, <apiToken>...</apiToken> (also across lines)
+_XML_ELEMENT = re.compile(
+    r"(?i)<(?P<name>[A-Za-z0-9_.:-]*(?:PASSWORD|PASSWD|PWD|PASSPHRASE|SECRET|TOKEN|API[_-]?KEY|"
+    r"PRIVATE[_-]?KEY|CREDENTIALS?|ACCESS[_-]?KEY|AUTH[_-]?KEY)[A-Za-z0-9_.:-]*)(?=(?:\s[^<>]*)?(?<!/)>)"
+)
+_YAML_PROPERTIES = re.compile(r"^(?:[&!][^\s]*\s*)+")
 _HERE_STRING = re.compile(r"""@(["'])[ \t]*$""")
 _REFERENCE_ONLY = re.compile(
     r"""^["']?(?:\$\{?[A-Za-z_][A-Za-z0-9_]*\}?|%[A-Za-z_][A-Za-z0-9_]*%)["']?"""
@@ -217,7 +230,7 @@ def _scan(text: str, quote: str | None, depth: int) -> tuple[str | None, int]:
 
 def _credential_match(body: str) -> re.Match[str] | None:
     candidates = [*_CREDENTIAL_KEY.finditer(body)]
-    for pattern in _SPACED_CREDENTIAL:
+    for pattern in (_XML_ELEMENT, *_SPACED_CREDENTIAL):  # the element wins (closing tag)
         candidates += pattern.finditer(body)
     for match in sorted(candidates, key=lambda m: m.start()):
         name = match.group("name")
@@ -248,12 +261,23 @@ def _scrub_assignments(text: str) -> tuple[str, int]:
         count += 1
         quote, depth = _scan(rest, None, 0)
         continued = value.endswith("\\")
-        # A comment-only remainder (YAML "password: # note") leaves the value to the next lines.
+        # A comment-only remainder (YAML "password: # note") leaves the value to the next
+        # lines; so do YAML node properties (anchors &a, tags !!str) before it.
         bare = re.sub(r"(?:^|\s)#.*$", "", rest).strip()
+        bare = _YAML_PROPERTIES.sub("", bare)
         deeper = bare == "" or bare[:1] in "|>"
         base = _indent(_content(body))
+        # An XML element whose value continues: everything up to its closing tag.
+        closing = f"</{match.group('name')}" if match.re is _XML_ELEMENT else None
+        if closing is not None and closing.lower() in rest.lower():
+            closing = None
         while index < len(lines):
             following = _content(lines[index].rstrip("\r"))
+            if closing is not None:
+                index += 1
+                if closing.lower() in following.lower():
+                    closing = None
+                continue
             if quote is not None or depth > 0 or continued:
                 quote, depth = _scan(following, quote, depth)
                 continued = following.rstrip().endswith("\\")
