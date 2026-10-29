@@ -36,6 +36,11 @@ class Capabilities:
     sandboxes_own_commands: bool
     # Shown when ``isolated_worker`` is False and an isolated run is refused.
     isolation_refusal: str = UNKNOWN_NOT_ISOLATABLE
+    # Can open files at all. False (a plain language model): AIDO always puts the review
+    # material or the project overview into the prompt, whatever the isolation.
+    reads_files: bool = True
+    # Talks to a configured network endpoint instead of a local CLI login.
+    network_endpoint: bool = False
 
 
 _MOCK = Capabilities(
@@ -53,12 +58,25 @@ HARNESSES: dict[str, Capabilities] = {
         sandboxes_own_commands=True,
         isolation_refusal=CODEX_NOT_ISOLATABLE,
     ),
+    # A local language model reads and runs nothing: AIDO puts the material into the prompt,
+    # applies its structured edits inside the worktree itself (agents/ollama/edits.py) and
+    # runs the tests in its own sandbox. The worker therefore may serve isolated projects.
+    "ollama": Capabilities(
+        isolated_worker=True,
+        reads_files_when_isolated=False,
+        sandboxes_own_commands=False,
+        reads_files=False,
+        network_endpoint=True,
+    ),
     "mock-worker": _MOCK,
     "mock-reviewer": _MOCK,
     "mock-planner": _MOCK,
 }
 _UNKNOWN = Capabilities(
-    isolated_worker=False, reads_files_when_isolated=False, sandboxes_own_commands=False
+    isolated_worker=False,
+    reads_files_when_isolated=False,
+    sandboxes_own_commands=False,
+    reads_files=False,
 )
 
 
@@ -76,4 +94,7 @@ def worker_isolation_problem(harness: str, isolation: str) -> str | None:
 
 def needs_inline_material(harness: str, isolation: str) -> bool:
     """True if AIDO must put the files into the prompt (the agent cannot open them)."""
-    return isolation == "sandbox" and not capabilities(harness).reads_files_when_isolated
+    caps = capabilities(harness)
+    if not caps.reads_files:
+        return True
+    return isolation == "sandbox" and not caps.reads_files_when_isolated

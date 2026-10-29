@@ -205,7 +205,7 @@ class SchedulerService:
         if not self._keep_awake:
             return
         busy = any(
-            r.state is RunState.RUNNING or r.state is RunState.WAITING_LIMIT
+            r.state in (RunState.RUNNING, RunState.WAITING_LIMIT, RunState.WAITING_PROVIDER)
             for r in self.orchestrator.store.open_runs()
         )
         if busy != self.keeping_awake:

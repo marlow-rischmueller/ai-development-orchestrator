@@ -28,7 +28,7 @@ from aido.engine.narrative import local_time
 from aido.engine.quota import WINDOW_LABELS
 from aido.engine.routing import RoutingError
 from aido.git.repo import GitError
-from aido.models import LIMIT_CATEGORIES, ErrorCategory, TaskStatus
+from aido.models import HARNESS_EFFORTS, LIMIT_CATEGORIES, ErrorCategory, TaskStatus
 from aido.storage.database import StorageError, data_operation
 from aido.storage.engine import ConflictError, EventIn, ValidationFailed
 from aido.updater.launcher import CoordinationError
@@ -357,7 +357,7 @@ class PlanningService:
 
 def _plan_settings(plan: dict[str, Any], settings: Any) -> Any:
     """Settings with the planner provider/model/effort recorded when the plan was requested."""
-    if plan.get("harness") not in ("claude-code", "codex-cli"):
+    if plan.get("harness") not in HARNESS_EFFORTS:
         return settings
     return settings.model_copy(
         update={

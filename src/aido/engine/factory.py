@@ -5,6 +5,7 @@ from __future__ import annotations
 import shutil
 import sys
 from pathlib import Path
+from typing import Any
 
 from aido.agents.base import AgentError
 from aido.agents.catalog import ModelCatalog
@@ -12,7 +13,8 @@ from aido.agents.claude import ClaudeCodePlanner, ClaudeCodeReviewer, ClaudeCode
 from aido.agents.codex import CodexPlanner, CodexReviewer, CodexWorker
 from aido.agents.codex_quota import CodexQuotaReader
 from aido.agents.mock import MockPlanner, MockReviewer, MockWorker
-from aido.config import AidoConfig, AidoPaths
+from aido.agents.ollama.adapter import OllamaPlanner, OllamaReviewer, OllamaWorker
+from aido.config import AidoConfig, AidoPaths, OllamaConfig
 from aido.engine.scheduler import AgentSet, Orchestrator
 from aido.engine.testrun import SubprocessTestRunner
 from aido.git.repo import GitRepo
@@ -22,19 +24,39 @@ from aido.sandbox.provider import SandboxProvider
 from aido.storage.database import Database
 from aido.storage.engine import EngineStore
 
-WORKERS = {"claude-code": ClaudeCodeWorker, "codex-cli": CodexWorker}
-REVIEWERS = {"claude-code": ClaudeCodeReviewer, "codex-cli": CodexReviewer}
-PLANNERS = {"claude-code": ClaudeCodePlanner, "codex-cli": CodexPlanner}
+WORKERS: dict[str, Any] = {
+    "claude-code": ClaudeCodeWorker,
+    "codex-cli": CodexWorker,
+    "ollama": OllamaWorker,
+}
+REVIEWERS: dict[str, Any] = {
+    "claude-code": ClaudeCodeReviewer,
+    "codex-cli": CodexReviewer,
+    "ollama": OllamaReviewer,
+}
+PLANNERS: dict[str, Any] = {
+    "claude-code": ClaudeCodePlanner,
+    "codex-cli": CodexPlanner,
+    "ollama": OllamaPlanner,
+}
 
 
-def build_agents(settings: ProjectSettings, allow_real: bool) -> AgentSet:
+def _make(table: dict[str, Any], harness: str, ollama: OllamaConfig) -> Any:
+    # Ollama adapters need the endpoint from config.yaml; the CLIs use the user's login.
+    return table[harness](ollama) if harness == "ollama" else table[harness]()
+
+
+def build_agents(
+    settings: ProjectSettings, allow_real: bool, ollama: OllamaConfig | None = None
+) -> AgentSet:
     if settings.agent_mode == "real":
         if not allow_real:
             raise AgentError(ErrorCategory.POLICY_BLOCK, "real agent calls are disabled")
+        local = ollama or OllamaConfig()
         return AgentSet(
-            worker=WORKERS[settings.worker_harness](),
-            reviewer=REVIEWERS[settings.reviewer_harness](),
-            planner=PLANNERS[settings.planner_harness](),
+            worker=_make(WORKERS, settings.worker_harness, local),
+            reviewer=_make(REVIEWERS, settings.reviewer_harness, local),
+            planner=_make(PLANNERS, settings.planner_harness, local),
         )
     return AgentSet(worker=MockWorker(), reviewer=MockReviewer(), planner=MockPlanner())
 
@@ -57,7 +79,7 @@ def build_orchestrator(config: AidoConfig, paths: AidoPaths, database: Database)
         return GitRepo(path, hooks_dir=hooks_dir)
 
     def agents(settings: ProjectSettings) -> AgentSet:
-        return build_agents(settings, config.allow_real_agent_calls)
+        return build_agents(settings, config.allow_real_agent_calls, config.ollama)
 
     def login_check(agent_set: AgentSet, cwd: Path) -> None:
         checked: set[str] = set()
@@ -88,6 +110,7 @@ def build_orchestrator(config: AidoConfig, paths: AidoPaths, database: Database)
         catalog=catalog,
         self_test_bin=self_test_bin(),
         quota_reader=CodexQuotaReader(),
+        ollama_max_wait_minutes=config.ollama.max_wait_minutes,
     )
     from aido.engine.github import GitHubService
 

@@ -57,6 +57,8 @@ class RunState(StrEnum):
     PAUSED = "paused"
     WAITING_LIMIT = "waiting_limit"
     WAITING_WINDOW = "waiting_window"
+    # A local model server (Ollama) is unreachable; checked again at resume_at.
+    WAITING_PROVIDER = "waiting_provider"
     STOPPED = "stopped"
     NEEDS_USER = "needs_user"
     COMPLETED = "completed"
@@ -114,14 +116,23 @@ class Finding(BaseModel):
 
 AgentMode = Literal["mock", "real"]
 ReviewProfile = Literal["single-review"]
-Harness = Literal["claude-code", "codex-cli"]
+Harness = Literal["claude-code", "codex-cli", "ollama"]
 Isolation = Literal["sandbox", "none"]
 MergeMode = Literal["integration", "target"]
+# Ollama has no effort levels; its "effort" is a generation profile (config.yaml: ollama).
+OLLAMA_EFFORTS = ("standard", "long", "reasoning")
 HARNESS_EFFORTS: dict[str, tuple[str, ...]] = {
     "claude-code": CLAUDE_EFFORTS,
     "codex-cli": CODEX_EFFORTS,
+    "ollama": OLLAMA_EFFORTS,
 }
-HARNESS_LABELS = {"claude-code": "Claude Code", "codex-cli": "Codex CLI"}
+HARNESS_LABELS = {
+    "claude-code": "Claude Code",
+    "codex-cli": "Codex CLI",
+    "ollama": "Ollama (lokal)",
+}
+# A local model and its exact version: "<tag>@<64-hex digest>".
+OLLAMA_MODEL_VERSION_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:\-]{0,63}@[0-9a-f]{64}")
 ROLES = ("worker", "reviewer", "planner")
 
 
@@ -192,6 +203,31 @@ class ProjectSettings(BaseModel):
     project_rules_roles: list[Literal["worker", "reviewer", "planner"]] = Field(
         default_factory=lambda: ["worker", "reviewer", "planner"], max_length=3
     )
+    # Reviews by local Ollama models are advisory: their objections lead to corrections, but
+    # an approval needs this explicit project switch AND the exact model version listed here
+    # AND a current, complete suitability assessment for reviews (checked at the gate).
+    ollama_binding_reviews: StrictBool = False
+    ollama_binding_review_models: list[str] = Field(default_factory=list, max_length=10)
+
+    @field_validator("ollama_binding_review_models")
+    @classmethod
+    def _model_versions(cls, value: list[str]) -> list[str]:
+        for entry in value:
+            if not OLLAMA_MODEL_VERSION_RE.fullmatch(entry):
+                raise ValueError("binding local reviewers must be given as <tag>@<sha256 digest>")
+        return value
+
+    @model_validator(mode="after")
+    def _ollama_needs_a_chosen_model(self) -> ProjectSettings:
+        # No automatic model choice for local models: recommendations are shown, the user picks.
+        for role in ROLES:
+            if getattr(self, f"{role}_harness") == "ollama" and (
+                getattr(self, f"{role}_model") == AUTO or getattr(self, f"{role}_effort") == AUTO
+            ):
+                raise ValueError(
+                    f"{role}: for Ollama choose a local model and a profile (no automatic choice)"
+                )
+        return self
 
     @field_validator("worker_model", "reviewer_model", "planner_model")
     @classmethod

@@ -25,6 +25,8 @@ ACCEPTED_REVIEWERS = {
     "real": frozenset({"codex-cli", "claude-code"}),
 }
 REQUIRED_ROLES = {"single-review": ("reviewer",)}
+# Reviews by local models (only in real mode): advisory unless bound (see evaluate_gate).
+LOCAL_REVIEWER = "ollama"
 
 
 @dataclass(frozen=True)
@@ -41,6 +43,7 @@ def evaluate_run_gate(
     branch_tip: str | None,
     tests: Sequence[TestRecord],
     reviews: Sequence[ReviewRecord],
+    binding_local_reviewers: frozenset[str] = frozenset(),
 ) -> GateDecision:
     """Apply the frozen run policy at both task approval and final transfer boundaries."""
     allowed = set(run.settings.review_check_ids)
@@ -65,6 +68,7 @@ def evaluate_run_gate(
         required_roles=REQUIRED_ROLES[run.settings.review_profile],
         agent_mode=run.settings.agent_mode,
         settings_version=run.settings_version,
+        binding_local_reviewers=binding_local_reviewers,
     )
 
 
@@ -79,6 +83,7 @@ def evaluate_gate(
     agent_mode: str,
     settings_version: int,
     required_checks: Sequence[str] = (),
+    binding_local_reviewers: frozenset[str] = frozenset(),
 ) -> GateDecision:
     if branch_tip != sha:
         return GateDecision(
@@ -122,11 +127,24 @@ def evaluate_gate(
             reasons.append(f"no {role} review for {sha} yet")
             continue
         review = candidates[-1]
-        if review.harness not in accepted:
+        blocking = [f for f in review.findings if f.severity in BLOCKING_SEVERITIES]
+        local = agent_mode == "real" and review.harness == LOCAL_REVIEWER
+        if local and review.verdict is Verdict.APPROVED and not blocking:
+            # Local reviews are advisory: objections lead to corrections, an approval binds
+            # only for an explicitly activated model version with a complete assessment.
+            if review.observed_model not in binding_local_reviewers:
+                return GateDecision(
+                    "blocked",
+                    (
+                        f"{role} ({review.harness}, {review.observed_model or 'unbekannt'}) "
+                        f"approved {sha}, but local reviews are advisory for this project: "
+                        "no binding activation with a current suitability assessment",
+                    ),
+                )
+        elif review.harness not in accepted and not local:
             return GateDecision(
                 "blocked", (f"review by {review.harness!r} is not accepted in {agent_mode} mode",)
             )
-        blocking = [f for f in review.findings if f.severity in BLOCKING_SEVERITIES]
         if review.verdict is Verdict.APPROVED and not blocking and not review.fully_covered:
             # An approval of code the reviewer did not (fully) see is no approval.
             missing = "; ".join(review.missing_context) or (

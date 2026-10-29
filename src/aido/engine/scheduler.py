@@ -108,8 +108,13 @@ class Orchestrator(RunStartChecks, WorkerSteps, VerificationSteps, TaskOutcomes)
         on_run_finished: Callable[[Run], None] | None = None,
         quota_reader: Any = None,  # aido.agents.codex_quota.CodexQuotaReader
         on_task_integrated: Callable[[Run], None] | None = None,
+        ollama_max_wait_minutes: int = 180,
     ) -> None:
         self.store = store
+        # How long a run waits for an unreachable Ollama server (None: until cancelled).
+        self.ollama_max_wait = (
+            timedelta(minutes=ollama_max_wait_minutes) if ollama_max_wait_minutes else None
+        )
         self.data_dir = data_dir
         self.test_commands = test_commands
         self._agents = agents
@@ -441,7 +446,11 @@ class Orchestrator(RunStartChecks, WorkerSteps, VerificationSteps, TaskOutcomes)
                 events=[EventIn("run_paused", "run paused at a safe checkpoint")],
             )
             return True
-        if run.state in (RunState.WAITING_LIMIT, RunState.WAITING_WINDOW) or run.resume_at:
+        if (
+            run.state
+            in (RunState.WAITING_LIMIT, RunState.WAITING_WINDOW, RunState.WAITING_PROVIDER)
+            or run.resume_at
+        ):
             if run.active_task_id is not None and self._boundary_after_wait(run, now):
                 return True
             run = self.store.update_run(

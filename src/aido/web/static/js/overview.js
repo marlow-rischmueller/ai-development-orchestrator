@@ -159,6 +159,8 @@ function nowSentence(overview) {
         return `Vorsorgliche Pause – ${run.reason_de.replace(/^vorsorgliche Pause: /, "")}. Keine neuen Agentenaufrufe; danach geht es selbstständig weiter.`;
       }
       return `Nutzungslimit erreicht – AIDO wartet bis ${dateTime(run.resume_at)} und macht dann selbstständig weiter.`;
+    case "waiting_provider":
+      return `Ollama-Server nicht erreichbar – AIDO prüft um ${dateTime(run.resume_at)} erneut und macht dann am gespeicherten Stand weiter (kein Anbieterwechsel).`;
     case "waiting_window":
       return `Außerhalb des Zeitfensters – Start um ${dateTime(run.resume_at)}.`;
     case "paused":
@@ -207,7 +209,7 @@ function renderHero(overview) {
 }
 
 function toneOf(runState) {
-  return { running: "progress", completed: "success", waiting_limit: "warning", waiting_window: "warning", paused: "warning", stopped: "warning", needs_user: "error", cancelled: "neutral" }[runState] || "neutral";
+  return { running: "progress", completed: "success", waiting_limit: "warning", waiting_window: "warning", waiting_provider: "warning", paused: "warning", stopped: "warning", needs_user: "error", cancelled: "neutral" }[runState] || "neutral";
 }
 
 function gitLine(run) {
@@ -222,8 +224,8 @@ function gitLine(run) {
 
 function controls(run) {
   const can = {
-    pause: ["running", "waiting_limit", "waiting_window"].includes(run.state),
-    resume: ["paused", "stopped", "needs_user", "waiting_limit", "waiting_window"].includes(run.state),
+    pause: ["running", "waiting_limit", "waiting_window", "waiting_provider"].includes(run.state),
+    resume: ["paused", "stopped", "needs_user", "waiting_limit", "waiting_window", "waiting_provider"].includes(run.state),
     after: run.state === "running",
     stop: run.state !== "stopped",
     close: !(run.state === "running" && run.active_task_id),

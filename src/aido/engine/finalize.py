@@ -27,6 +27,8 @@ from __future__ import annotations
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+from aido.agents.ollama.assessments import binding_local_reviewers
+from aido.agents.ollama.assessments import load as load_assessments
 from aido.engine.gate import evaluate_run_gate
 from aido.git.repo import GitError, GitRepo
 from aido.models import Run, RunState, TaskStatus
@@ -124,6 +126,9 @@ def _verify_evidence(orch: Orchestrator, run: Run) -> None:
             branch_tip=repo.try_rev_parse(f"{sha}^{{commit}}"),
             tests=tests,
             reviews=reviews,
+            binding_local_reviewers=binding_local_reviewers(
+                run.settings, load_assessments(orch.data_dir)
+            ),
         )
         if decision.outcome != "approved":
             raise FinalizeError(

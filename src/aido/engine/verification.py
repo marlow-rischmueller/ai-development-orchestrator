@@ -16,6 +16,8 @@ from typing import TYPE_CHECKING
 
 from aido.agents.base import AgentError, ReviewRequest, ReviewResult
 from aido.agents.capabilities import needs_inline_material
+from aido.agents.ollama.assessments import binding_local_reviewers
+from aido.agents.ollama.assessments import load as load_assessments
 from aido.agents.rules import rules_for
 from aido.engine.gate import GateDecision, dedupe, evaluate_run_gate
 from aido.engine.review_context import ReviewMaterial, build_material, resolve_reload
@@ -596,6 +598,9 @@ class VerificationSteps:
             branch_tip=repo.try_rev_parse(f"refs/heads/{task.branch}"),
             tests=self.store.test_executions(task_id=task.id, sha=sha),
             reviews=self.store.reviews(task_id=task.id, sha=sha),
+            binding_local_reviewers=binding_local_reviewers(
+                run.settings, load_assessments(self.data_dir)
+            ),
         )
 
 

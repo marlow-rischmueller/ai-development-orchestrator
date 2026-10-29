@@ -338,7 +338,9 @@ def decide(
     effort_auto = effort_setting == AUTO
     if not model_auto and not effort_auto:
         option = next((o for o in runnable if o.id == model_setting), None)
-        if option is None and not validate_manual:
+        # Local models are checked against the live server by the adapter at call time (a
+        # server that is switched off must lead to waiting, not to a settings error here).
+        if option is None and (not validate_manual or harness == "ollama"):
             return Decision(
                 role,
                 harness,

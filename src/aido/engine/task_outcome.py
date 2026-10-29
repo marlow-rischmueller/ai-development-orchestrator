@@ -10,12 +10,13 @@ from __future__ import annotations
 
 import logging
 from collections.abc import Mapping
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any
 
 from aido.agents.base import AgentError
 from aido.agents.limits import MAX_PLAUSIBLE_RESET, backoff_delay
+from aido.agents.ollama import UNREACHABLE as OLLAMA_UNREACHABLE
 from aido.engine.gate import dedupe
 from aido.engine.quota import QuotaPause, precaution
 from aido.git.repo import GitError
@@ -423,7 +424,78 @@ class TaskOutcomes:
                 ],
             )
             return
+        if category is ErrorCategory.NETWORK_ERROR and exc.detail == OLLAMA_UNREACHABLE:
+            self._wait_for_local_server(run, task, exc)
+            return
         self._technical_failure(run, task, f"{category}: {exc}")
+
+    def _wait_for_local_server(self, run: Run, task: Task, exc: AgentError) -> None:
+        """Ollama unreachable: wait with growing pauses, never switch provider.
+
+        The outage is the streak of the task's latest calls that failed because the
+        server was unreachable (recorded before this method runs), so the wait survives
+        restarts. It does not use up technical retries. After ``ollama_max_wait`` (0 =
+        unlimited) the run asks the user. Nothing is started twice: the step is
+        repeated only after ``resume_at`` from the saved state.
+        """
+        now = self._clock()
+        calls = sorted(
+            self.store.list_agent_calls(task_id=task.id),
+            key=lambda c: c.started_at,
+            reverse=True,
+        )
+        streak = []
+        for call in calls:
+            if call.error_category == ErrorCategory.NETWORK_ERROR.value and (
+                (call.error_detail or "").rstrip().endswith(OLLAMA_UNREACHABLE)
+            ):
+                streak.append(call)
+            else:
+                break
+        since = min([c.started_at for c in streak] + [now])
+        limit = self.ollama_max_wait
+        if limit is not None and now - since >= limit:
+            reason = (
+                f"Ollama-Server seit {since.isoformat()} nicht erreichbar "
+                f"(Höchstwartezeit {int(limit.total_seconds() // 60)} min). Server "
+                "einschalten oder Einstellungen ändern, dann Fortsetzen."
+            )
+            self.store.update_run(
+                run.id,
+                state=RunState.NEEDS_USER,
+                resume_at=None,
+                state_reason=reason,
+                events=[
+                    EventIn(
+                        "needs_user",
+                        f"{task.key}: {reason}",
+                        payload={"category": "network_error", "reason": reason},
+                    )
+                ],
+            )
+            return
+        delay = timedelta(seconds=min(60 * 2 ** max(len(streak) - 1, 0), 900))
+        resume = now + delay
+        self.store.update_run(
+            run.id,
+            state=RunState.WAITING_PROVIDER,
+            resume_at=resume,
+            state_reason=f"Ollama-Server nicht erreichbar; nächste Prüfung {resume.isoformat()}",
+            events=[
+                EventIn(
+                    "waiting_provider",
+                    f"{task.key}: Ollama-Server nicht erreichbar während {task.status}; "
+                    f"nächste Prüfung {resume.isoformat()} (kein Anbieterwechsel)",
+                    payload={
+                        "since": since.isoformat(),
+                        "resume_at": resume.isoformat(),
+                        "attempts": len(streak),
+                        "reason": str(exc)[:300],
+                    },
+                )
+            ],
+        )
+        self._checkpoint(run.id, task, f"resume {task.status} after {resume.isoformat()}")
 
     def refresh_quota(
         self, harness: str, settings: ProjectSettings, *, fresh: bool = False

@@ -19,6 +19,7 @@ BERLIN = ZoneInfo("Europe/Berlin")
 HARNESS = {
     "claude-code": "Claude",
     "codex-cli": "Codex",
+    "ollama": "Ollama (lokal)",
     "mock-worker": "Mock-Worker",
     "mock-reviewer": "Mock-Reviewer",
     "mock-planner": "Mock-Planer",
@@ -28,6 +29,7 @@ STATE_LABELS = {
     "paused": "pausiert",
     "waiting_limit": "wartet auf Nutzungslimit",
     "waiting_window": "wartet auf Zeitfenster",
+    "waiting_provider": "wartet auf Ollama-Server",
     "stopped": "gestoppt",
     "needs_user": "wartet auf Sie",
     "completed": "abgeschlossen",
@@ -287,6 +289,12 @@ def describe(event: Event, task_key: str | None = None, task_title: str = "") ->
         text = (
             f"Nutzungslimit von {harness(p.get('harness'))} erreicht – AIDO wartet bis "
             f"{local_time(p.get('resume_at'), with_date=True)} ({source}) und macht dann weiter"
+        )
+        tone = "warning"
+    elif t == "waiting_provider":
+        text = (
+            f"Ollama-Server nicht erreichbar (seit {local_time(p.get('since'), True)}) – "
+            f"nächste Prüfung {local_time(p.get('resume_at'), True)}; kein Anbieterwechsel"
         )
         tone = "warning"
     elif t == "waiting_window":

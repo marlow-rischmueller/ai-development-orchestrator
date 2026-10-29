@@ -40,6 +40,7 @@ BERLIN = ZoneInfo("Europe/Berlin")
 _INTERRUPTIONS = {
     "waiting_limit",
     "waiting_window",
+    "waiting_provider",
     "needs_user",
     "call_interrupted",
     "technical_retry",

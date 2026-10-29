@@ -82,6 +82,65 @@ class AidoPaths(BaseModel):
         return self.config_dir / CONFIG_FILE_NAME
 
 
+class OllamaProfile(BaseModel):
+    """Generation options of one Ollama profile (the "effort" of the Ollama provider)."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    num_ctx: int = Field(ge=2048, le=262144)
+    temperature: float | None = Field(default=None, ge=0.0, le=2.0)
+    top_p: float | None = Field(default=None, gt=0.0, le=1.0)
+    # None: the model's own default; models without a thinking mode ignore it.
+    think: StrictBool | None = None
+    num_predict: int | None = Field(default=None, ge=256, le=262144)
+
+
+DEFAULT_OLLAMA_PROFILES: dict[str, OllamaProfile] = {
+    # Comparable to benchmark profile A: fixed sampling, no extended reasoning.
+    "standard": OllamaProfile(num_ctx=16384, temperature=0.2, top_p=0.9, think=False),
+    "long": OllamaProfile(num_ctx=32768, temperature=0.2, top_p=0.9, think=False),
+    # Comparable to benchmark profile B: the model's own sampling, reasoning on.
+    "reasoning": OllamaProfile(num_ctx=32768, think=True),
+}
+
+
+class OllamaConfig(BaseModel):
+    """Local models on an Ollama server in the home network (docs/ollama/)."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    # Empty: Ollama is not configured. Only here, never through the GUI or the web API.
+    endpoint: str = ""
+    connect_timeout_seconds: float = Field(default=5.0, ge=1.0, le=60.0)
+    request_timeout_seconds: float = Field(default=1800.0, ge=30.0, le=7200.0)
+    keep_alive: str = Field(default="30m", pattern=r"^[0-9]{1,4}[smh]$")
+    # Overrides of the built-in profiles "standard", "long", "reasoning".
+    profiles: dict[str, OllamaProfile] = Field(default_factory=dict)
+    # How long a run waits for an unreachable Ollama server before it asks the user
+    # (0 = until the user cancels).
+    max_wait_minutes: int = Field(default=180, ge=0, le=10080)
+
+    @field_validator("endpoint")
+    @classmethod
+    def _valid_endpoint(cls, value: str) -> str:
+        if not value:
+            return value
+        from aido.agents.ollama.client import validate_endpoint
+
+        return validate_endpoint(value)
+
+    @field_validator("profiles")
+    @classmethod
+    def _known_profiles(cls, value: dict[str, OllamaProfile]) -> dict[str, OllamaProfile]:
+        unknown = sorted(set(value) - set(DEFAULT_OLLAMA_PROFILES))
+        if unknown:
+            raise ValueError(f"unknown Ollama profile(s) {unknown}; use standard/long/reasoning")
+        return value
+
+    def profile(self, name: str) -> OllamaProfile:
+        return self.profiles.get(name) or DEFAULT_OLLAMA_PROFILES[name]
+
+
 class AidoConfig(BaseModel):
     """Validated AIDO settings."""
 
@@ -110,6 +169,7 @@ class AidoConfig(BaseModel):
     update_branch: str = ""
     # Additionally require `git verify-tag` to succeed with the user's configured keys.
     update_require_signature: StrictBool = False
+    ollama: OllamaConfig = Field(default_factory=OllamaConfig)
 
     @field_validator("extra_models")
     @classmethod
