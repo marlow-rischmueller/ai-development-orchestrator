@@ -1,3 +1,30 @@
+# Aktueller Arbeitsstand: Ollama-Integration und einmalige GPU-Benchmarks (29.10.2026)
+
+Branch `feat/ollama-integration-20261029` (nur lokal) auf `prep/ollama-phase2-20261029`
+@ `8b1fdf5`. Code-Endstand `e2f08c0`, danach nur Dokumentation. Vollständiger Stand,
+Befehle und Wiederaufnahme: `docs/ollama/IMPLEMENTATION_STATUS.md`.
+
+- Ollama ist dritter Anbieter für Planer, Worker (strukturierte Edits, von AIDO geprüft und
+  geschrieben) und Reviewer (standardmäßig beratend; bindend nur nach Nachweis und
+  projektbezogener Aktivierung). Wartezustand `waiting_provider`, GUI/CLI, Benchmark-Harness
+  Protokoll 2.0 (Einmal-Regel, A/B disjunkt, GPU-Gate, adaptive Stufen).
+- Live-Kampagne `live-20261029b` abgeschlossen: 105 einmalige Aufrufe, Rohdaten nur auf der
+  Netzfreigabe (nicht in Git).
+- Tests (Host, Windows 11, Python 3.13.16, eigener Worktree, keine AIDO-Instanz) zuletzt
+  vollständig grün auf jedem Code-Stand (A ~650 passed/30 skipped, B 213 passed); Werte je SHA
+  in der Statusdatei. Kein Sandbox-Lauf von A (Sandbox mit Codex CLI 0.165.0 blockiert).
+- Unabhängige Codex-Reviews: 14 Runden, alle CHANGES_REQUESTED, alle Befunde behoben; ab
+  Runde 9 nur noch Zugangsdatenentfernung vor dem Senden. **Nutzerentscheidung 29.10.2026:**
+  Zugangsdatenschutz als dokumentierte Best-Effort-Sicherung akzeptiert, weitere Runden
+  eingestellt (Runde 15 abgebrochen). **Keine formale unabhängige Freigabe.**
+
+main/origin unverändert; keine Pushes, Tags, Releases, Branch-Löschungen, Eingriffe in die
+stabile Installation oder Benutzerdaten.
+
+Alle folgenden Abschnitte sind historisch.
+
+---
+
 # Aktueller Arbeitsstand: Qualitätsphase 1 und Ollama-Vorbereitung (29.10.2026)
 
 Branch `refactor/quality-phase1-20261029` von `f0bfadf55bac873c8082b76d92a0b924f2d00d9b`.

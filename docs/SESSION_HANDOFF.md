@@ -1,3 +1,25 @@
+# Aktuelle Übergabe: Ollama-Integration (29.10.2026, abends)
+
+**Zuerst lesen:** lokaler Auftrag `docs/AIDO_Ollama_Claude_Auftrag_LAN_2026-10-29.md` (nicht in
+Git), dann `docs/ollama/IMPLEMENTATION_STATUS.md` (Abschnitte „Kurzstand“ und
+„Wiederaufnahme“).
+
+- Branch `feat/ollama-integration-20261029`, Code-Endstand `e2f08c0`; main unverändert.
+- Implementiert und mit Fake-Servern getestet: Ollama für alle drei Rollen, Gate
+  (lokale Reviews beratend), Warten auf den Server, GUI/CLI, Benchmark-Harness.
+- Live-Benchmark abgeschlossen (105 Aufrufe); Übersicht `docs/ollama/LIVE_BENCHMARK_STATUS.md`,
+  laufender Stand `AKTUELLER_STAND.md` im Ergebnisordner der Netzfreigabe.
+- Codex-Reviews 1–14 CHANGES_REQUESTED, Befunde behoben; Zugangsdatenschutz auf
+  Nutzerentscheidung als dokumentierte Best-Effort-Sicherung akzeptiert, **keine formale
+  Freigabe**.
+- Offen (Nutzer): GPU-Nachweis gemma4:31b/12b/e4b, Sandbox-Lösung für Worker-Tests,
+  ggf. Hybridmessung nemotron, blinde Bewertungen (Startdateien im Kampagnenordner),
+  Übernahme nach main nur mit ausdrücklicher Freigabe.
+
+Alle folgenden Übergaben sind historisch.
+
+---
+
 # Aktuelle Übergabe: Qualitätsphase 1 abgeschlossen, Ollama-Phase vorbereitet (29.10.2026)
 
 **Zwei Branches, beide nur lokal, nichts nach main.**

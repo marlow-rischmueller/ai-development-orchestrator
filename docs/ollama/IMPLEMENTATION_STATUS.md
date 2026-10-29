@@ -19,14 +19,14 @@ Modellantworten.
 | GUI/CLI | Anbieterwahl „Ollama (lokal)“ mit Profilen, Statuskarte (Server, Modelle, GPU laut Server, Eignung), Projektschalter; `aido ollama status`, `aido ollama import-assessments` (unter der Update-Koordination) |
 | Benchmark-Harness | Protokoll 2.0 ([BENCHMARK_PROTOCOL.md](BENCHMARK_PROTOCOL.md)): Einmal-Regel (Ledger), A/B disjunkt, GPU-Gate vor jedem Aufruf, adaptive Stufen; blind/handoff/export; `AKTUELLER_STAND.md` |
 | Live-Benchmark | Kampagne `live-20261029b` **abgeschlossen** (16:42 UTC, Exit 0): 105 einmalige bewertete Aufrufe; Übersicht [LIVE_BENCHMARK_STATUS.md](LIVE_BENCHMARK_STATUS.md) |
-| Unabhängiger Codex-Review | Runden 1–10 jeweils CHANGES_REQUESTED, alle Befunde bearbeitet (Tabelle in `docs/evidence/ollama-impl-20261029/README.md`); seit Runde 9 betreffen die Befunde **nur noch** das Entfernen von Zugangsdaten vor dem Senden (sonst kein Blocker). Runde 11 auf `2da2b3f` konnte wegen des Codex-Abo-Limits nicht laufen; Neustart nach dem Reset (22:02) ist geplant – noch **keine** Freigabe |
+| Unabhängiger Codex-Review | Runden 1–14 jeweils CHANGES_REQUESTED, alle Befunde bearbeitet (Tabelle in `docs/evidence/ollama-impl-20261029/README.md`); ab Runde 9 betrafen sie **nur noch** das Entfernen von Zugangsdaten vor dem Senden (sonst kein Blocker). **Nutzerentscheidung 29.10.2026 (Option b):** der Zugangsdatenschutz gilt als dokumentierte Best-Effort-Sicherung, weitere Runden sind eingestellt (Runde 15 auf `e2f08c0` abgebrochen, kein Bericht). **Keine formale unabhängige Freigabe.** |
 | Sandbox | **BLOCKED** (Codex CLI 0.165.0): Worker-Testausführung/-Bewertung offen |
 
 ### Bekannte Grenzen (bewusst, dokumentiert)
 
 - Ein beratendes lokales Review, das freigibt, hält die Aufgabe an (`blocked`, Grund im Gate); kein manueller Bestätigungsweg – Reviewer auf Claude/Codex stellen oder Modell nach Nachweis aktivieren.
 - Ein nicht erreichbarer Server beim **Planen** lässt den Plan mit Meldung scheitern (kein Warten); erneut planen.
-- Zugangsdaten werden vor dem Senden entfernt (`[ENTFERNT]`): private Schlüssel, Token-Formate, URL-Passwörter und nach Schlüsseln wie `…PASSWORD`/`…TOKEN`/`…SECRET`/`API_KEY` mit `=`/`:` der Rest der Zeile samt Fortsetzungen – erkennt nach Schlüsselnamen, kein vollständiger Secret-Scanner (z. B. ein Passwort in einer Variablen namens `x` wird nicht erkannt); Fehltreffer verbergen nur einen Zeilenrest, nichts wird verweigert.
+- **Akzeptierte Grenze (Nutzerentscheidung 29.10.2026):** Zugangsdaten werden vor dem Senden entfernt (`[ENTFERNT]`): private Schlüssel, Token-Formate, URL-Passwörter und nach Schlüsseln wie `…PASSWORD`/`…TOKEN`/`…SECRET`/`API_KEY` mit `=`/`:` der Rest der Zeile samt Fortsetzungen – erkennt nach Schlüsselnamen, kein vollständiger Secret-Scanner (z. B. ein Passwort in einer Variablen namens `x` wird nicht erkannt); Fehltreffer verbergen nur einen Zeilenrest, nichts wird verweigert.
 - Worker-Kontext W1: im Auftrag genannte Dateien zuerst, dann kleinste Dateien im Budget des Profils; keine Werkzeugschleife (W2).
 - GPU-Nachweis nur über `/api/ps`; `nvidia-smi`/`ollama ps` sind vom AIDO-PC nicht abrufbar.
 - Ein Benchmark-Läufer je Computer (OS-Sperre); Läufer auf anderen Computern gegen denselben Server werden nicht verhindert.
@@ -37,7 +37,7 @@ Modellantworten.
 |---|---|
 | Entwicklungsbranch | `feat/ollama-integration-20261029` (nur lokal, nicht gepusht) |
 | Basis | `prep/ollama-phase2-20261029` @ `8b1fdf5` (enthält Qualitätsphase 1) |
-| Letzter Code-Stand | `2da2b3f` |
+| Letzter Code-Stand | `e2f08c0` |
 | main | unverändert, keine Änderung ohne Freigabe |
 
 ## Tests (Host Windows 11, Python 3.13.16, keine AIDO-Instanz; A auf dem Host ist kein Sandbox-Nachweis)
@@ -51,9 +51,13 @@ Modellantworten.
 | `fb5c35f` (eigener Worktree) | 645 passed, 30 skipped | 213 passed |
 | `4c91fad` (eigener Worktree) | 648 passed, 30 skipped | 213 passed |
 | `8d7ce13` (eigener Worktree) | 649 passed, 30 skipped | 213 passed |
-| `2da2b3f` (letzter Code-Stand, eigener Worktree) | **650 passed, 30 skipped** | **213 passed** |
+| `2da2b3f` (eigener Worktree) | 650 passed, 30 skipped | 213 passed |
+| `5ebe7b7` (eigener Worktree) | 651 passed, 30 skipped | 213 passed |
+| `5e11314` (eigener Worktree) | 652 passed, 30 skipped | 213 passed |
+| `03c0700` (eigener Worktree) | 653 passed, 30 skipped | läuft |
+| `e2f08c0` (Code-Endstand) | ausstehend | ausstehend |
 
-**Wiederaufnahme:** Review 11 auf `2da2b3f`: Ergebnis in `docs/evidence/ollama-impl-20261029/codex-review-11-2da2b3f.md` prüfen; fehlt die Datei, mit `review-request-11.md` im Worktree `C:\Users\Darts\aorv` (auf `2da2b3f`) neu starten (`Get-Content -Raw review-request-11.md | codex exec --sandbox read-only -C C:\Users\Darts\aorv --color never -o codex-review-11-2da2b3f.md -`). Danach A/B auf der finalen SHA im Worktree `C:\Users\Darts\aot7`.
+**Wiederaufnahme:** Code-Stand `e2f08c0`; A/B darauf siehe Tabelle. Keine laufende Review-Runde. Nächste Schritte hängen an Nutzerangaben (unten). Eine spätere neue Review-Runde wäre mit `review-request-15.md` im Worktree `C:\Users\Darts\aorv` (auf `e2f08c0`) möglich.
 
 Ollama-Tests auf `de7056d` (`tests/test_ollama_*.py`): Provider 47 passed/1 skipped (Symlink-Recht fehlt), Kampagne/Benchmark/Web grün. Ruff, Format, `git diff --check` sauber.
 
