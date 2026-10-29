@@ -20,7 +20,7 @@ Umsetzung hebt aber keine Anforderung der Spezifikation auf.
 | [`SELF_DEVELOPMENT.md`](SELF_DEVELOPMENT.md) | AIDO entwickelt AIDO, Testumgebungen A/B |
 | [`WINDOWS_ANLEITUNG.md`](WINDOWS_ANLEITUNG.md) | Bedienung unter Windows |
 | [`QUALITY_PHASE_2026-10-29.md`](QUALITY_PHASE_2026-10-29.md) | Qualitätsphase 1: Befunde, Änderungen, Tests, Review |
-| [`ollama/README.md`](ollama/README.md) | vorbereitete Ollama-Phase (Architektur, Plan, Benchmark) – **nicht implementiert** |
+| `ollama/README.md` (Branch `prep/ollama-phase2-20261029`) | vorbereitete Ollama-Phase (Architektur, Plan, Benchmark) – **nicht implementiert** |
 | [`RELEASE_PREPARATION.md`](RELEASE_PREPARATION.md), [`RELEASE_NOTES_v0.2.0_DRAFT.md`](RELEASE_NOTES_v0.2.0_DRAFT.md) | erster, noch unveröffentlichter Release |
 | [`DEVELOPMENT_PLAN.md`](DEVELOPMENT_PLAN.md) | Phasenübersicht |
 | [`FUTURE_DEVELOPMENT.md`](FUTURE_DEVELOPMENT.md) | Vormerkungen vor der Ollama-Vorbereitung |

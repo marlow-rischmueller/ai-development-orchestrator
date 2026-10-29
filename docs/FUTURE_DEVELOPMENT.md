@@ -7,7 +7,8 @@ Komplexität, Doppelungen, ungenutzten Code, große Module, Testqualität und ve
 Dokumentation. Geeignete Verbesserungen aus der Analyse ableiten, gezielt umsetzen,
 testen und unabhängig prüfen lassen; keine konkreten Umbauten sind hier vorgegeben.
 Ausgangslage und offene Git-Freigaben: [GIT_CLOSEOUT.md](GIT_CLOSEOUT.md).
-Diese Phase wurde in der Git-Abschlusssitzung nicht begonnen.
+Diese Phase wurde in der Git-Abschlusssitzung nicht begonnen. *Nachtrag 29.10.2026:*
+umgesetzt auf `refactor/quality-phase1-20261029`, Bericht `QUALITY_PHASE_2026-10-29.md`.
 
 ## Ollama im Heimnetz (vorgemerkt am 28.10.2026)
 
@@ -41,3 +42,6 @@ Für spätere Architekturarbeit festhalten:
   Werte nicht als Messung ausgeben; bestehende Lernregeln erst nach eigener Auswertung erweitern.
 
 Diese Notiz ist eine Architekturvormerkung, kein freigegebener Implementierungsauftrag.
+*Nachtrag 29.10.2026:* Die Vorbereitung (Architektur, Implementierungsplan, Benchmark mit
+20 Aufgaben und Werkzeug, offene Entscheidungen) liegt auf `prep/ollama-phase2-20261029`
+unter `docs/ollama/` und `benchmarks/ollama/`; weiterhin keine Implementierung.

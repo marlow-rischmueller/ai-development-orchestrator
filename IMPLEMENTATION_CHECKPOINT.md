@@ -1,4 +1,35 @@
-# Aktueller Arbeitsstand: Git-Bereinigung abgeschlossen (29.10.2026)
+# Aktueller Arbeitsstand: Qualitätsphase 1 und Ollama-Vorbereitung (29.10.2026)
+
+Branch `refactor/quality-phase1-20261029` von `f0bfadf55bac873c8082b76d92a0b924f2d00d9b`.
+Commits: `507d118` Fix begrenzte Adapterfehler + Duplikate/Totcode, `02a790a`
+Fähigkeitstabelle, `2df2dd8` Orchestrator-Aufteilung, `eedcbb8` Store-Aufteilung, `8f50834`
+Doku, `8d3e779` Prompt-Fix, `1d54fde`/`030bc5f`/`0211b98` Korrekturen aus Codex-Reviews 1–3,
+danach Abschlussdokumentation. Code-Endstand `630ac33`.
+
+Tests (Host, Windows 11, Python 3.13.16, getrennter Arbeitsbaum, keine AIDO-Instanz):
+`f0bfadf` A 508 passed/28 skipped, B 211 passed (Ausgang); `630ac33` A 527 passed, 28 skipped,
+B 211 passed; Ruff/Format/diff-check sauber. Kein Sandbox-Lauf
+von A, keine echten Modell-/GitHub-Aufrufe. Neue Regressionstests schlagen auf dem jeweiligen
+Vorstand fehl. Kein Test entfernt, abgeschwächt oder neu markiert; keine Migration.
+
+Unabhängige Reviews (Codex CLI 0.165, read-only, getrennter Arbeitsbaum): 1 `8f50834`
+CHANGES_REQUESTED (2 medium, 2 low), 2 `1d54fde` CHANGES_REQUESTED (1 medium, 1 low),
+3 `030bc5f` CHANGES_REQUESTED (1 medium, 1 low), 4 `0211b98` APPROVED (1 low),
+5 `0cd2267` CHANGES_REQUESTED (1 medium), 6 `630ac33` APPROVED.
+Berichte: `docs/evidence/quality-20261029/`.
+
+Branch `prep/ollama-phase2-20261029` (`4c5b44b` auf `0211b98`, danach Merge des
+Phase-1-Endstands): Ollama-Vorbereitung, 30 Werkzeug-/Aufgabentests in
+`tests/test_ollama_benchmark.py` (ohne Netzwerk). Keine Implementierung, keine Messung.
+
+main/origin unverändert `fa22d4b`; keine Pushes, Tags, Releases, Branch-Löschungen,
+Eingriffe in die stabile Installation oder Benutzerdaten.
+
+Alle folgenden Einträge sind historische Nachweise, keine aktuellen Arbeitsaufträge.
+
+---
+
+# Historischer Arbeitsstand: Git-Bereinigung abgeschlossen (29.10.2026)
 
 Nach ausdrücklicher Freigabe main von 6db5973 auf exakt
 `fa22d4be89d30c7c707658027b2d55105a87f775` fast-forwardet und normal gepusht.
