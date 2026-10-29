@@ -53,7 +53,7 @@ Profil wählen (keine Automatik). Verhalten:
 - **Server aus:** Run wechselt in „wartet auf Ollama-Server“ (Prüfung nach 1, 2, 4, 8,
   dann alle 15 min), verbraucht keine technischen Wiederholungen, wechselt nie den Anbieter;
   nach `max_wait_minutes` → „wartet auf Sie“. Modell fehlt/Cloud-Modell → „wartet auf Sie“.
-- Prompts mit mutmaßlichen Zugangsschlüsseln werden nicht gesendet.
+- Werte, die wie Zugangsdaten aussehen (Schlüssel, Tokens, Passwort-Zuweisungen, URL-Passwörter), ersetzt AIDO vor dem Senden durch `[ENTFERNT]`.
 
 ## 4. Benchmark: einmalige Messung je Modellversion und Aufgabe
 

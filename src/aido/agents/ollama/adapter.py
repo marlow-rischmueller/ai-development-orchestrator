@@ -64,7 +64,6 @@ from aido.agents.prompts import (
 from aido.config import OllamaConfig
 from aido.models import ErrorCategory, Finding, Verdict
 
-_PRIVATE_KEY = re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----")
 # One request per server at a time: a 24 GB GPU holds one large model; parallel requests
 # would evict models or spill to the CPU.
 _ENDPOINT_LOCKS: dict[str, threading.Lock] = {}
@@ -86,64 +85,48 @@ def _endpoint_lock(endpoint: str) -> threading.Lock:
         return _ENDPOINT_LOCKS.setdefault(endpoint, threading.Lock())
 
 
-_CREDENTIAL_NAME = (  # a regular expression, not a credential
-    r"(?i)\b[A-Z0-9_.-]*(?:PASSWORD|PASSWD|PWD|PASSPHRASE|SECRET|TOKEN|API[_-]?KEY|"
-    r"PRIVATE[_-]?KEY|CREDENTIALS?|ACCESS[_-]?KEY)[A-Z0-9_.-]*[\"']?\s*[=:]\s*"
+# Credential-like values never leave the computer: they are replaced by [ENTFERNT] before a
+# prompt is sent (code, shell, CMD, .env, YAML/JSON, keyword arguments - any case, any
+# context). A false positive only hides one value; nothing is refused because of it.
+_ASSIGNED_VALUE = re.compile(
+    r"(?i)(?P<key>\b[A-Z0-9_.-]*(?:PASSWORD|PASSWD|PWD|PASSPHRASE|SECRET|TOKEN|API[_-]?KEY|"
+    r"PRIVATE[_-]?KEY|CREDENTIALS?|ACCESS[_-]?KEY)[A-Z0-9_.-]*[\"']?\s*(?:=|:(?!:))\s*)"
+    r"(?P<value>\"[^\"\n]{4,}\"|'[^'\n]{4,}'"
+    # unquoted: up to whitespace or a separator; references ($X, %X%, ${...}, dotted names)
+    # and calls/indexing stay readable
+    r"|(?![$%({\[])(?![A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)+(?![A-Za-z0-9_.-]))"
+    r"(?![A-Za-z_][A-Za-z0-9_.]*\()"
+    r"[^\s\"',;&|()\[\]{}]{6,})"
 )
-_ASSIGNED_SECRET = re.compile(
-    _CREDENTIAL_NAME
-    # a quoted literal (may contain spaces) ...
-    + r"(?:\"[^\"\n]{6,}\"|'[^'\n]{6,}'"
-    # ... or an unquoted value up to the end of the line or a comment, that is not code
-    # reading a variable (call, index, attribute chain, environment reference)
-    + r"|(?![\"'$%({\[])(?![A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)+\s*(?:#|$))"
-    + r"[^\s\"'#,;&|()\[\]{}]{8,}[ \t]*(?:(?:[;#|]|&&)[^\n]*)?$)",
-    re.MULTILINE,
+_PRIVATE_KEY_BLOCK = re.compile(
+    r"-----BEGIN [A-Z ]*PRIVATE KEY-----.*?(?:-----END [A-Z ]*PRIVATE KEY-----|\Z)", re.DOTALL
 )
-_NAMES = (
-    r"(?:PASSWORD|PASSWD|PWD|PASSPHRASE|SECRET|TOKEN|API_?KEY|PRIVATE_?KEY|CREDENTIALS?|"
-    r"ACCESS_?KEY)"
-)
-# A value that is not a reference: no $VAR/%VAR%/(...)/[...], no dotted identifier chain.
-_LITERAL = r"(?![\"'$%({\[])(?![A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)+(?:$|[\s;&|)]))"
-# Shell style (``export KEY=value && cmd``, ``KEY=value cmd``): environment names are upper
-# case and stand at the start of a command - unlike keyword arguments such as
-# ``Client(api_key=...)`` in program code.
-_SHELL_SECRET = re.compile(
-    r"(?:^|[\s;&|])(?:export\s+)?[A-Z0-9_]*"
-    + _NAMES
-    + r"[A-Z0-9_]*="
-    + _LITERAL
-    + r"[^\s\"';&|()\[\]{}]{8,}(?=$|[\s;&|])",
-    re.MULTILINE,
-)
-# Windows cmd: ``set KEY=value`` and ``set "KEY=value"`` (names in any case).
-_CMD_SECRET = re.compile(
-    r"(?i)(?:^|[\s;&|(])set\s+(?:\"[A-Z0-9_]*"
-    + _NAMES
-    + r"[A-Z0-9_]*="
-    + _LITERAL
-    + r"[^\"\n]{6,}\"|[A-Z0-9_]*"
-    + _NAMES
-    + r"[A-Z0-9_]*="
-    + _LITERAL
-    + r"[^\s\"&|]{8,})",
-    re.MULTILINE,
-)
-_URL_CREDENTIALS = re.compile(r"(?i)\b[a-z][a-z0-9+.-]*://[^\s/@:]+:[^\s/@]+@")
+_URL_CREDENTIALS = re.compile(r"(?i)\b(?P<scheme>[a-z][a-z0-9+.-]*://)[^\s/@:]+:[^\s/@]+@")
+REMOVED = "[ENTFERNT]"
+
+
+def scrub(text: str) -> tuple[str, int]:
+    """(text without credential-like values, number of replacements)."""
+    count = 0
+    text, n = _PRIVATE_KEY_BLOCK.subn(REMOVED, text)
+    count += n
+    redacted = redact(text)  # known token formats (Anthropic, OpenAI, GitHub, bearer)
+    count += redacted.count("[REDACTED]") - text.count("[REDACTED]")
+    text = redacted
+    text, n = _URL_CREDENTIALS.subn(lambda m: f"{m.group('scheme')}{REMOVED}@", text)
+    count += n
+
+    def value(match: re.Match[str]) -> str:
+        quoted = match.group("value")[:1] if match.group("value")[:1] in "\"'" else ""
+        return f"{match.group('key')}{quoted}{REMOVED}{quoted}"
+
+    text, n = _ASSIGNED_VALUE.subn(value, text)
+    return text, count + n
 
 
 def contains_secret(text: str) -> bool:
-    """Known token formats, private keys, literal credential assignments, URL passwords."""
-    text = text.replace("\r\n", "\n").replace("\r", "\n")
-    return (
-        redact(text) != text
-        or bool(_PRIVATE_KEY.search(text))
-        or bool(_ASSIGNED_SECRET.search(text))
-        or bool(_SHELL_SECRET.search(text))
-        or bool(_CMD_SECRET.search(text))
-        or bool(_URL_CREDENTIALS.search(text))
-    )
+    """True if ``scrub`` would remove something."""
+    return scrub(text)[1] > 0
 
 
 def model_think(tag: str, capabilities: list[str], think: bool | None) -> bool | str | None:
@@ -267,12 +250,7 @@ class _OllamaBase:
         log_path: Path | None,
     ) -> tuple[dict[str, Any], str, dict[str, Any]]:
         """(answer JSON, observed model "tag@digest", usage) of one structured call."""
-        if contains_secret(prompt):
-            raise AgentError(
-                ErrorCategory.POLICY_BLOCK,
-                f"Der {what}-Prompt enthält etwas, das wie ein Zugangsschlüssel aussieht; "
-                "AIDO sendet ihn nicht an das lokale Modell.",
-            )
+        prompt, removed = scrub(prompt)  # credential-like values never leave the computer
         client = self.client()
         # One deadline for everything: model check, waiting for the server, connection, answer.
         limit = min(timeout, self.config.request_timeout_seconds)
@@ -328,6 +306,7 @@ class _OllamaBase:
             "options": options,
             "think": think,
             "wall_seconds": round(wall, 3),
+            "values_removed": removed,
             **result.timings,
         }
         # The model version plus the exact profile options this call used: a binding review
@@ -629,5 +608,6 @@ __all__: Sequence[str] = (
     "OllamaWorker",
     "UNREACHABLE",
     "contains_secret",
+    "scrub",
     "select_context",
 )

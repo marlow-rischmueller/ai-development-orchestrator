@@ -22,6 +22,7 @@ from aido.agents.ollama.adapter import (
     OllamaReviewer,
     OllamaWorker,
     contains_secret,
+    scrub,
     select_context,
 )
 from aido.agents.ollama.assessments import (
@@ -397,11 +398,12 @@ def test_cut_off_answers_secrets_and_file_access_are_refused(tmp_path: Path) -> 
     with pytest.raises(AgentError) as cut:
         reviewer.review(_review_request(tmp_path))
     assert cut.value.category is ErrorCategory.BAD_OUTPUT
-    calls = len(server.chats)
-    with pytest.raises(AgentError) as secret:
-        reviewer.review(_review_request(tmp_path, diff="+TOKEN = 'ghp_" + "a" * 30 + "'"))
-    assert secret.value.category is ErrorCategory.POLICY_BLOCK
-    assert len(server.chats) == calls  # nothing was sent
+    server.done_reason = "stop"
+    token = "ghp_" + "a" * 30
+    result = reviewer.review(_review_request(tmp_path, diff=f"+TOKEN = '{token}'"))
+    sent = server.chats[-1]["messages"][0]["content"]
+    assert token not in sent and "[ENTFERNT]" in sent  # the value never left the computer
+    assert result.usage and result.usage["values_removed"] >= 1
     with pytest.raises(AgentError):
         reviewer.review(_review_request(tmp_path, can_read_files=True))
     assert contains_secret("-----BEGIN RSA PRIVATE KEY-----") and not contains_secret("x = 1")
@@ -839,7 +841,7 @@ def test_shell_separators_and_inline_assignments_are_refused() -> None:
     assert contains_secret("DB_PASSWORD=ordinary-private-password python app.py")
     assert contains_secret("API_TOKEN=abcdefgh123 | tee log")
     assert not contains_secret("export DB_PASSWORD=$DB_PASSWORD && python app.py")
-    assert not contains_secret("api_key = default_key_value or other")
+    assert scrub("api_key = default_key_value or other")[0].endswith("or other")
 
 
 def test_a_cancelled_request_never_sends_after_returning(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -871,7 +873,8 @@ def test_windows_set_assignments_are_refused_but_keyword_arguments_are_not() -> 
     assert contains_secret("set db_password=ordinary-private-password")
     assert not contains_secret('set "DB_PASSWORD=%DB_PASSWORD%"')
     assert not contains_secret("client = Client(api_key=settings.api_key)")
-    assert not contains_secret("connect(password=password_value)")
+    # A keyword argument may lose its value in the prompt, but is never refused.
+    assert scrub("connect(password=password_value)")[0] == "connect(password=[ENTFERNT])"
     assert not contains_secret("API_KEY=settings.api_key")
 
 
@@ -904,3 +907,34 @@ def test_a_closed_connection_is_never_reopened_to_send(monkeypatch: pytest.Monke
 
     _time.sleep(1.0)
     assert not reconnects
+
+
+def test_every_assignment_form_loses_its_value_before_sending(tmp_path: Path) -> None:
+    secret = "ordinary-private-password"  # noqa: S105 - synthetic test value
+    forms = [
+        f'@set "DB_PASSWORD={secret}" && python app.py',
+        f"db_password={secret} python app.py",
+        f"(DB_PASSWORD={secret} python app.py)",
+        f"export DB_PASSWORD={secret};",
+        f'DB_PASSWORD="{secret}"',
+        f"password: {secret}",
+        f"postgres://app:{secret}@db.local/app",
+        f"set db_password={secret}",
+        f"-----BEGIN RSA PRIVATE KEY-----\n{secret}\n-----END RSA PRIVATE KEY-----",
+    ]
+    for form in forms:
+        cleaned, removed = scrub(form)
+        assert secret not in cleaned and removed >= 1, form
+    server = FakeServer()
+    OllamaReviewer(CONFIG, transport=server).review(
+        _review_request(tmp_path, diff="\n".join(f"+{f}" for f in forms))
+    )
+    assert secret not in server.chats[-1]["messages"][0]["content"]
+    for reference in (
+        "client = Client(api_key=settings.api_key)",
+        'password = os.environ["X"]',
+        "export DB_PASSWORD=$DB_PASSWORD && x",
+        'token = os.getenv("T")',
+        'set "DB_PASSWORD=%DB_PASSWORD%"',
+    ):
+        assert scrub(reference) == (reference, 0), reference

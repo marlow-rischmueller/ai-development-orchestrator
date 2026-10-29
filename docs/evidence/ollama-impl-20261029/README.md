@@ -12,7 +12,7 @@ Branch `feat/ollama-integration-20261029`, Basis `8b1fdf5`. Status und Testläuf
 | `review-request-3.md` | `codex-review-3-7500706.md` | CHANGES_REQUESTED: R2-1 high (teilweise), R2-5, R2-6, R3-1 medium | `606ab85` |
 | `review-request-4.md` | `codex-review-4-606ab85.md` | CHANGES_REQUESTED: R2-1 high (teilweise), R4-1 medium | `f9284ec` |
 | `review-request-5.md` | `codex-review-5-f9284ec.md` | CHANGES_REQUESTED: R2-1 high (teilweise), R4-1, R5-1 medium | `de7056d` |
-| `review-request-6.md` | `codex-review-6-de7056d.md` | läuft | – |
+| `review-request-6.md` | `codex-review-6-de7056d.md` | CHANGES_REQUESTED: R4-1, R5-1 behoben; R2-1 (`@set`), R6-1 (Kleinbuchstaben/Gruppierung) | Folgecommit: Werte werden vor dem Senden entfernt statt Aufruf verweigert |
 
 In beiden Berichten wurden nachträglich nur Leerzeichen am Zeilenende entfernt
 (`git diff --check`); der Inhalt ist unverändert.

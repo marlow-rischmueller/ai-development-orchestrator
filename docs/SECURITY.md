@@ -148,8 +148,9 @@
     user restricts port 11434 on the Ollama PC to the AIDO PC (AIDO changes no firewall).
     Only installed, non-cloud models are used; a missing or cloud model needs the user, a
     switched-off server makes the run wait (`waiting_provider`, bounded by
-    `ollama.max_wait_minutes`) - never another provider. Prompts that contain credential-like
-    text are not sent. The model reads and runs nothing: reviews/plans get inline material,
+    `ollama.max_wait_minutes`) - never another provider. Credential-like values (private keys,
+    known token formats, URL passwords, assignments in code/shell/CMD/config) are replaced by
+    `[ENTFERNT]` before a prompt is sent - pattern-based, not a complete secret scanner. The model reads and runs nothing: reviews/plans get inline material,
     workers return structured edits that AIDO checks completely (worktree-relative literal
     paths, no `..`/drive/ADS/device names/hidden or configuration/key files, no links) before
     writing anything; tests run as for every provider (isolated projects only in AIDO's
