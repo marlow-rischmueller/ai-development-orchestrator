@@ -275,7 +275,6 @@ def score_reviewer(task: Task, answer_text: str) -> dict[str, Any]:
 # --- planner ------------------------------------------------------------------------------
 
 
-
 def _has_cycle(deps: dict[str, list[str]]) -> bool:
     state: dict[str, int] = {}
 
