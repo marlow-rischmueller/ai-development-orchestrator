@@ -1,6 +1,22 @@
 # Geplante Erweiterungen
 
+## Reihenfolge nach dem Git-Abschluss (29.10.2026)
+
+Zuerst untersucht Claude Code die gesamte Codebasis auf Architekturprobleme, unnötige
+Komplexität, Doppelungen, ungenutzten Code, große Module, Testqualität und veraltete
+Dokumentation. Geeignete Verbesserungen aus der Analyse ableiten, gezielt umsetzen,
+testen und unabhängig prüfen lassen; keine konkreten Umbauten sind hier vorgegeben.
+Ausgangslage und offene Git-Freigaben: [GIT_CLOSEOUT.md](GIT_CLOSEOUT.md).
+Diese Phase wurde in der Git-Abschlusssitzung nicht begonnen.
+
 ## Ollama im Heimnetz (vorgemerkt am 28.10.2026)
+
+Zweite, getrennte Phase: Ein Desktop-PC mit RTX 3090 Ti soll lokale Ollama-Modelle
+im Heimnetz bereitstellen. Reproduzierbare Tests verschiedener Schwierigkeit,
+vollständige Testartefakte, unabhängige Qualitätsbewertungen und gemessene
+Performancevergleiche sollen unverbindliche Modellempfehlungen ermöglichen.
+Die konkreten Anforderungen werden **vor** dem entsprechenden Claude-Auftrag mit
+dem Nutzer geklärt. Die folgenden Vormerkungen sind keine technischen Vorentscheidungen.
 
 In einer späteren Sitzung sollen lokale Modelle eines Ollama-Servers zusätzlich zu
 Claude und Codex als Planer, Worker und Reviewer nutzbar werden. Heute wurde nichts

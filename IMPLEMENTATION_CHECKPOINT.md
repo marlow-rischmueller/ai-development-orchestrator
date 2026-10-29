@@ -1,4 +1,54 @@
-# Aktueller Arbeitsstand: main-Konsolidierung abgeschlossen (29.10.2026)
+# Aktueller Arbeitsstand: Git-Abschluss zur Freigabe vorbereitet (29.10.2026)
+
+Arbeitsbranch `docs/git-closeout-20261029`, unveränderte Basis
+`321694eb966cb265a90a305c541c3e6b49ec2080` (Dokumentationscommit nach main).
+Neuer reiner Dokumentationsabschluss: feste SHA mit `git rev-parse HEAD` bestimmen;
+kein Produkt-/Test-/Konfigdiff. main, origin/main und live GitHub-main unverändert
+`6db597361683cd842f5f8c13821f75a3bc056b42`. Bestehende Branchspitzen unangetastet.
+
+Vollständiger Bericht, alle lokalen/Remote-Branches mit langen SHAs und
+konkrete Löschliste: `docs/GIT_CLOSEOUT.md`. Maschinenlesbare Vor-Commitinventare:
+`docs/evidence/git-closeout-20261029/`. 20 lokale Branches einschließlich des neuen,
+sechs GitHub-Branches, keine PRs/Tags/Releases/Stashes. Zwei externe Taskworktrees
+sauber; beide bleiben wie alle `aido/*`-, Archiv- und Backuprefs erhalten.
+
+321694e vollständig geprüft: ausschließlich drei Dokumentationsdateien, korrekt.
+Der neue Abschluss erhält diesen Commit und berichtigt unmittelbar betroffene
+Git-/Release-/Übergabestände. Der historische unabhängige IR-1-Bericht ist jetzt
+zusätzlich bytegleich unter `docs/evidence/ir1/independent-review-6db5973.md` versioniert.
+Sein APPROVED gilt für exakt 6db5973 und den benannten begrenzten Umfang.
+
+Prüfungen Windows 11, vorhandene Python-3.13.16-venv: Ruff **All checks passed**,
+Format **97 files already formatted**, Diffprüfung nach Korrektur einer zusätzlichen
+Leerzeile bestanden. Beide alten Bundles verify/hashgleich; fsck Exit 0 ohne Meldungen.
+JUnit selbst ausgewertet: historische Vollsuite **719 passed, 28 skipped** (beide
+Hostauswahlen), unabhängiger Nachlauf **149 passed**. Code/Testbestand zu b413274
+identisch; keine erneute Produkttestsuite oder neue unabhängige Codeprüfung in dieser
+Dokumentationssitzung. Kein neuer Sandbox-, Live-Modell- oder Produkt-GitHub-Test.
+
+Nach Commit ergänzendes `.agent-output/git-closeout-20261029.bundle` samt Manifest
+erstellen und verifizieren; feste Abschluss-SHA und Hash dort/finalem Sitzungsbericht.
+Die zwei alten Bundles unverändert erhalten. Alte Temp-/Review-/Smokeordner teilweise
+nicht lesbar; ausschließlich Vorschläge, nichts entfernt und keine Rechte geändert.
+
+Einziger nächster Schritt: gebündelte Nutzerentscheidung über Dokumentations-FF
+von 6db5973 auf die feste neue Abschluss-SHA samt normalem main-Push, neun bereits
+integrierte lokale Branches plus bedingt den alten Dokumentationsbranch sowie fünf
+Remote-Entwicklungsbranches. Exakte Liste L1–L10/R1–R5 im Bericht. Ohne diese
+Freigabe keine Ausführung. Der aktuelle Arbeitsbranch bleibt erhalten.
+
+Releasekandidat weiterhin 0.2.0, kein Tag/Release. Finale Tag-Gates und Offline-
+Einführung des neuen Launchers bleiben separat. Stabile Installation weiterhin
+dev-8e9fd38017/0.1.0/Schema 5, ausschließlich Metadaten gelesen. Keine Benutzerdaten geöffnet.
+Danach Claude: zuerst Codequalitätsanalyse und abgeleitete unabhängig geprüfte
+Verbesserungen; Ollama als zweite Phase erst nach gesonderter Anforderungsklärung.
+In dieser Sitzung keine Umsetzung oder technische Vorentscheidung dazu.
+
+Alle folgenden Einträge sind historische Nachweise, keine aktuellen Arbeitsaufträge.
+
+---
+
+# Historischer Arbeitsstand: main-Konsolidierung abgeschlossen (29.10.2026)
 
 Nach ausdrücklicher Nutzerfreigabe wurden lokales `main` und GitHub-`main` von
 `7f876b345ed52bf40d21e22df2c29cad9d489224` per Fast-Forward auf exakt

@@ -1,4 +1,22 @@
-# Git-Konsolidierung: vorbereitet, main wartet auf Freigabe
+# Git-Konsolidierung: Integration abgeschlossen
+
+**Aktueller Stand 29.10.2026:** Die separat genehmigte Integration inklusive IR-1
+ist abgeschlossen. Lokales main, origin/main und live geprüftes GitHub-main stehen
+auf `6db597361683cd842f5f8c13821f75a3bc056b42`. Unabhängige IR-1-Nachprüfung APPROVED;
+Produkt-/Testbestand unverändert seit b413274, Hostnachweise 719 passed, 28 skipped.
+Integrationsnachweis: [consolidation-20261029](evidence/consolidation-20261029/README.md).
+Der Dokumentationscommit 321694e und sein neuer Abschlussnachfolger liegen noch auf
+separaten lokalen Dokumentationsbranches. Konkrete Übernahme-/Bereinigungsvorlage und
+heutige vollständige Branchklassifikation: [GIT_CLOSEOUT.md](GIT_CLOSEOUT.md).
+Keine Branches/Sicherungen entfernt, keine Tags/Releases, stabile Installation unverändert.
+
+**Der folgende Bericht ist der historische Vorbereitungsstand vom 28.10.2026.**
+Seine damaligen main-Freigabevorbehalte sind durch die dokumentierte Integration
+überholt; die Release-/Installationsgrenzen bleiben bestehen.
+
+---
+
+## Historischer Bericht: vorbereitet, main wartet auf Freigabe
 
 Stand: 28.10.2026. Auftrag: gemeinsame Anweisungen, vollständige Bestandsaufnahme,
 reversible Integration und erster Release; keine allgemeinen Bereinigungen/neuen Features.

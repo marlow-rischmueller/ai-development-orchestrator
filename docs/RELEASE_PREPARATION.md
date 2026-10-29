@@ -1,7 +1,7 @@
 # Erster offizieller AIDO-Release: Vorbereitung
 
-Stand 28.10.2026. Empfehlung: **v0.2.0**. Versionsquelle bereits auf dem ausschließlich
-lokalen Vorbereitungsbranch angepasst; kein Tag und kein Release angelegt.
+Stand 29.10.2026. Empfehlung weiterhin: **v0.2.0**. Versionsquelle bereits in main
+bei `6db597361683cd842f5f8c13821f75a3bc056b42` enthalten; kein Tag und kein Release angelegt.
 Die Produktdefinition nennt selbst einen nutzbaren Stand 0.2. Eine 1.0-Zusage wäre
 angesichts der dokumentierten Plattform-/Isolationsgrenzen unnötig weitgehend.
 
@@ -9,17 +9,25 @@ angesichts der dokumentierten Plattform-/Isolationsgrenzen unnötig weitgehend.
 
 | Voraussetzung | Stand |
 |---|---|
-| vollständige ursprüngliche Featurekette + erfolgreicher Selbstentwicklungslauf | auf `prep/main-release-20261028` vorbereitet |
+| vollständige ursprüngliche Featurekette + erfolgreicher Selbstentwicklungslauf + IR-1 | in main bei 6db5973 integriert, lokal/remote identisch |
 | gemeinsame direkte Agentenanweisungen | Commit `2fe55ae`, runtime unverändert |
-| unabhängige Reviews | vorhanden, jeweils commit-/umfangsgebunden; kein neuer Review des Gesamtkandidaten |
-| Versionskennzeichnung | dynamische Hatch-Version aus `src/aido/__init__.py`, vorbereitet `0.2.0` |
+| unabhängige Reviews | historische umfangsgebundene Reviews und IR-1-Nachprüfung APPROVED für exakt 6db5973; kein neuer Vollreview aller Produktfunktionen |
+| Versionskennzeichnung | dynamische Hatch-Version aus `src/aido/__init__.py`, in main `0.2.0` |
 | Schema/Koordination | Schema 5, Koordinationsprotokoll 1; kein zusätzliches Schema für diese Sitzung |
-| Release-Gates | auf a807d24 bestanden: A 488 + B 191 = 679 passed, 28 skipped; Ruff/Format sauber; Nachweise unter `evidence/consolidation-20261028/` |
-| Paketbau | Wheel 0.2.0 gebaut; nicht editierbarer Paket-/CLI-Smoke mit bestehenden Abhängigkeiten bestanden |
-| Freigabebranch | main lokal/remote unverändert `7f876b3`; ausdrückliche Integrationsfreigabe fehlt |
+| Tests | nach IR-1 auf b413274: A 508 + B 211 = 719 passed, 28 skipped (Host); Produkt/Testbestand zu 6db5973 identisch; unabhängiger gezielter Nachlauf 149 passed; kein neuer Sandboxnachweis |
+| Release-Gates | frühere Vorprüfung auf a807d24 bestanden; für Veröffentlichung auf exakter finaler Tag-SHA neu auszuführen, nicht auf 6db5973/den Dokumentationsabschluss übertragbar |
+| Paketbau | historisches Wheel 0.2.0/Smoke vor IR-1 vorhanden; kein aktuelles Releasepaket und vor Veröffentlichung neu zu bauen/prüfen |
+| Freigabebranch | main lokal/remote 6db5973; Produktintegration abgeschlossen, nur Dokumentationsabschluss noch separat freizugeben |
 | offizielles Tag | lokal und remote keine Tags; Erstellung/Push separat freizugeben |
 | GitHub Release | keine vorhanden, für den Updater optional; Veröffentlichung separat freizugeben |
 | Einführung in stabile Installation | nicht ausgeführt; eigener Offline-Plan und ausdrückliche Zustimmung nötig |
+
+Aktuelle Git-Bestandsaufnahme und konkrete Dokumentations-/Branchentscheidung:
+[GIT_CLOSEOUT.md](GIT_CLOSEOUT.md). Produktintegration hat keine offene Git-Störung.
+Branchlöschungen sind keine Voraussetzung für ein Release. IR-1-Nachprüfung:
+[Originalbericht](evidence/ir1/independent-review-6db5973.md). Erhaltene JUnit-Dateien
+und Bundlehashes wurden in der Git-Abschlusssitzung erneut ausgewertet; keine neue
+Produkttestsuite in dieser reinen Dokumentationssitzung.
 
 ## Was der bestehende Updater wirklich verlangt
 
@@ -44,8 +52,10 @@ Commit auszuführen; das ist dann der reale Veröffentlichungsschritt, heute kei
 
 Empfohlene Reihenfolge **nach gesonderten Freigaben**:
 
-1. Kandidat prüfen, unveränderte refs verifizieren, main ausschließlich fast-forwarden;
-   bei genehmigtem Remote-Schritt normal pushen und Remote-SHA bestätigen.
+1. Den separat genehmigten Dokumentationsabschluss nach erneutem Ref-/Diffvergleich
+   ausschließlich per Fast-Forward übernehmen und normal pushen. Produktcode ist bereits
+   integriert. Danach exakte finale Release-SHA festlegen; spätere Codeänderungen benötigen
+   erneute passende Tests und unabhängige Reviews.
 2. Alle AIDO-Instanzen stoppen bzw. Abwesenheit prüfen. Im sauberen finalen Checkout
    `.venv/Scripts/python.exe -m aido release-gates --tag --notes "..."` ausführen.
    Tag muss `v0.2.0` sein; bei Fehler kein Release und keine Umgehung der Gates.
@@ -58,7 +68,8 @@ Empfohlene Reihenfolge **nach gesonderten Freigaben**:
 
 ## Kompatibilität der vorhandenen stabilen Installation
 
-Ausschließlich lesend geprüft: `C:\Users\Darts\AIDO-stable\install.json` und
+Ausschließlich lesend geprüft, am 29.10.2026 erneut bestätigt:
+`C:\Users\Darts\AIDO-stable\install.json` und
 Launchertext; keine Benutzerdatenbank geöffnet oder verändert. Eingetragener Stand:
 `dev-8e9fd38017`, Commit `8e9fd380178fa23b7cc7e3553fed9ffc836053e1`, Paketversion
 `0.1.0`, Schema **5**, `unreleased=true`, kein `previous`. Quelle in install.json:
@@ -104,8 +115,8 @@ ausdrücklich bestätigte Datenrücksetzung potenziell verlustbehaftet.
 
 ## Grenzen der Freigabereife
 
-Die Tests und bisherigen Reviews können die main-Integration des vorbereiteten Stands
-stützen. Für eine Veröffentlichung fehlen weiterhin Nutzerentscheidungen und der
+Die Produktintegration nach main ist abgeschlossen. Für eine Veröffentlichung fehlen
+weiterhin der Dokumentationsabschluss, Nutzerentscheidungen und der
 exakte finale Tag-Gate-Lauf; für die stabile Einführung zusätzlich ein ausgeführtes,
 geprüftes Backup und der Offline-Übungsdurchlauf. Kein macOS-/POSIX-Livenachweis,
 Hardware-Stromausfalltest, neuer Live-Providerlauf oder breiter Lernbenchmark dieser Sitzung.

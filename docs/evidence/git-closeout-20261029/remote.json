@@ -1,0 +1,19 @@
+{
+  "captured_at_utc": "2026-10-29T01:24:19.727796+00:00",
+  "ls_remote_symref": [
+    "ref: refs/heads/main\tHEAD",
+    "6db597361683cd842f5f8c13821f75a3bc056b42\tHEAD",
+    "599a189e6046bbb8d51960a0d2722aa94ab82e12\trefs/heads/feat/autonomous-orchestrator",
+    "133b1cc7b362adc9ed5873e088b7b72d687211b6\trefs/heads/feat/phase3-autonomy",
+    "4cc49d127a545ee5cffda9020931de090909880a\trefs/heads/feat/phase4-github-selfdev",
+    "10fc9e39766df0e93c94415d5070a5d42c3edc9c\trefs/heads/feat/phase5-routing-updater",
+    "49af1fbeec714c0b5541f84b7d590b8b8f3c985e\trefs/heads/fix/phase5-closeout",
+    "6db597361683cd842f5f8c13821f75a3bc056b42\trefs/heads/main"
+  ],
+  "pull_requests_all": [],
+  "releases": [],
+  "repository": {
+    "archived": false,
+    "default_branch": "main"
+  }
+}

@@ -1,5 +1,13 @@
 # Startauftrag an Claude Code – AIDO autonom fertigstellen
 
+> Historischer Erstauftrag vom 25.10.2026, kein aktueller Fortsetzungsauftrag.
+> Die Entwicklung ist inzwischen auf main konsolidiert. Für die nächste Sitzung zuerst
+> `AGENTS.md`, die aktuellen Einträge von `IMPLEMENTATION_CHECKPOINT.md` und
+> `docs/SESSION_HANDOFF.md` sowie `docs/GIT_CLOSEOUT.md` lesen. Nächste Phase ist eine
+> Codequalitätsanalyse mit daraus abgeleiteten, unabhängig zu prüfenden Verbesserungen.
+> Ollama folgt erst als separat konkretisierter Auftrag. Die folgenden historischen
+> Aussagen über fehlende Komponenten und damalige Tests sind keine aktuelle Bestandsaufnahme.
+
 Bitte zusammen mit `AIDO_Produktauftrag_und_technische_Spezifikation_2026-10-25.md` im lokalen AIDO-Projekt verwenden. Empfohlenes Modell: **Claude Opus 5.5, High Effort**, angemeldet über **Claude Pro**, keine API-Billing-Nutzung.
 
 ---

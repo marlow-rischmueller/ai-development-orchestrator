@@ -1,4 +1,56 @@
-# Aktuelle Übergabe: main erfolgreich konsolidiert (29.10.2026)
+# Aktuelle Übergabe: Git-Abschluss vorbereitet, Freigabe ausstehend (29.10.2026)
+
+Gemeinsame Entwicklungsbasis: main = origin/main = live GitHub-main =
+`6db597361683cd842f5f8c13821f75a3bc056b42`. Unabhängiges IR-1-APPROVED gilt exakt
+für diese SHA, mit begrenztem Reviewumfang. Der Bericht ist jetzt zusätzlich unter
+`docs/evidence/ir1/independent-review-6db5973.md` bytegleich versioniert.
+Historische Hostnachweise erneut aus JUnit bestätigt: **719 passed, 28 skipped**;
+unabhängiger gezielter Nachlauf **149 passed**. Keine neue Produkttestsuite,
+Sandbox-/Live-Modellprüfung oder unabhängige Codefreigabe dieser Dokumentationssitzung.
+
+Aktiver lokaler Branch `docs/git-closeout-20261029`, ab
+`321694eb966cb265a90a305c541c3e6b49ec2080`; neue Abschluss-SHA mit `git rev-parse HEAD`.
+321694e ist ausschließlich Dokumentation und bleibt unveränderter Vorfahr.
+Neue Änderungen nur unmittelbar betroffene Git-/Release-/Übergabedokumente und
+Inventare; Produktcode und Tests identisch zu b413274. Ruff bestanden, Format
+97 Dateien sauber, Diffprüfung bestanden. Beide vorhandenen Bundles/hashgleich
+verifiziert, fsck sauber. Ergänzendes Bundle/Manifest nach Abschlusscommit lokal
+unter `.agent-output/git-closeout-20261029*` erstellen und vor Refänderungen prüfen.
+
+**Zuerst [GIT_CLOSEOUT.md](GIT_CLOSEOUT.md) lesen.** Dieser Bericht enthält vollständige
+Klassifikation aller 20 lokalen und sechs GitHub-Branches, exakte SHAs,
+Vorfahren-/Inhaltsvergleiche, Worktree-/Backupzuordnung, Tempdateivorschläge und
+Wiederherstellungswege. Rohinventare: `docs/evidence/git-closeout-20261029/`.
+Keine PRs/Tags/Releases. Keine Branches/Nachweise/Worktrees entfernt und kein Push.
+Alle `aido/*`-, Archiv- und Backuprefs bleiben erhalten; die stabile Installation
+wurde nicht aktualisiert. Zwei zugehörige externe Taskworktrees sind sauber.
+
+Ausstehend: **eine gebündelte Entscheidung**, Dokumentationsabschluss von 6db5973
+auf die feste neue Abschluss-SHA per Fast-Forward übernehmen und normal pushen;
+lokale L1–L9 und nach Integration L10 sowie GitHub R1–R5 löschen. Die vollständigen
+Listen im Bericht sind die verbindliche Vorlage. Keine implizite Zustimmung durch
+diese Übergabe. Vor jeder Ausführung alle SHAs/Status/PRs/Worktrees neu vergleichen.
+Aktuellen Abschlussbranch behalten. Release/Tag und stabile Offline-Einführung sind
+eigene Entscheidungen; `docs/RELEASE_PREPARATION.md` ist aktualisiert, 0.2.0 bleibt vorgesehen.
+
+Nach genehmigtem Abschluss und neuem Auftrag kann Claude von sauberem main einen
+neuen Entwicklungsbranch erstellen. Zuerst gesamte Codebasis auf Architektur,
+Komplexität, Duplikate, ungenutzten Code, Modulgröße, Testqualität und veraltete
+Dokumentation untersuchen; Verbesserungen aus Befunden ableiten und unabhängig
+prüfen lassen. Alte Erstaufträge/Branchstände sind keine aktuelle Aufgabenliste.
+Git-Historie nur bei zwischenzeitlicher Abweichung erneut vertieft untersuchen.
+
+Zweite getrennte Phase: Ollama-Modelle auf Desktop-PC mit RTX 3090 Ti im Heimnetz,
+später für Planer/Worker/Reviewer, mit reproduzierbaren Tests, vollständigen Artefakten,
+unabhängigen Qualitäts-/Performancevergleichen und unverbindlichen Empfehlungen.
+Anforderungen vor diesem Auftrag mit dem Nutzer klären. Heute keine Implementierung,
+Modell-/Schnittstellenwahl oder Änderung von Netz-/Sicherheitsgrenzen.
+
+Alle folgenden Übergaben sind historisch; der aktuelle Freigabepunkt steht oben.
+
+---
+
+# Historische Übergabe: main erfolgreich konsolidiert (29.10.2026)
 
 Die ausdrücklich genehmigte Integration ist abgeschlossen: lokales `main`,
 `origin/main` und direkt abgefragtes GitHub-`main` stehen auf exakt

@@ -4,8 +4,11 @@ Local-first orchestration of AI coding agents with the CLI subscription logins y
 (Claude Code with Claude Pro, Codex CLI with ChatGPT Plus). No API keys, no paid API calls.
 
 ## Status
-Version 0.3 development (branch `feat/autonomous-orchestrator`). Implemented and live-tested on
-Windows 11:
+Consolidated development version 0.2.0 on `main` (29 October 2026); no official release yet.
+Start new development branches from `main`. Current Git state, pending documentation integration
+and cleanup approval: [Git closeout](docs/GIT_CLOSEOUT.md). Latest handoff:
+[SESSION_HANDOFF.md](docs/SESSION_HANDOFF.md). Implemented and live-tested on Windows 11,
+with the commit-specific evidence and limitations recorded in the handoff:
 
 - **Autonomous chain**: backlog with dependencies → worker → approved tests on the exact commit →
   independent review of that commit → one consolidated correction per round (max 2, configurable
@@ -30,7 +33,7 @@ Windows 11:
 - Limits → wait and continue, login problems → `needs_user`, pause/resume/stop, night window,
   crash recovery via a scheduler lease, keep-awake while a run is active.
 
-Expansion phase 3 (branch `feat/phase3-autonomy`):
+Expansion phase 3 (historical branch `feat/phase3-autonomy`, now included in `main`):
 
 - **Precautionary quota pause** (default 90 %) for Claude and Codex 5-hour/weekly windows with
   automatic continuation after the reset; Codex usage read via `codex app-server` without a model

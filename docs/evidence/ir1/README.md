@@ -1,3 +1,21 @@
+# Aktueller Nachweisstand nach Integration (29.10.2026)
+
+Die unabhängige IR-1-Nachprüfung hat exakt
+`6db597361683cd842f5f8c13821f75a3bc056b42` mit **APPROVED** bewertet:
+[unveränderter Originalbericht](independent-review-6db5973.md), zuvor lokal unter
+`.agent-output/independent-review-ir1-6db5973.md`, jetzt zusätzlich versioniert.
+Anschließend wurde diese SHA nach ausdrücklicher Freigabe nach main integriert
+und normal gepusht. Lokal/live GitHub bestätigt; [Integrationsnachweis](../consolidation-20261029/README.md).
+Vollständige Host-Suite auf b413274: 719 passed, 28 skipped; unabhängiger
+gezielter Nachlauf auf 6db5973: 149 passed. Keine Erweiterung zum Gesamtreview aller
+historischen Produktfunktionen und kein neuer Sandbox-/Live-Modellnachweis.
+
+Der folgende Implementierungsbericht ist historisch. Seine damals noch fehlende
+unabhängige Freigabe und main-Integration sind inzwischen durch die obigen Nachweise
+abgeschlossen. Aktueller Dokumentations-/Git-Abschluss: [GIT_CLOSEOUT.md](../../GIT_CLOSEOUT.md).
+
+---
+
 # IR-1: konsistente Freigabe vor der finalen Übernahme
 
 Stand: 29.10.2026. Branch `fix/ir1-integration-gate`, ab unverändertem Kandidaten

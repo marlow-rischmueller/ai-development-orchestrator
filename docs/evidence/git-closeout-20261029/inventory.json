@@ -1,0 +1,397 @@
+{
+  "captured_at_utc": "2026-10-29T01:23:32.317610+00:00",
+  "scope": "Local snapshot before closeout documentation commit; live remote checked separately",
+  "branch": "docs/git-closeout-20261029",
+  "head": "321694eb966cb265a90a305c541c3e6b49ec2080",
+  "main": "6db597361683cd842f5f8c13821f75a3bc056b42",
+  "status": "",
+  "refs": [
+    {
+      "ref": "refs/heads/aido/integration/20261026-181233-5c26",
+      "sha": "db936170c89d3b47ef8a92dd980e2839c9af1635",
+      "main_only": 36,
+      "ref_only": 0,
+      "ancestor_of_main": true,
+      "unique_commits": [],
+      "changed_paths": []
+    },
+    {
+      "ref": "refs/heads/aido/integration/20261026-183155-33b2",
+      "sha": "807fa8b3c2bb77abcae4f44d9d2d1a0d1c5f74a4",
+      "main_only": 33,
+      "ref_only": 0,
+      "ancestor_of_main": true,
+      "unique_commits": [],
+      "changed_paths": []
+    },
+    {
+      "ref": "refs/heads/aido/task/t1-20261026-181233-5c26-a1",
+      "sha": "89e0c5c99337fefa081130b43222cb7ef5545be3",
+      "main_only": 36,
+      "ref_only": 2,
+      "ancestor_of_main": false,
+      "unique_commits": [
+        "89e0c5c99337fefa081130b43222cb7ef5545be3 aido(T1): Neue Zeitachsenereignisse deutsch beschreiben und testen [correct attempt 2]",
+        "75fa5bad0130abb8fc8e664d2312e58415fd27ac aido(T1): Neue Zeitachsenereignisse deutsch beschreiben und testen [implement attempt 1]"
+      ],
+      "changed_paths": [
+        "M\tsrc/aido/engine/narrative.py",
+        "A\ttests/test_narrative.py"
+      ]
+    },
+    {
+      "ref": "refs/heads/aido/task/t1-20261026-183155-33b2-a3",
+      "sha": "807fa8b3c2bb77abcae4f44d9d2d1a0d1c5f74a4",
+      "main_only": 33,
+      "ref_only": 0,
+      "ancestor_of_main": true,
+      "unique_commits": [],
+      "changed_paths": []
+    },
+    {
+      "ref": "refs/heads/archive/recovered-wip-20261028-17dd40e",
+      "sha": "17dd40e7f24176a849eac54eaabe4514d3530f2e",
+      "main_only": 85,
+      "ref_only": 2,
+      "ancestor_of_main": false,
+      "unique_commits": [
+        "17dd40e7f24176a849eac54eaabe4514d3530f2e WIP on feat/autonomous-orchestrator: f2fae04 feat: dashboard API and GUI for tasks, settings, runs, reviews and reports; scheduler in aido serve",
+        "e99e9dfddc82c85d732873b12a8a56f1308a4587 index on feat/autonomous-orchestrator: f2fae04 feat: dashboard API and GUI for tasks, settings, runs, reviews and reports; scheduler in aido serve"
+      ],
+      "changed_paths": [
+        "M\tsrc/aido/agents/claude.py",
+        "M\tsrc/aido/agents/prompts.py",
+        "M\tsrc/aido/git/repo.py",
+        "M\ttests/test_engine.py"
+      ]
+    },
+    {
+      "ref": "refs/heads/archive/recovered-wip-20261028-7bbee73",
+      "sha": "7bbee7327341932059f08703786ecb00158401a6",
+      "main_only": 55,
+      "ref_only": 2,
+      "ancestor_of_main": false,
+      "unique_commits": [
+        "7bbee7327341932059f08703786ecb00158401a6 WIP on feat/phase4-github-selfdev: 133b1cc docs: precise wording of the sandbox partial runs",
+        "c1844eda0bc256bff6515a02ba8c074e04814073 index on feat/phase4-github-selfdev: 133b1cc docs: precise wording of the sandbox partial runs"
+      ],
+      "changed_paths": [
+        "M\tsrc/aido/engine/github.py"
+      ]
+    },
+    {
+      "ref": "refs/heads/archive/recovered-wip-20261028-c09a07a",
+      "sha": "c09a07a4925a0932c2c2a20910349ed8639c4839",
+      "main_only": 55,
+      "ref_only": 2,
+      "ancestor_of_main": false,
+      "unique_commits": [
+        "c09a07a4925a0932c2c2a20910349ed8639c4839 WIP on feat/phase4-github-selfdev: 133b1cc docs: precise wording of the sandbox partial runs",
+        "5f72141e545824ad1dd71c6e91c890c6a89edb5b index on feat/phase4-github-selfdev: 133b1cc docs: precise wording of the sandbox partial runs"
+      ],
+      "changed_paths": [
+        "M\tsrc/aido/engine/github.py",
+        "M\tsrc/aido/web/static/js/git.js",
+        "M\ttests/test_github.py"
+      ]
+    },
+    {
+      "ref": "refs/heads/backup/main-before-consolidation-20261028",
+      "sha": "7f876b345ed52bf40d21e22df2c29cad9d489224",
+      "main_only": 89,
+      "ref_only": 0,
+      "ancestor_of_main": true,
+      "unique_commits": [],
+      "changed_paths": []
+    },
+    {
+      "ref": "refs/heads/docs/git-closeout-20261029",
+      "sha": "321694eb966cb265a90a305c541c3e6b49ec2080",
+      "main_only": 0,
+      "ref_only": 1,
+      "ancestor_of_main": false,
+      "unique_commits": [
+        "321694eb966cb265a90a305c541c3e6b49ec2080 docs: record approved main integration and handoff"
+      ],
+      "changed_paths": [
+        "M\tIMPLEMENTATION_CHECKPOINT.md",
+        "M\tdocs/SESSION_HANDOFF.md",
+        "A\tdocs/evidence/consolidation-20261029/README.md"
+      ]
+    },
+    {
+      "ref": "refs/heads/docs/main-integration-handoff-20261029",
+      "sha": "321694eb966cb265a90a305c541c3e6b49ec2080",
+      "main_only": 0,
+      "ref_only": 1,
+      "ancestor_of_main": false,
+      "unique_commits": [
+        "321694eb966cb265a90a305c541c3e6b49ec2080 docs: record approved main integration and handoff"
+      ],
+      "changed_paths": [
+        "M\tIMPLEMENTATION_CHECKPOINT.md",
+        "M\tdocs/SESSION_HANDOFF.md",
+        "A\tdocs/evidence/consolidation-20261029/README.md"
+      ]
+    },
+    {
+      "ref": "refs/heads/docs/shared-agent-instructions-20261028",
+      "sha": "2fe55ae80c74fa6deb255f869dc1ea10cc628253",
+      "main_only": 6,
+      "ref_only": 0,
+      "ancestor_of_main": true,
+      "unique_commits": [],
+      "changed_paths": []
+    },
+    {
+      "ref": "refs/heads/feat/autonomous-orchestrator",
+      "sha": "599a189e6046bbb8d51960a0d2722aa94ab82e12",
+      "main_only": 71,
+      "ref_only": 0,
+      "ancestor_of_main": true,
+      "unique_commits": [],
+      "changed_paths": []
+    },
+    {
+      "ref": "refs/heads/feat/phase3-autonomy",
+      "sha": "133b1cc7b362adc9ed5873e088b7b72d687211b6",
+      "main_only": 55,
+      "ref_only": 0,
+      "ancestor_of_main": true,
+      "unique_commits": [],
+      "changed_paths": []
+    },
+    {
+      "ref": "refs/heads/feat/phase4-github-selfdev",
+      "sha": "4cc49d127a545ee5cffda9020931de090909880a",
+      "main_only": 51,
+      "ref_only": 0,
+      "ancestor_of_main": true,
+      "unique_commits": [],
+      "changed_paths": []
+    },
+    {
+      "ref": "refs/heads/feat/phase5-routing-updater",
+      "sha": "10fc9e39766df0e93c94415d5070a5d42c3edc9c",
+      "main_only": 24,
+      "ref_only": 0,
+      "ancestor_of_main": true,
+      "unique_commits": [],
+      "changed_paths": []
+    },
+    {
+      "ref": "refs/heads/fix/ir1-integration-gate",
+      "sha": "6db597361683cd842f5f8c13821f75a3bc056b42",
+      "main_only": 0,
+      "ref_only": 0,
+      "ancestor_of_main": true,
+      "unique_commits": [],
+      "changed_paths": []
+    },
+    {
+      "ref": "refs/heads/fix/phase5-closeout",
+      "sha": "49af1fbeec714c0b5541f84b7d590b8b8f3c985e",
+      "main_only": 11,
+      "ref_only": 0,
+      "ancestor_of_main": true,
+      "unique_commits": [],
+      "changed_paths": []
+    },
+    {
+      "ref": "refs/heads/fix/update-write-coordination",
+      "sha": "84210634dac2513fb025eee784fa0eabbd789105",
+      "main_only": 7,
+      "ref_only": 0,
+      "ancestor_of_main": true,
+      "unique_commits": [],
+      "changed_paths": []
+    },
+    {
+      "ref": "refs/heads/main",
+      "sha": "6db597361683cd842f5f8c13821f75a3bc056b42",
+      "main_only": 0,
+      "ref_only": 0,
+      "ancestor_of_main": true,
+      "unique_commits": [],
+      "changed_paths": []
+    },
+    {
+      "ref": "refs/heads/prep/main-release-20261028",
+      "sha": "4890dbedbc0409c01061b29ba69ccc6c76f8d906",
+      "main_only": 2,
+      "ref_only": 0,
+      "ancestor_of_main": true,
+      "unique_commits": [],
+      "changed_paths": []
+    },
+    {
+      "ref": "refs/remotes/origin/HEAD",
+      "sha": "6db597361683cd842f5f8c13821f75a3bc056b42",
+      "main_only": 0,
+      "ref_only": 0,
+      "ancestor_of_main": true,
+      "unique_commits": [],
+      "changed_paths": []
+    },
+    {
+      "ref": "refs/remotes/origin/feat/autonomous-orchestrator",
+      "sha": "599a189e6046bbb8d51960a0d2722aa94ab82e12",
+      "main_only": 71,
+      "ref_only": 0,
+      "ancestor_of_main": true,
+      "unique_commits": [],
+      "changed_paths": []
+    },
+    {
+      "ref": "refs/remotes/origin/feat/phase3-autonomy",
+      "sha": "133b1cc7b362adc9ed5873e088b7b72d687211b6",
+      "main_only": 55,
+      "ref_only": 0,
+      "ancestor_of_main": true,
+      "unique_commits": [],
+      "changed_paths": []
+    },
+    {
+      "ref": "refs/remotes/origin/feat/phase4-github-selfdev",
+      "sha": "4cc49d127a545ee5cffda9020931de090909880a",
+      "main_only": 51,
+      "ref_only": 0,
+      "ancestor_of_main": true,
+      "unique_commits": [],
+      "changed_paths": []
+    },
+    {
+      "ref": "refs/remotes/origin/feat/phase5-routing-updater",
+      "sha": "10fc9e39766df0e93c94415d5070a5d42c3edc9c",
+      "main_only": 24,
+      "ref_only": 0,
+      "ancestor_of_main": true,
+      "unique_commits": [],
+      "changed_paths": []
+    },
+    {
+      "ref": "refs/remotes/origin/fix/phase5-closeout",
+      "sha": "49af1fbeec714c0b5541f84b7d590b8b8f3c985e",
+      "main_only": 11,
+      "ref_only": 0,
+      "ancestor_of_main": true,
+      "unique_commits": [],
+      "changed_paths": []
+    },
+    {
+      "ref": "refs/remotes/origin/main",
+      "sha": "6db597361683cd842f5f8c13821f75a3bc056b42",
+      "main_only": 0,
+      "ref_only": 0,
+      "ancestor_of_main": true,
+      "unique_commits": [],
+      "changed_paths": []
+    }
+  ],
+  "worktrees": [
+    "worktree C:/Users/Darts/Projects/AIDO",
+    "HEAD 321694eb966cb265a90a305c541c3e6b49ec2080",
+    "branch refs/heads/docs/git-closeout-20261029",
+    "",
+    "worktree C:/Users/Darts/AIDO-stable-home/worktrees/752d5fd81ac04c788b34b7ded8bed911/t1-20261026-181233-5c26-a1",
+    "HEAD 89e0c5c99337fefa081130b43222cb7ef5545be3",
+    "branch refs/heads/aido/task/t1-20261026-181233-5c26-a1",
+    "",
+    "worktree C:/Users/Darts/AIDO-stable-home/worktrees/752d5fd81ac04c788b34b7ded8bed911/t1-20261026-183155-33b2-a3",
+    "HEAD 807fa8b3c2bb77abcae4f44d9d2d1a0d1c5f74a4",
+    "branch refs/heads/aido/task/t1-20261026-183155-33b2-a3"
+  ],
+  "stashes": [],
+  "bundles": [
+    {
+      "path": ".agent-output/consolidation-ready-20261028.bundle",
+      "size": 3924650,
+      "sha256": "238c89e5c697c31662b966445e9a33ac693e466bb74b639d2a05c3c2d3b2ffb1",
+      "heads": [
+        "db936170c89d3b47ef8a92dd980e2839c9af1635 refs/heads/aido/integration/20261026-181233-5c26",
+        "807fa8b3c2bb77abcae4f44d9d2d1a0d1c5f74a4 refs/heads/aido/integration/20261026-183155-33b2",
+        "89e0c5c99337fefa081130b43222cb7ef5545be3 refs/heads/aido/task/t1-20261026-181233-5c26-a1",
+        "807fa8b3c2bb77abcae4f44d9d2d1a0d1c5f74a4 refs/heads/aido/task/t1-20261026-183155-33b2-a3",
+        "17dd40e7f24176a849eac54eaabe4514d3530f2e refs/heads/archive/recovered-wip-20261028-17dd40e",
+        "7bbee7327341932059f08703786ecb00158401a6 refs/heads/archive/recovered-wip-20261028-7bbee73",
+        "c09a07a4925a0932c2c2a20910349ed8639c4839 refs/heads/archive/recovered-wip-20261028-c09a07a",
+        "7f876b345ed52bf40d21e22df2c29cad9d489224 refs/heads/backup/main-before-consolidation-20261028",
+        "2fe55ae80c74fa6deb255f869dc1ea10cc628253 refs/heads/docs/shared-agent-instructions-20261028",
+        "599a189e6046bbb8d51960a0d2722aa94ab82e12 refs/heads/feat/autonomous-orchestrator",
+        "133b1cc7b362adc9ed5873e088b7b72d687211b6 refs/heads/feat/phase3-autonomy",
+        "4cc49d127a545ee5cffda9020931de090909880a refs/heads/feat/phase4-github-selfdev",
+        "10fc9e39766df0e93c94415d5070a5d42c3edc9c refs/heads/feat/phase5-routing-updater",
+        "49af1fbeec714c0b5541f84b7d590b8b8f3c985e refs/heads/fix/phase5-closeout",
+        "84210634dac2513fb025eee784fa0eabbd789105 refs/heads/fix/update-write-coordination",
+        "7f876b345ed52bf40d21e22df2c29cad9d489224 refs/heads/main",
+        "4890dbedbc0409c01061b29ba69ccc6c76f8d906 refs/heads/prep/main-release-20261028",
+        "7f876b345ed52bf40d21e22df2c29cad9d489224 refs/remotes/origin/HEAD",
+        "599a189e6046bbb8d51960a0d2722aa94ab82e12 refs/remotes/origin/feat/autonomous-orchestrator",
+        "133b1cc7b362adc9ed5873e088b7b72d687211b6 refs/remotes/origin/feat/phase3-autonomy",
+        "4cc49d127a545ee5cffda9020931de090909880a refs/remotes/origin/feat/phase4-github-selfdev",
+        "10fc9e39766df0e93c94415d5070a5d42c3edc9c refs/remotes/origin/feat/phase5-routing-updater",
+        "49af1fbeec714c0b5541f84b7d590b8b8f3c985e refs/remotes/origin/fix/phase5-closeout",
+        "7f876b345ed52bf40d21e22df2c29cad9d489224 refs/remotes/origin/main",
+        "4890dbedbc0409c01061b29ba69ccc6c76f8d906 HEAD",
+        "89e0c5c99337fefa081130b43222cb7ef5545be3 worktrees/t1-20261026-181233-5c26-a1/HEAD",
+        "807fa8b3c2bb77abcae4f44d9d2d1a0d1c5f74a4 worktrees/t1-20261026-183155-33b2-a3/HEAD"
+      ]
+    },
+    {
+      "path": ".agent-output/pre-consolidation-20261028.bundle",
+      "size": 3903950,
+      "sha256": "4bf94ba63b00bec6e223a8c547476ce29505384d960da2f14d163b5225e0dc66",
+      "heads": [
+        "db936170c89d3b47ef8a92dd980e2839c9af1635 refs/heads/aido/integration/20261026-181233-5c26",
+        "807fa8b3c2bb77abcae4f44d9d2d1a0d1c5f74a4 refs/heads/aido/integration/20261026-183155-33b2",
+        "89e0c5c99337fefa081130b43222cb7ef5545be3 refs/heads/aido/task/t1-20261026-181233-5c26-a1",
+        "807fa8b3c2bb77abcae4f44d9d2d1a0d1c5f74a4 refs/heads/aido/task/t1-20261026-183155-33b2-a3",
+        "2fe55ae80c74fa6deb255f869dc1ea10cc628253 refs/heads/docs/shared-agent-instructions-20261028",
+        "599a189e6046bbb8d51960a0d2722aa94ab82e12 refs/heads/feat/autonomous-orchestrator",
+        "133b1cc7b362adc9ed5873e088b7b72d687211b6 refs/heads/feat/phase3-autonomy",
+        "4cc49d127a545ee5cffda9020931de090909880a refs/heads/feat/phase4-github-selfdev",
+        "10fc9e39766df0e93c94415d5070a5d42c3edc9c refs/heads/feat/phase5-routing-updater",
+        "49af1fbeec714c0b5541f84b7d590b8b8f3c985e refs/heads/fix/phase5-closeout",
+        "84210634dac2513fb025eee784fa0eabbd789105 refs/heads/fix/update-write-coordination",
+        "7f876b345ed52bf40d21e22df2c29cad9d489224 refs/heads/main",
+        "7f876b345ed52bf40d21e22df2c29cad9d489224 refs/remotes/origin/HEAD",
+        "599a189e6046bbb8d51960a0d2722aa94ab82e12 refs/remotes/origin/feat/autonomous-orchestrator",
+        "133b1cc7b362adc9ed5873e088b7b72d687211b6 refs/remotes/origin/feat/phase3-autonomy",
+        "4cc49d127a545ee5cffda9020931de090909880a refs/remotes/origin/feat/phase4-github-selfdev",
+        "10fc9e39766df0e93c94415d5070a5d42c3edc9c refs/remotes/origin/feat/phase5-routing-updater",
+        "49af1fbeec714c0b5541f84b7d590b8b8f3c985e refs/remotes/origin/fix/phase5-closeout",
+        "7f876b345ed52bf40d21e22df2c29cad9d489224 refs/remotes/origin/main",
+        "2fe55ae80c74fa6deb255f869dc1ea10cc628253 HEAD",
+        "89e0c5c99337fefa081130b43222cb7ef5545be3 worktrees/t1-20261026-181233-5c26-a1/HEAD",
+        "807fa8b3c2bb77abcae4f44d9d2d1a0d1c5f74a4 worktrees/t1-20261026-183155-33b2-a3/HEAD"
+      ]
+    }
+  ],
+  "junit": [
+    {
+      "path": ".agent-output/ir1-b413274-A.xml",
+      "sha256": "0466d52d133e2465e88412b405eeb32a79488a286924748cda5949ac431fa932",
+      "cases": 536,
+      "failures": 0,
+      "errors": 0,
+      "skipped": 28
+    },
+    {
+      "path": ".agent-output/ir1-b413274-B.xml",
+      "sha256": "c8aa593322b36d7a990d1f0deb89913c08fd507eef6968b89f759c65b7049165",
+      "cases": 211,
+      "failures": 0,
+      "errors": 0,
+      "skipped": 0
+    },
+    {
+      "path": ".agent-output/independent-ir1-targeted.xml",
+      "sha256": "f88e48597cca392c695c6e0ca8c775ce5c294b808aaedf6064351935619b869a",
+      "cases": 149,
+      "failures": 0,
+      "errors": 0,
+      "skipped": 0
+    }
+  ],
+  "code_diff_since_test_commit": ""
+}

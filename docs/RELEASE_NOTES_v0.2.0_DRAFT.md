@@ -3,9 +3,9 @@
 Empfohlener erster offizieller Release. Die Entwicklung bleibt vor 1.0: Windows ist
 die primär geprüfte Plattform; stärkere Windows-Isolation und weitere unten genannte
 Grenzen sind bewusst offen. Die Versionsquelle ist `src/aido/__init__.py`; der
-Vorbereitungsbranch setzt sie auf `0.2.0`. Es wurde kein offizielles Tag erstellt.
+integrierte main-Stand enthält bereits `0.2.0`. Es wurde kein offizielles Tag erstellt.
 
-## Inhalt gegenüber dem bisherigen main
+## Inhalt gegenüber main vor der Konsolidierung (7f876b3)
 
 - Deterministischer Entwicklungszyklus mit Worker, Tests, unabhängigem Review,
   begrenzten Korrekturen, Integration und Wiederaufnahme.
@@ -19,6 +19,8 @@ Vorbereitungsbranch setzt sie auf `0.2.0`. Es wurde kein offizielles Tag erstell
 - Übernahme des bereits entwickelten Selbstentwicklungsergebnisses `807fa8b`: deutsche
   Ereignistexte für Modellwahl-Regeln und unvollständige Reviews, einschließlich Tests.
 - Gemeinsame Projektanweisungen für direkt gestartete Claude-Code- und Codex-Sitzungen.
+- Sicherheitskorrektur IR-1: auch lokale und GitHub-Abschlüsse verlangen die reguläre
+  commitgebundene Review-/Testpolicy, einschließlich geerbter Runs und vollständiger Coverage.
 
 ## Vor dem ersten Update
 
@@ -42,4 +44,5 @@ behauptet. Details und noch fehlende Freigaben: `docs/RELEASE_PREPARATION.md`.
   Frühere sporadische GUI-/B-Timeouts sind dokumentiert, nicht durch längere Wartezeiten verdeckt.
 
 Diese Hinweise und die Versionsnummer sind Vorbereitung. Veröffentlichung, offizielles
-Tag, Änderung von main und Eingriff in die stabile Installation brauchen getrennte Freigaben.
+Tag und Eingriff in die stabile Installation brauchen getrennte Freigaben. Die Produktintegration
+nach main bei 6db5973 ist abgeschlossen; der aktuelle Dokumentationsabschluss wartet auf Freigabe.
