@@ -666,7 +666,7 @@ def test_cloud_aliases_secrets_and_numeric_hosts_are_refused(tmp_path: Path) -> 
         "API_KEY=abcdefghijk123",
     ):
         assert contains_secret(text), text
-    assert not contains_secret("password = os.environ['DB_PASSWORD']")
+    assert not contains_secret("password = $DB_PASSWORD")
     for bad in ("http://134744072:11434", "http://0x8080808:11434", "http://-x:11434"):
         with pytest.raises(ValueError):
             validate_endpoint(bad)
@@ -792,7 +792,7 @@ def test_one_deadline_covers_model_check_and_the_request(tmp_path: Path) -> None
 def test_shell_style_and_crlf_credential_lines_are_refused() -> None:
     assert contains_secret("export DB_PASSWORD=ordinary-private-password;")
     assert contains_secret("DB_PASSWORD=ordinary-private-password\r\nX=1")
-    assert not contains_secret('password = os.environ["X"];')
+    assert not contains_secret("password = ${X};")
 
 
 def test_a_slow_connection_cannot_extend_the_deadline(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -840,8 +840,8 @@ def test_shell_separators_and_inline_assignments_are_refused() -> None:
     assert contains_secret("export DB_PASSWORD=ordinary-private-password && python app.py")
     assert contains_secret("DB_PASSWORD=ordinary-private-password python app.py")
     assert contains_secret("API_TOKEN=abcdefgh123 | tee log")
-    assert not contains_secret("export DB_PASSWORD=$DB_PASSWORD && python app.py")
-    assert scrub("api_key = default_key_value or other")[0].endswith("or other")
+    assert not contains_secret("export DB_PASSWORD=$DB_PASSWORD")
+    assert scrub("api_key = default_key_value or other")[0] == "api_key = [ENTFERNT]"
 
 
 def test_a_cancelled_request_never_sends_after_returning(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -872,10 +872,13 @@ def test_windows_set_assignments_are_refused_but_keyword_arguments_are_not() -> 
     assert contains_secret('set "DB_PASSWORD=ordinary-private-password" && python app.py')
     assert contains_secret("set db_password=ordinary-private-password")
     assert not contains_secret('set "DB_PASSWORD=%DB_PASSWORD%"')
-    assert not contains_secret("client = Client(api_key=settings.api_key)")
+    # Code that reads a value loses the rest of the line in the prompt - never refused.
+    assert scrub("client = Client(api_key=settings.api_key)")[0] == (
+        "client = Client(api_key=[ENTFERNT]"
+    )
     # A keyword argument may lose its value in the prompt, but is never refused.
-    assert scrub("connect(password=password_value)")[0] == "connect(password=[ENTFERNT])"
-    assert not contains_secret("API_KEY=settings.api_key")
+    assert scrub("connect(password=password_value)")[0] == "connect(password=[ENTFERNT]"
+    assert not contains_secret("API_KEY=%API_KEY%")
 
 
 def test_a_closed_connection_is_never_reopened_to_send(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -931,10 +934,33 @@ def test_every_assignment_form_loses_its_value_before_sending(tmp_path: Path) ->
     )
     assert secret not in server.chats[-1]["messages"][0]["content"]
     for reference in (
-        "client = Client(api_key=settings.api_key)",
-        'password = os.environ["X"]',
-        "export DB_PASSWORD=$DB_PASSWORD && x",
-        'token = os.getenv("T")',
+        "export DB_PASSWORD=$DB_PASSWORD",
         'set "DB_PASSWORD=%DB_PASSWORD%"',
+        "password: ${DB_PASSWORD}",
+        "tokens_per_second = round(x, 1)",
+        "max_tokens = 100",
     ):
         assert scrub(reference) == (reference, 0), reference
+
+
+def test_no_fragment_of_a_value_reaches_the_server(tmp_path: Path) -> None:
+    pieces = ["quokka", "zebrafish", "lantern", "marmalade", "second-private-pw"]
+    forms = [
+        "DB_PASSWORD=quokka.zebrafish.lantern.marmalade python app.py",
+        '@set "DB_PASSWORD=quokka.zebrafish.lantern.marmalade"',
+        "password: |\n  quokka zebrafish lantern marmalade\nnext: 1",
+        'DB_PASSWORD="first\\"second-private-pw"',
+        "password: quokka zebrafish lantern marmalade",
+        'PASSWORD = (\n    "quokka zebrafish"\n)',
+        'token = """\nquokka lantern marmalade\n"""',
+        'password = \\\n   "quokka marmalade"',
+    ]
+    server = FakeServer()
+    result = OllamaReviewer(CONFIG, transport=server).review(
+        _review_request(tmp_path, diff="\n".join(forms))
+    )
+    sent = server.chats[-1]["messages"][0]["content"]
+    for piece in pieces:
+        assert piece not in sent, piece
+    assert result.usage and result.usage["values_removed"] >= len(forms)
+    assert "next: 1" in sent  # what follows a YAML block stays

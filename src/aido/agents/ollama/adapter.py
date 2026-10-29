@@ -85,24 +85,68 @@ def _endpoint_lock(endpoint: str) -> threading.Lock:
         return _ENDPOINT_LOCKS.setdefault(endpoint, threading.Lock())
 
 
-# Credential-like values never leave the computer: they are replaced by [ENTFERNT] before a
-# prompt is sent (code, shell, CMD, .env, YAML/JSON, keyword arguments - any case, any
-# context). A false positive only hides one value; nothing is refused because of it.
-_ASSIGNED_VALUE = re.compile(
-    r"(?i)(?P<key>\b[A-Z0-9_.-]*(?:PASSWORD|PASSWD|PWD|PASSPHRASE|SECRET|TOKEN|API[_-]?KEY|"
-    r"PRIVATE[_-]?KEY|CREDENTIALS?|ACCESS[_-]?KEY)[A-Z0-9_.-]*[\"']?\s*(?:=|:(?!:))\s*)"
-    r"(?P<value>\"[^\"\n]{4,}\"|'[^'\n]{4,}'"
-    # unquoted: up to whitespace or a separator; references ($X, %X%, ${...}, dotted names)
-    # and calls/indexing stay readable
-    r"|(?![$%({\[])(?![A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)+(?![A-Za-z0-9_.-]))"
-    r"(?![A-Za-z_][A-Za-z0-9_.]*\()"
-    r"[^\s\"',;&|()\[\]{}]{6,})"
+# Credential-like values never leave the computer. After a credential-named key and its
+# "=" or ":" the REST OF THE LINE is replaced by [ENTFERNT] (also following lines of a YAML
+# block and backslash continuations) - no attempt to find where a value ends, so escaped
+# quotes, spaces or dots cannot leave fragments. Only pure variable references ($X, ${X},
+# %X%) stay. A false positive hides the rest of one line; nothing is refused because of it.
+_CREDENTIAL_KEY = re.compile(
+    r"(?i)(?<![A-Za-z0-9])[A-Za-z0-9_.-]*(?:PASSWORD|PASSWD|PASSPHRASE|SECRET(?:[_-]?KEY)?|"
+    r"TOKEN|API[_-]?KEY|PRIVATE[_-]?KEY|CREDENTIALS?|ACCESS[_-]?KEY|AUTH[_-]?KEY)"
+    r"[\"']?\s*(?:=|:(?!:))[ \t]*"
+)
+_REFERENCE_ONLY = re.compile(
+    r"""^["']?(?:\$\{?[A-Za-z_][A-Za-z0-9_]*\}?|%[A-Za-z_][A-Za-z0-9_]*%)["']?"""
+    r"""[ \t]*(?:[;,)]|&&|\|\|)?[ \t]*(?:#.*)?$"""
 )
 _PRIVATE_KEY_BLOCK = re.compile(
     r"-----BEGIN [A-Z ]*PRIVATE KEY-----.*?(?:-----END [A-Z ]*PRIVATE KEY-----|\Z)", re.DOTALL
 )
 _URL_CREDENTIALS = re.compile(r"(?i)\b(?P<scheme>[a-z][a-z0-9+.-]*://)[^\s/@:]+:[^\s/@]+@")
 REMOVED = "[ENTFERNT]"
+
+
+def _indent(line: str) -> int:
+    return len(line) - len(line.lstrip(" \t"))
+
+
+def _scrub_assignments(text: str) -> tuple[str, int]:
+    lines = text.split("\n")
+    out: list[str] = []
+    count = 0
+    index = 0
+    while index < len(lines):
+        line = lines[index]
+        index += 1
+        cr = "\r" if line.endswith("\r") else ""
+        body = line[:-1] if cr else line
+        match = _CREDENTIAL_KEY.search(body)
+        rest = body[match.end() :] if match else ""
+        if match is None or _REFERENCE_ONLY.match(rest.strip() or "$X"):
+            out.append(line)
+            continue
+        out.append(body[: match.end()] + REMOVED + cr)
+        count += 1
+        value = rest.strip()
+        # A YAML block (| or >) or a value on the following, deeper indented lines, and
+        # backslash line continuations belong to the value: they are removed as well.
+        deeper = value == "" or value[:1] in "|>" or value.endswith(("(", "[", "{"))
+        continued = value.endswith("\\")
+        quote = next((q for q in ('"""', "'''") if value.count(q) % 2 == 1), None)
+        base = _indent(body)
+        while index < len(lines):
+            following = lines[index].rstrip("\r")
+            if quote is not None:  # inside a triple-quoted string: up to its end
+                index += 1
+                if quote in following:
+                    quote = None
+                continue
+            if continued or (deeper and (not following.strip() or _indent(following) > base)):
+                continued = following.endswith("\\")
+                index += 1
+                continue
+            break
+    return "\n".join(out), count
 
 
 def scrub(text: str) -> tuple[str, int]:
@@ -115,12 +159,7 @@ def scrub(text: str) -> tuple[str, int]:
     text = redacted
     text, n = _URL_CREDENTIALS.subn(lambda m: f"{m.group('scheme')}{REMOVED}@", text)
     count += n
-
-    def value(match: re.Match[str]) -> str:
-        quoted = match.group("value")[:1] if match.group("value")[:1] in "\"'" else ""
-        return f"{match.group('key')}{quoted}{REMOVED}{quoted}"
-
-    text, n = _ASSIGNED_VALUE.subn(value, text)
+    text, n = _scrub_assignments(text)
     return text, count + n
 
 

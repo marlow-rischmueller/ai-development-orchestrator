@@ -13,6 +13,7 @@ Branch `feat/ollama-integration-20261029`, Basis `8b1fdf5`. Status und Testläuf
 | `review-request-4.md` | `codex-review-4-606ab85.md` | CHANGES_REQUESTED: R2-1 high (teilweise), R4-1 medium | `f9284ec` |
 | `review-request-5.md` | `codex-review-5-f9284ec.md` | CHANGES_REQUESTED: R2-1 high (teilweise), R4-1, R5-1 medium | `de7056d` |
 | `review-request-6.md` | `codex-review-6-de7056d.md` | CHANGES_REQUESTED: R4-1, R5-1 behoben; R2-1 (`@set`), R6-1 (Kleinbuchstaben/Gruppierung) | Folgecommit: Werte werden vor dem Senden entfernt statt Aufruf verweigert |
+| `review-request-7.md` | `codex-review-7-fb5c35f.md` | CHANGES_REQUESTED: R6-1 behoben; R2-1 (Punkte, YAML-Blöcke), R7-1 (escapte Anführungszeichen) | Folgecommit: Rest der Zeile wird entfernt (erster Lauf brach mit „model at capacity“ ab und wurde wiederholt) |
 
 In beiden Berichten wurden nachträglich nur Leerzeichen am Zeilenende entfernt
 (`git diff --check`); der Inhalt ist unverändert.

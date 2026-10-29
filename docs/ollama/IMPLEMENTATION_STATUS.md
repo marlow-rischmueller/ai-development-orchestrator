@@ -26,7 +26,7 @@ Modellantworten.
 
 - Ein beratendes lokales Review, das freigibt, hält die Aufgabe an (`blocked`, Grund im Gate); kein manueller Bestätigungsweg – Reviewer auf Claude/Codex stellen oder Modell nach Nachweis aktivieren.
 - Ein nicht erreichbarer Server beim **Planen** lässt den Plan mit Meldung scheitern (kein Warten); erneut planen.
-- Zugangsdaten werden vor dem Senden musterbasiert entfernt (`[ENTFERNT]`: private Schlüssel, Token-Formate, Zuweisungen in Code/Shell/CMD/Konfiguration, URL-Passwörter) – kein vollständiger Secret-Scanner; ein Fehltreffer entfernt nur einen Wert, nichts wird deshalb verweigert.
+- Zugangsdaten werden vor dem Senden entfernt (`[ENTFERNT]`): private Schlüssel, Token-Formate, URL-Passwörter und nach Schlüsseln wie `…PASSWORD`/`…TOKEN`/`…SECRET`/`API_KEY` mit `=`/`:` der Rest der Zeile samt Fortsetzungen – erkennt nach Schlüsselnamen, kein vollständiger Secret-Scanner (z. B. ein Passwort in einer Variablen namens `x` wird nicht erkannt); Fehltreffer verbergen nur einen Zeilenrest, nichts wird verweigert.
 - Worker-Kontext W1: im Auftrag genannte Dateien zuerst, dann kleinste Dateien im Budget des Profils; keine Werkzeugschleife (W2).
 - GPU-Nachweis nur über `/api/ps`; `nvidia-smi`/`ollama ps` sind vom AIDO-PC nicht abrufbar.
 - Ein Benchmark-Läufer je Computer (OS-Sperre); Läufer auf anderen Computern gegen denselben Server werden nicht verhindert.
