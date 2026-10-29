@@ -260,7 +260,7 @@ def test_non_ascii_paths_are_read_verbatim(tmp_path: Path) -> None:
 
 
 def test_reload_is_not_used_to_drop_blocking_findings(tmp_path: Path) -> None:
-    from aido.engine.scheduler import _reload_wanted
+    from aido.engine.verification import _reload_wanted
     from aido.models import Finding
 
     blocking = Finding(severity="high", file="a.py", line=1, title="t", explanation="e")
