@@ -257,8 +257,13 @@ def review_prompt(request: ReviewRequest) -> str:
     parts = [
         "You are an independent code reviewer. You did not write this change.",
         f"Review commit {request.sha} (base {request.base_sha}) for task {request.task_key}.",
-        "The current directory is a read-only checkout of exactly that commit. You may read "
-        "files to understand context. Do not modify anything.",
+        (
+            "The current directory is a read-only checkout of exactly that commit. You may read "
+            "files to understand context. Do not modify anything."
+            if request.can_read_files
+            else "You cannot open files or run anything: everything AIDO provides for this "
+            "review (diff, file contents, test result) is in this message."
+        ),
         "",
         f"## Task: {request.title}",
         "",
@@ -398,10 +403,15 @@ def _coverage_section(request: ReviewRequest) -> list[str]:
 
 
 def plan_prompt(request: PlanRequest) -> str:
+    access = (
+        "The current directory is a read-only checkout of the project. Read what you need "
+        "(README, layout, key modules) to plan concretely; do not modify anything and do not "
+        "run programs."
+        if not request.overview.strip()
+        else "You cannot open files or run programs; plan from the project overview below."
+    )
     parts = [
-        f"You are the planner for the software project '{request.project_name}'. The current "
-        "directory is a read-only checkout of the project. Read what you need (README, layout, "
-        "key modules) to plan concretely; do not modify anything and do not run programs.",
+        f"You are the planner for the software project '{request.project_name}'. {access}",
         "",
         "## What the user wants (their words)",
         "",

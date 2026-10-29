@@ -356,8 +356,24 @@ def test_prompt_says_whether_the_reviewer_can_open_files(tmp_path: Path) -> None
     }
     closed = review_prompt(ReviewRequest(**base, can_read_files=False))  # type: ignore[arg-type]
     assert "You cannot open files" in closed
+    # The introduction must not contradict that (it used to say "You may read files").
+    assert "You may read files" not in closed
     opened = review_prompt(ReviewRequest(**base))  # type: ignore[arg-type]
     assert "You can open files" in opened
+    assert "You may read files" in opened
+
+
+def test_planner_without_file_access_is_not_told_to_read_the_checkout(tmp_path: Path) -> None:
+    from aido.agents.base import PlanRequest
+    from aido.agents.prompts import plan_prompt
+
+    closed = plan_prompt(
+        PlanRequest(project_name="p", repo=tmp_path, request_text="x", overview="files: a.py")
+    )
+    assert "Read what you need" not in closed
+    assert "plan from the project overview" in closed
+    opened = plan_prompt(PlanRequest(project_name="p", repo=tmp_path, request_text="x"))
+    assert "Read what you need" in opened
 
 
 def test_glob_like_file_names_are_taken_literally(tmp_path: Path) -> None:
