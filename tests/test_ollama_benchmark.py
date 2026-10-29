@@ -782,3 +782,19 @@ def test_an_unreadable_record_is_an_interrupted_sample(tmp_path: Path) -> None:
     [(_, _, meta)] = runner._results(tmp_path)  # noqa: SLF001
     assert meta["status"] == "interrupted" and meta["task"] == "P-E1-csv-export"
     assert runner.main(["aggregate", "--run", str(tmp_path)]) == 0
+
+
+def test_plans_are_checked_against_the_complete_plan_schema() -> None:
+    task = next(t for t in TASKS if t.id == "P-E1-csv-export")
+    plan = json.loads((task.path / "reference" / "example_plan.json").read_text(encoding="utf-8"))
+    first = plan["tasks"][0]
+    without = {k: v for k, v in first.items() if k not in ("relevant_files", "size")}
+    for change in (
+        {"tasks": [without]},
+        {"tasks": [{**first, "relevant_files": 42}]},
+        {"tasks": [{**first, "size": "XL"}]},
+        {"tasks": [{**first, "extra": True}]},
+        {"extra": 1},
+    ):
+        result = score_planner(task, json.dumps({**plan, **change}))
+        assert not result["passed"] and result["score"] == 0, change

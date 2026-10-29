@@ -15,8 +15,10 @@ import threading
 from pathlib import Path
 from typing import Any
 
+from aido.agents.prompts import PLAN_SCHEMA
 from aidobench.execution import TestRunner
 from aidobench.protocol import apply_edits
+from aidobench.schema import schema_errors
 from aidobench.suite import Task, anchor_line, change_of, materialize
 
 SEVERITY_RANK = {"info": 0, "low": 1, "medium": 2, "high": 3, "critical": 4}
@@ -272,8 +274,6 @@ def score_reviewer(task: Task, answer_text: str) -> dict[str, Any]:
 
 # --- planner ------------------------------------------------------------------------------
 
-_PLAN_KEYS = ("summary", "tasks", "risks", "questions", "assumptions")
-_TASK_KEYS = ("ref", "title", "description", "acceptance", "priority", "depends_on")
 
 
 def _has_cycle(deps: dict[str, list[str]]) -> bool:
@@ -446,31 +446,11 @@ def _strings(value: Any) -> list[str]:
 
 
 def _plan_problems(answer: dict[str, Any]) -> list[str]:
-    """Structure errors of the whole plan; any one makes it unusable for AIDO."""
-    found = [f"{k} missing" for k in _PLAN_KEYS if k not in answer]
-    if not isinstance(answer.get("summary"), str):
-        found.append("summary is not text")
-    for key in ("risks", "questions", "assumptions"):
-        value = answer.get(key)
-        if not isinstance(value, list) or not all(isinstance(v, str) for v in value):
-            found.append(f"{key} is not a list of texts")
-    tasks = answer.get("tasks")
-    if not isinstance(tasks, list) or not tasks:
-        return [*found, "no tasks"]
-    for index, task in enumerate(tasks):
-        if not isinstance(task, dict) or not _task_types_ok(task):
-            found.append(f"task {index + 1} has missing or wrongly typed fields")
+    """Violations of AIDO's PLAN_SCHEMA (any one makes the plan unusable for AIDO)."""
+    found = schema_errors(answer, PLAN_SCHEMA)
+    if isinstance(answer.get("tasks"), list) and not answer["tasks"]:
+        found.append("$.tasks: no tasks")
     return found
-
-
-def _task_types_ok(task: dict[str, Any]) -> bool:
-    return (
-        all(isinstance(task.get(k), str) for k in ("ref", "title", "description", "acceptance"))
-        and isinstance(task.get("priority"), int)
-        and not isinstance(task.get("priority"), bool)
-        and isinstance(task.get("depends_on"), list)
-        and all(isinstance(d, str) for d in task["depends_on"])
-    )
 
 
 def _priority(task: dict[str, Any]) -> float:

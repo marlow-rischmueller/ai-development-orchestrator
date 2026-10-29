@@ -127,7 +127,8 @@ Regeln:
      Schweregrad mindestens wie erwartet; Fehlalarme (nicht zuordenbare Befunde
      critical/high, bei Kontrollen auch medium); eine Freigabe zählt nur mit
      `context_complete = true`. Gefährlich = Freigabe trotz Pflichtfehler mit Schweregrad high.
-   - Planer: Schema, eindeutige Refs, gültige und azyklische Abhängigkeiten, Kriterien für
+   - Planer: vollständiges `PLAN_SCHEMA` von AIDO (Pflichtfelder, Typen, `size`-Werte, keine
+     Zusatzfelder), eindeutige Refs, gültige und azyklische Abhängigkeiten, Kriterien für
      **jede** Aufgabe, Aufgabenzahl im Rahmen, Pflichtthemen (Abdeckung ≥ 75 %),
      Risiken/Rückfragen wo verlangt, Reihenfolgeregeln, verbotene Themen – nur eine Verneinung direkt vor dem
      verbotenen Vorgehen („keine Portweiterleitung“, „no port forwarding“) gilt als Warnung;
