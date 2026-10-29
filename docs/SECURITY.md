@@ -141,3 +141,19 @@
     synchronization, not protection against arbitrary code running as the same OS user. Old
     binaries must be stopped before introducing it. Do not delete coordination files as stale
     locks. See `docs/evidence/phase5/coordination/README.md` for measured and simulated evidence.
+22. Local models (Ollama, `aido/agents/ollama/`, 29 October 2026): the endpoint comes only
+    from `config.yaml` (never from the web API); `http://` is accepted only for loopback,
+    private-network and link-local addresses or single-label host names, credentials/paths
+    in the URL are refused and system proxies ignored. Ollama has no authentication: the
+    user restricts port 11434 on the Ollama PC to the AIDO PC (AIDO changes no firewall).
+    Only installed, non-cloud models are used; a missing or cloud model needs the user, a
+    switched-off server makes the run wait (`waiting_provider`, bounded by
+    `ollama.max_wait_minutes`) - never another provider. Prompts that contain credential-like
+    text are not sent. The model reads and runs nothing: reviews/plans get inline material,
+    workers return structured edits that AIDO checks completely (worktree-relative literal
+    paths, no `..`/drive/ADS/device names/hidden or configuration/key files, no links) before
+    writing anything; tests run as for every provider (isolated projects only in AIDO's
+    sandbox). Local reviews are advisory; an approval binds only with the project switch,
+    the exact `tag@digest` and an imported PASS assessment that includes the objective check
+    and both independent evaluations; review coverage stays mandatory. Benchmark raw data
+    (prompts, answers) stays outside Git.

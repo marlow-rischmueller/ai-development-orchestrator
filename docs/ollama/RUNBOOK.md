@@ -1,85 +1,144 @@
-# Ablauf am Tag der Messung (Ollama-PC eingeschaltet)
+# Runbook: lokale Modelle (Ollama) in AIDO und einmalige GPU-Benchmarks
 
-Voraussetzung: Produktentscheidungen D1–D4 aus [OPEN_DECISIONS.md](OPEN_DECISIONS.md)
-geklärt, Endpunkt bekannt. Alle Befehle auf dem AIDO-PC im Repository-Ordner, Python der
-venv. Es werden ausschließlich synthetische Benchmark-Daten gesendet.
+Stand 29.10.2026. Ersetzt den Vorbereitungsstand. Regeln des Benchmarks:
+[BENCHMARK_PROTOCOL.md](BENCHMARK_PROTOCOL.md). Aktueller Arbeitsstand:
+[IMPLEMENTATION_STATUS.md](IMPLEMENTATION_STATUS.md). **Konkrete Adressen und
+Freigabepfade stehen nur in lokalen, nicht versionierten Dateien.**
 
-## 0. Ollama-PC vorbereiten (dort, einmalig)
+## 1. Netzwerk und Ollama-PC (einmalig, am Ollama-PC)
 
-1. Ollama installieren/aktualisieren; Version notieren.
-2. Dienst nur im Heimnetz erreichbar machen: `OLLAMA_HOST=0.0.0.0:11434` (oder die
-   LAN-Adresse), **Windows-Firewall: eingehend TCP 11434 nur von der IP des AIDO-PCs**;
-   kein Portforwarding im Router.
-3. Empfohlene Servervariablen für faire Messung: `OLLAMA_MAX_LOADED_MODELS=1`,
-   `OLLAMA_NUM_PARALLEL=1`, `OLLAMA_KEEP_ALIVE=10m`; `OLLAMA_FLASH_ATTENTION` und
-   `OLLAMA_KV_CACHE_TYPE` bewusst setzen oder auf Standard lassen – in jedem Fall notieren.
-4. Modelle laden: `ollama pull <tag>` je Modell; **keine `-cloud`-Varianten**.
-5. `nvidia-smi` und Ollama-Version für die Hardware-Notiz festhalten; andere GPU-Lasten beenden.
+1. Ollama installieren; Dienst im Heimnetz erreichbar (`OLLAMA_HOST=0.0.0.0:11434` oder
+   die LAN-Adresse). **Windows-Firewall: eingehend TCP 11434 nur von der IP des AIDO-PCs.**
+   Keine Portfreigabe im Router, keine Ollama-Cloud-Anmeldung nötig.
+2. Für faire Messungen: `OLLAMA_MAX_LOADED_MODELS=1`, `OLLAMA_NUM_PARALLEL=1`; andere
+   GPU-Lasten beenden. Werte notieren (sind vom AIDO-PC aus nicht abfragbar).
+3. Ollama hat keine Authentifizierung; HTTP ist im Heimnetz Klartext. AIDO erlaubt `http://`
+   nur für private/Loopback-Adressen und einteilige Hostnamen; sonst `https://`.
 
-## 1. Verbindungstests vom AIDO-PC (ohne Generierung)
-
-```powershell
-$EP = "http://<IP-des-Ollama-PCs>:11434"
-.venv\Scripts\python.exe -c "import urllib.request,json;print(json.load(urllib.request.urlopen('$EP/api/version',timeout=5)))"
-cd benchmarks\ollama
-..\..\.venv\Scripts\python.exe -m aidobench validate
-..\..\.venv\Scripts\python.exe -m aidobench inventory --endpoint $EP --out runs\2026MMTT-kurz
-```
-
-Prüfen: Version; alle fünf Modelle vorhanden, `cloud: false`; Digest, Quantisierung,
-Kontextlänge, Fähigkeiten notieren. Negativtests: falscher Port → `OllamaUnavailable`
-(verständliche Meldung, kein Absturz); Server kurz stoppen → gleiche Meldung.
-
-## 2. Kurzdurchlauf (1 Wiederholung)
+## 2. Verbindung prüfen (AIDO-PC, PowerShell)
 
 ```powershell
-..\..\.venv\Scripts\python.exe -m aidobench prepare --out runs\2026MMTT-kurz
-..\..\.venv\Scripts\python.exe -m aidobench run --endpoint $EP --out runs\2026MMTT-kurz `
-  --models "qwen3-coder:30b,devstral-small-2:24b,<qwen-tag>,glm-4.7-flash,gpt-oss:20b" `
-  --repetitions 1 --hardware-note "RTX 3090 Ti 24GB, Treiber …, Ollama …, FA=…, KV=…" `
-  --confirm-model-calls
-..\..\.venv\Scripts\python.exe -m aidobench score --run runs\2026MMTT-kurz
+Test-NetConnection <IP> -Port 11434
+Invoke-RestMethod -Uri "http://<IP>:11434/api/version" -TimeoutSec 10
+Invoke-RestMethod -Uri "http://<IP>:11434/api/tags" -TimeoutSec 20
 ```
 
-`score` prüft vor dem ersten Worker-Ergebnis AIDOs Sandbox mit den eigenen Proben und führt
-modellgeschriebenen Code nur dort aus (Codex CLI muss installiert sein). Ist die Sandbox nicht
-nachweisbar, bricht `score` mit Exitcode 4 ab – dann nicht auf dem Host bewerten.
+TCP-Erfolg beweist nicht die API; erst `/api/version` und `/api/tags` mit Digests zählen.
 
-Prüfen: keine `truncated`/`error`-Läufe in größerer Zahl; `/api/ps` in `meta.json` zeigt
-keine CPU-Auslagerung (`size_vram == size`); Zeitlimit ausreichend. Bei Auslagerung:
-Profil mit kleinerem `num_ctx` **zusätzlich** messen (`--options '{"num_ctx": 16384}'`),
-nicht das Standardprofil ersetzen.
+## 3. AIDO konfigurieren (`config.yaml`, nur dort)
 
-## 3. Hauptdurchlauf (3 Wiederholungen)
+```yaml
+allow_real_agent_calls: true
+ollama:
+  endpoint: "http://<IP>:11434"      # nie über GUI/API änderbar
+  request_timeout_seconds: 1800
+  keep_alive: "30m"
+  max_wait_minutes: 180              # 0 = warten bis zum manuellen Abbruch
+  # profiles: {long: {num_ctx: 65536}}   # optional: eingebaute Profile anpassen
+```
 
-Gleicher Befehl mit `--repetitions 3` und neuem Ausgabeordner. Ein abgebrochener Lauf wird
-mit identischem Befehl fortgesetzt (vorhandene Ergebnisse bleiben unberührt). Danach
-`score`.
+Profile („Effort“ bei Ollama): `standard` (16k Kontext, Temperatur 0,2, ohne Denken),
+`long` (32k, ohne Denken), `reasoning` (32k, Sampling des Modells, Denken an).
+Kontrolle: `aido ollama status` bzw. GUI „System & Hilfe → Lokale Modelle (Ollama)“.
 
-## 4. Unabhängige Bewertungen
+In den Projekteinstellungen je Rolle „Ollama (lokal)“, ein installiertes Modell und ein
+Profil wählen (keine Automatik). Verhalten:
+
+- **Planer/Reviewer** bekommen Material und Projektübersicht immer im Prompt (das Modell
+  liest keine Dateien). **Worker** antworten mit strukturierten Änderungen, die AIDO prüft
+  und selbst schreibt; Tests laufen wie immer über AIDO (bei Isolation nur in AIDOs Sandbox).
+- **Lokale Reviews sind beratend:** Einwände führen zu Korrekturen, eine Freigabe hält die
+  Aufgabe an. Bindend nur mit Projektschalter + exakter Modellversion (`tag@digest`) +
+  importiertem PASS-Nachweis (objektiv + Claude + Codex).
+- **Server aus:** Run wechselt in „wartet auf Ollama-Server“ (Prüfung nach 1, 2, 4, 8,
+  dann alle 15 min), verbraucht keine technischen Wiederholungen, wechselt nie den Anbieter;
+  nach `max_wait_minutes` → „wartet auf Sie“. Modell fehlt/Cloud-Modell → „wartet auf Sie“.
+- Prompts mit mutmaßlichen Zugangsschlüsseln werden nicht gesendet.
+
+## 4. Benchmark: einmalige Messung je Modellversion und Aufgabe
+
+### 4.1 Lokale Konfiguration (nicht versioniert)
+
+`%LOCALAPPDATA%\AIDO\ollama-bench\aidobench.local.json` (UTF-8 ohne BOM):
+
+```json
+{"endpoint": "http://<IP>:11434",
+ "results_root": "\\\\<server>\\<freigabe>\\AIDO\\OllamaBenchmarks",
+ "spool_root": "C:\\Users\\<name>\\AppData\\Local\\AIDO\\benchmark-spool",
+ "hardware_note": "GPU, Treiber, Ollama-Version",
+ "gpu_attestations": {}}
+```
+
+Ergebnisordner vorher prüfen (Zuordnung `Get-SmbMapping`, freier Platz, eigene
+Probedatei schreiben/lesen/löschen). Für Hintergrundprozesse den UNC-Pfad statt des
+Laufwerksbuchstabens verwenden. Einige Werkzeugumgebungen sehen den UNC-Pfad nicht – Läufer
+aus PowerShell starten.
+
+### 4.2 Eingefrorene Harness
 
 ```powershell
-..\..\.venv\Scripts\python.exe -m aidobench blind --run runs\2026MMTT-haupt
+git worktree add --detach C:\Users\<name>\aobw <harness-commit>
+cd C:\Users\<name>\aobw\benchmarks\ollama
+$cfg = "$env:LOCALAPPDATA\AIDO\ollama-bench\aidobench.local.json"
+<repo>\.venv\Scripts\python.exe -m aidobench campaign init --id <kampagne> --config $cfg `
+  --models "<13 Tags in Planreihenfolge>" --include-new
 ```
 
-- **Claude**: eigene Claude-Code-Sitzung mit `rubrics/evaluator_prompt.md` je Block (Rolle);
-  Ergebnisse als `evaluations/claude/<Code>.json`.
-- **Codex**: getrennte `codex exec --sandbox read-only`-Sitzung mit demselben Auftrag; die
-  aufrufende Sitzung speichert `evaluations/codex/<Code>.json`.
-- Keine Seite sieht die andere, die objektiven Ergebnisse oder `blind_mapping.json`.
+`plan.json` friert Profile, A/B-Zuordnung, Stufenregeln, Aufgaben-Hashes und den
+Harness-Digest ein; eine geänderte Harness verweigert die Fortsetzung (neue Kampagne nötig –
+das globale Ledger verhindert trotzdem jede Doppelmessung).
 
-## 5. Auswertung
+### 4.3 Starten, beobachten, stoppen, fortsetzen
 
 ```powershell
-..\..\.venv\Scripts\python.exe -m aidobench aggregate --run runs\2026MMTT-haupt
+Start-Process -FilePath <repo>\.venv\Scripts\python.exe -WindowStyle Hidden `
+  -WorkingDirectory C:\Users\<name>\aobw\benchmarks\ollama `
+  -RedirectStandardOutput <spool>\campaigns\<kampagne>\runner.out.log `
+  -RedirectStandardError <spool>\campaigns\<kampagne>\runner.err.log `
+  -ArgumentList "-u","-m","aidobench","campaign","run","--id","<kampagne>","--config",$cfg,"--confirm-model-calls"
 ```
 
-`aggregate/summary-*.md` prüfen: Einstufungen je Zelle, markierte Abweichungen manuell
-ansehen (Rohdateien `output.md`/`changes.diff`), Ergebnisse mit Basis an den Nutzer.
-Rohdaten-Ordner vollständig committen (eigener Branch), nichts überschreiben.
+- Fortschritt: Log, `status.json`/`checkpoint.json` im Kampagnenordner,
+  `python -m aidobench campaign status --id <kampagne> --config $cfg [--public datei.md]`.
+- Stoppen: Datei `STOP` in `<spool>\campaigns\<kampagne>\` anlegen (Ende nach dem
+  laufenden Fall). Fortsetzen: denselben Befehl erneut starten.
+- Bei Wiederaufnahme nach einer Sitzung zuerst Prozess (`Get-Process`), Log und
+  `status.json` prüfen; nie „im Hintergrund fertig“ annehmen.
+- Freigabe kurz weg: Antworten landen im Spool; danach `campaign sync`.
 
-## Abbruchkriterien
+### 4.4 GPU-Nachweis
 
-Server wiederholt nicht erreichbar, VRAM-Fehler bei allen Profilen, oder > 20 % ungültige
-Antworten eines Modells → Lauf für dieses Modell beenden, Befund dokumentieren, nicht als
-Messergebnis werten.
+Der Läufer lädt jedes Modell mit dem Profilkontext, wärmt es auf und prüft `/api/ps` vor
+jedem Aufruf (Protokoll §3). `HYBRID` → nächstkleinerer Kontext, sonst `GPU_NOT_ELIGIBLE`.
+`UNVERIFIABLE` (z. B. gemma4-Familie unter Ollama 0.40.12) → **Bestätigung am Ollama-PC**:
+Modell laden (`ollama run <tag> --keepalive 10m "hi"`), `ollama ps` (PROCESSOR = 100% GPU),
+`nvidia-smi` und im Serverlog „offloaded N/N layers to GPU“ prüfen; nur bei vollständiger
+GPU-Auslagerung den Digest mit den geprüften Kontextgrößen in `gpu_attestations` eintragen
+(`{"<sha256>": [16384, 32768]}`) und den Läufer neu starten. Hybridmessungen nur nach
+ausdrücklicher Freigabe und getrennt.
+
+### 4.5 Bewertung und Übernahme in AIDO
+
+```powershell
+python -m aidobench campaign blind   --id <kampagne> --config $cfg   # anonyme Pakete
+python -m aidobench campaign handoff --id <kampagne> --config $cfg   # Starttexte
+```
+
+`REVIEW_START_CLAUDE.md` bzw. `REVIEW_START_CODEX.md` im Kampagnenordner in je einer
+**neuen** Sitzung verwenden (Allgemeines: [REVIEW_HANDOFF_CLAUDE.md](REVIEW_HANDOFF_CLAUDE.md),
+[REVIEW_HANDOFF_CODEX.md](REVIEW_HANDOFF_CODEX.md)). Worker-Aufgaben brauchen zusätzlich
+die objektive Prüfung in AIDOs Sandbox (derzeit blockiert, siehe Statusdatei).
+
+```powershell
+python -m aidobench campaign export --id <kampagne> --config $cfg --out assessments.json
+aido ollama import-assessments assessments.json
+```
+
+## 5. Tests
+
+```powershell
+.venv\Scripts\python.exe -m pytest -q tests\test_ollama_provider.py tests\test_ollama_campaign.py tests\test_ollama_benchmark.py
+.venv\Scripts\python.exe -m pytest -q tests\test_ollama_web.py   # Umgebung B (Loopback)
+```
+
+Alle Tests nutzen Fake-Server; keine echte Modell- oder Netzwerkverbindung.

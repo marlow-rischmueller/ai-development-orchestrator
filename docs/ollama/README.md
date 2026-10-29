@@ -1,44 +1,33 @@
-# Lokale Modelle über Ollama – vorbereitete Entwicklungsphase
+# Lokale Modelle über Ollama
 
-**Status (29.10.2026): vorbereitet, nicht implementiert.** Kein Produktcode für Ollama,
-keine Modellaufrufe, keine Messergebnisse. Der Ollama-PC (RTX 3090 Ti, 24 GB) war
-ausgeschaltet. Alle Angaben zu Modellen sind Planung.
+**Status (29.10.2026): implementiert auf `feat/ollama-integration-20261029`, mit Fake-Servern
+getestet; Live-Benchmark läuft.** Aktueller Stand, Nachweise und offene Punkte:
+[IMPLEMENTATION_STATUS.md](IMPLEMENTATION_STATUS.md); Live-Übersicht:
+[LIVE_BENCHMARK_STATUS.md](LIVE_BENCHMARK_STATUS.md).
 
 ## Lesereihenfolge
 
-1. [ARCHITECTURE.md](ARCHITECTURE.md) – Einbindung in AIDOs Agentenarchitektur, Alternativen,
-   Rollen, Sicherheit, Fehlerbilder.
-2. [OPEN_DECISIONS.md](OPEN_DECISIONS.md) – 14 Produktentscheidungen mit Vorschlägen.
-3. [IMPLEMENTATION_PLAN.md](IMPLEMENTATION_PLAN.md) – Stufen P1–P7, Abhängigkeiten,
-   Akzeptanzkriterien.
-4. [BENCHMARK.md](BENCHMARK.md) – Messkonzept, 20 Aufgaben, faire Performance-Messung,
-   Zusammenführung, Empfehlungen.
-5. [RUBRICS.md](RUBRICS.md) – blinde Bewertung durch Claude und Codex.
-6. [RESULTS_FORMAT.md](RESULTS_FORMAT.md) – Dateistruktur und Formate der Rohdaten.
-7. [MODELS.md](MODELS.md) – geplante Modelle und wie sie verbindlich ermittelt werden.
-8. [RUNBOOK.md](RUNBOOK.md) – Ablauf am Messtag inkl. Verbindungstests.
-9. [UI_CONCEPT.md](UI_CONCEPT.md) – Darstellung in der GUI.
+1. [IMPLEMENTATION_STATUS.md](IMPLEMENTATION_STATUS.md) – Branch, Commits, Tests, Reviews, Live-Stand.
+2. [RUNBOOK.md](RUNBOOK.md) – Netzwerk, Konfiguration, Benchmark starten/stoppen/fortsetzen,
+   GPU-Nachweis, Bewertung, Übernahme in AIDO.
+3. [BENCHMARK_PROTOCOL.md](BENCHMARK_PROTOCOL.md) – vorregistrierte Regeln 2.0 (Einmal-Regel,
+   Profile A/B, GPU-Gate, adaptive Stufen). Ersetzt die Wiederholungs-/Wilson-Teile von
+   [BENCHMARK.md](BENCHMARK.md).
+4. [ARCHITECTURE.md](ARCHITECTURE.md) – Entwurf aus der Vorbereitung; umgesetzt wie dort
+   Variante A (eigener Adapter), Abweichungen siehe unten.
+5. [RUBRICS.md](RUBRICS.md), [RESULTS_FORMAT.md](RESULTS_FORMAT.md) (Vorbereitungsformat;
+   Kampagnenformat im Protokoll §6), [MODELS.md](MODELS.md), [UI_CONCEPT.md](UI_CONCEPT.md).
+6. [REVIEW_HANDOFF_CLAUDE.md](REVIEW_HANDOFF_CLAUDE.md), [REVIEW_HANDOFF_CODEX.md](REVIEW_HANDOFF_CODEX.md).
+7. [OPEN_DECISIONS.md](OPEN_DECISIONS.md) – wie die Vorschläge entschieden wurden.
 
-## Kurzfassung
+## Umsetzung in Kürze
 
-- **Architektur**: eigener Ollama-Adapter in AIDO (HTTP, JSON-Schema-Ausgabe), kein
-  Umweg über Codex/Claude-CLIs. Reviewer und Planer nutzen den bestehenden Pfad „ohne
-  Dateizugriff“ (Inline-Material, Abdeckungsnachweis). Worker zunächst über ein
-  strukturiertes Edit-Protokoll (W1), das AIDO selbst pfadgeprüft anwendet; eine
-  AIDO-eigene Werkzeugschleife (W2) nur bei belegtem Nutzen. Anbieterfakten stehen in der
-  Fähigkeitstabelle `agents/capabilities.py` (Phase 1).
-- **Sicherheit**: Endpunkt nur aus `config.yaml`, keine Cloud-Modelle, keine Shell für
-  Modelle, Gate unverändert (lokale Freigaben nur nach eigener Entscheidung), Firewall am
-  Ollama-PC; keine Änderung an AIDOs Sandbox.
-- **Benchmark**: 20 Aufgaben (6 Worker, 8 Reviewer inkl. 2 Kontrollen, 6 Planer) in drei
-  Stufen auf einem synthetischen Fixture; 3 Wiederholungen; objektive Prüfung plus zwei
-  blinde Bewertungen; Einstufung je Modell × Rolle × Stufe mit Wilson-Untergrenze;
-  Geschwindigkeit nur bei gleicher Eignung verglichen.
-- **Werkzeug**: `benchmarks/ollama/aidobench` (nur Standardbibliothek) – `validate`,
-  `prepare`, `inventory`, `run` (nur mit `--confirm-model-calls`), `score`, `blind`,
-  `aggregate`; 51 Tests in `tests/test_ollama_benchmark.py` (ohne Netzwerk).
-
-## Für die Inbetriebnahme noch benötigt
-
-IP/Port des Ollama-PCs (D1), Firewall-Freigabe (D2), endgültige Modell-Tags (insbesondere
-`qwen3.8:27b` prüfen), Ollama-Version und Servervariablen, Entscheidungen D3–D5.
+- `src/aido/agents/ollama/`: `client.py` (HTTP, Abbruch, Fehlerklassen), `adapter.py`
+  (Planer, Reviewer, Worker W1), `edits.py` (zweiphasig geprüftes Edit-Protokoll),
+  `assessments.py` (importierte Eignung), `status.py` (Server/Inventar für GUI/Katalog).
+- Fähigkeitstabelle: `ollama` liest keine Dateien (Material immer im Prompt), führt nichts
+  aus, darf Worker isolierter Projekte sein (AIDO schreibt, Tests in AIDOs Sandbox).
+- Gate: lokale Reviews beratend; bindend nur mit Projektschalter, exakter Modellversion und
+  vollständigem PASS-Nachweis. Warten auf den Server: Run-Zustand `waiting_provider`.
+- Abweichungen vom Entwurf: keine Automatik (`auto`) für Ollama-Modelle; Profile
+  `standard`/`long`/`reasoning` statt nur zwei; Benchmark ohne Wiederholungen (Protokoll 2.0).

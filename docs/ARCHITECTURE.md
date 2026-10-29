@@ -190,6 +190,17 @@ and whether it sandboxes its own commands. Unknown harnesses get the most restri
 adapters keep enforcing their own limits as a second line. A new provider (e.g. Ollama, see
 [`ollama/README.md`](ollama/README.md)) is described there first.
 
+`ollama` (29 October 2026) is AIDO's own HTTP adapter (`aido/agents/ollama/`), not a CLI: it
+never reads files (`reads_files=False`: inline material/overview in every isolation level),
+runs nothing, and may be the worker of an isolated project because AIDO itself validates and
+writes its structured edits. Its "effort" is a generation profile (`standard`, `long`,
+`reasoning`) from `config.yaml`. There is no automatic model choice for it; the routing
+accepts the manual choice and the adapter checks it against the live server. Gate:
+`gate.LOCAL_REVIEWER` approvals bind only for `binding_local_reviewers` (project switch +
+exact model version + PASS assessment, `aido/agents/ollama/assessments.py`). An unreachable
+server is `AgentError(NETWORK_ERROR, detail="ollama-unreachable")`; `TaskOutcomes` turns it
+into `RunState.WAITING_PROVIDER` with `resume_at` (no technical retry consumed).
+
 ## Isolation
 
 See `docs/SECURITY.md` item 12. In short: project code (tests, worker self-tests) runs in the Codex
