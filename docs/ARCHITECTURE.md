@@ -91,6 +91,15 @@ Run states: `running`, `paused`, `waiting_limit`, `waiting_window`, `stopped`, `
 - **One active task, one worker** per run; one scheduler process holds the lease; one open run
   per project. Ready tasks are pairwise independent; they run one after another on purpose (see
   below).
+- **Lease fencing** (29 October 2026): every `tick` checks that its service still holds the
+  unexpired scheduler lease; the heartbeat cancels the running step when another process took
+  the lease over; a call still recorded as `running` when its step starts again is closed as
+  `interrupted` (bounded technical retry) only while the lease is held, checked in the same
+  transaction. A step already in flight when the lease is lost can finish its own writes until
+  the heartbeat cancels it (documented residual risk).
+- **Every agent call ends with a record**: `WorkerSteps._call_agent` finishes the call as
+  `done`, `failed` or `cancelled`; an unexpected exception becomes a bounded technical retry
+  instead of a silent restart.
 - **Commit binding**: tests run in a fresh detached checkout of H; the reviewer gets its own
   detached checkout of H; the gate requires branch tip == H, a passed test for H and an approved
   review for H under the run's settings version. A new commit needs new tests and a new review.
@@ -178,8 +187,9 @@ instead of comparing harness names: whether a harness may be the worker of an is
 project (Codex may not: `codex exec` cannot restrict reads), whether it reads files itself
 when isolated (otherwise AIDO puts review material or a project overview into the prompt),
 and whether it sandboxes its own commands. Unknown harnesses get the most restrictive answers;
-adapters keep enforcing their own limits as a second line. A new provider (e.g. Ollama, see
-[`ollama/README.md`](ollama/README.md)) is described there first.
+adapters keep enforcing their own limits as a second line. A new provider (e.g. Ollama; the
+preparation is on branch `prep/ollama-phase2-20261029`, `docs/ollama/`) is described there
+first.
 
 ## Isolation
 
@@ -244,6 +254,6 @@ the offline introduction requirement for installations with older processes.
 A future Ollama server on the home network may supply planner, worker and reviewer models.
 Reproducible quality/speed comparisons should inform visible recommendations while preserving
 manual model choice and the existing trust boundaries. No adapter or network permission has
-been added. Prepared architecture, implementation plan and benchmark:
-[`ollama/README.md`](ollama/README.md); earlier scope notes:
+been added. Prepared architecture, implementation plan and benchmark: `docs/ollama/` on
+branch `prep/ollama-phase2-20261029`; earlier scope notes:
 [`FUTURE_DEVELOPMENT.md`](FUTURE_DEVELOPMENT.md).

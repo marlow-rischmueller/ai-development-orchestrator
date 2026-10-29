@@ -1,4 +1,40 @@
-# Aktuelle Übergabe: Git-Bereinigung erfolgreich abgeschlossen (29.10.2026)
+# Aktuelle Übergabe: Qualitätsphase 1 abgeschlossen, Ollama-Phase vorbereitet (29.10.2026)
+
+**Zwei Branches, beide nur lokal, nichts nach main.**
+
+1. `refactor/quality-phase1-20261029` – Qualitätsphase 1, Basis `f0bfadf` (= main `fa22d4b`
+   + Git-Abschlussnachweis). Code-Endstand `630ac33`, danach nur Dokumentation (Abschluss-SHA
+   mit `git rev-parse refactor/quality-phase1-20261029`). Bericht:
+   [QUALITY_PHASE_2026-10-29.md](QUALITY_PHASE_2026-10-29.md), Nachweise
+   `docs/evidence/quality-20261029/`.
+2. `prep/ollama-phase2-20261029` – Ollama-Vorbereitung auf Basis von Phase 1:
+   `docs/ollama/` (Architektur, Plan, Benchmark, Runbook, offene Entscheidungen) und
+   `benchmarks/ollama/` (20 Aufgaben, Fixture, Werkzeug `aidobench`). **Keine
+   Produktimplementierung, keine Modellaufrufe, keine Messergebnisse.**
+
+Phase 1 behebt unbegrenzte Agenten-Neustarts nach unerwarteten Adapterfehlern, sichert den
+Scheduler bei Lease-Verlust ab, führt eine Fähigkeitstabelle je Anbieter ein, teilt
+`scheduler.py`/`storage/engine.py` in Module < 40 KB (API unverändert) und korrigiert
+Prompts für Agenten ohne Dateizugriff. Tests auf `630ac33`: A **527 passed, 28 skipped**,
+B **211 passed**; Ruff/Format/diff-check sauber. Unabhängige
+Codex-Reviews 1–5: alle Befunde behoben bzw. einer begründet abgelehnt; Review 4 (`0211b98`)
+und Review 6 (`630ac33`, Endstand): **APPROVED**.
+
+Keine Änderung an main, origin, Tags, Releases, stabiler Installation oder Benutzerdaten.
+Testarbeitsbäume `C:\Users\Darts\aq1t` und `C:\Users\Darts\aq1r` (detached, sauber)
+können nach Durchsicht mit `git worktree remove` entfernt werden – nicht automatisch erfolgt.
+
+Nächste Schritte (Nutzerentscheidungen): Branches prüfen; Übernahme nach main nur nach
+ausdrücklicher Freigabe (Fast-Forward-fähig: Phase 2 enthält Phase 1). Offene
+Ollama-Entscheidungen D1–D14 in `docs/ollama/OPEN_DECISIONS.md` (Branch 2) klären; danach
+Implementierung nach `IMPLEMENTATION_PLAN.md` (P1–P3 zuerst), Messung nach `RUNBOOK.md`.
+Restrisiken: `QUALITY_PHASE_2026-10-29.md` §7.
+
+Alle folgenden Übergaben sind historisch.
+
+---
+
+# Historische Übergabe: Git-Bereinigung erfolgreich abgeschlossen (29.10.2026)
 
 **Gemeinsame Basis ist main bei `fa22d4be89d30c7c707658027b2d55105a87f775`.**
 Nach ausdrücklicher Freigabe von 6db5973 per Fast-Forward aktualisiert und normal

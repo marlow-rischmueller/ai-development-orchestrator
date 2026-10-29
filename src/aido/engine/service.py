@@ -111,7 +111,9 @@ class SchedulerService:
         try:
             while ticks < max_ticks and self._tick_all():
                 ticks += 1
-            if not self.holds_lease:
+            # Asked again: a takeover between two checks can end the loop like "idle". A storage
+            # error here stays a storage error (it does not prove a takeover).
+            if not self.orchestrator.store.lease_held(LEASE_SCOPE, self.owner_id):
                 raise RuntimeError("the scheduler lease was taken over by another process")
         finally:
             stop.set()
