@@ -328,3 +328,22 @@ def test_the_synchronous_driver_reports_a_lost_lease_instead_of_idling(tmp_path:
     with pytest.raises(RuntimeError, match="taken over"):
         service.run_until_idle()
     assert env.store.lease_info(LEASE_SCOPE)["owner_id"] == "new-owner"
+
+
+def test_a_takeover_that_makes_the_loop_look_idle_is_still_reported(tmp_path: Path) -> None:
+    from aido.engine.service import LEASE_SCOPE, LEASE_TTL
+
+    env = make_env(tmp_path)
+    env.store.create_task(env.project_id, title="A", description="a", acceptance="-")
+    env.orchestrator.start_run(env.project_id)
+    service = env.service()
+
+    def refused_after_takeover(*args: Any, **kwargs: Any) -> bool:
+        # The lease moves between the service's check and the tick's own check.
+        env.store.acquire_lease(LEASE_SCOPE, service.owner_id, timedelta(seconds=-1))
+        env.store.acquire_lease(LEASE_SCOPE, "new-owner", LEASE_TTL)
+        return False
+
+    env.orchestrator.tick = refused_after_takeover  # type: ignore[method-assign]
+    with pytest.raises(RuntimeError, match="taken over"):
+        service.run_until_idle()

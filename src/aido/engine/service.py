@@ -111,7 +111,8 @@ class SchedulerService:
         try:
             while ticks < max_ticks and self._tick_all():
                 ticks += 1
-            if not self.holds_lease:
+            # Asked again: a takeover between two checks can end the loop like "idle".
+            if not self.lease_is_mine():
                 raise RuntimeError("the scheduler lease was taken over by another process")
         finally:
             stop.set()
