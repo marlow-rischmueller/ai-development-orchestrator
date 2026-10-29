@@ -11,7 +11,7 @@ from datetime import datetime
 from typing import Any
 
 from aido.storage.database import Database, StorageError
-from aido.storage.engine import NotFoundError, _transaction, _ts, utcnow
+from aido.storage.store_base import NotFoundError, _transaction, _ts, utcnow
 
 RULE_STATES = ("active", "superseded", "disabled", "reset")
 
