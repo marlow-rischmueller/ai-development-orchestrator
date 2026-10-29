@@ -48,7 +48,10 @@ Modellantworten.
 | `72b0c03` | 631 passed, 30 skipped | ungültig (lief teilweise während Quelländerungen; 2 Serverstart-Fehler) |
 | `7500706` (eigener Worktree) | 637 passed, 30 skipped | 213 passed |
 | `606ab85` (eigener Worktree) | 640 passed, 30 skipped | 213 passed |
-| `de7056d` | ausstehend (nach Review 6) | ausstehend |
+| `fb5c35f` (eigener Worktree) | 645 passed, 30 skipped | 213 passed |
+| `96c081c` (letzter Code-Stand) | ausstehend | ausstehend |
+
+**Wiederaufnahme (Stand Sitzungsende):** Codex-Reviews 6 und 7 ebenfalls CHANGES_REQUESTED (Zugangsdatenschutz), bearbeitet in `fb5c35f` und `96c081c`. Review 8 auf `96c081c` wurde gestartet; Ergebnis in `docs/evidence/ollama-impl-20261029/codex-review-8-96c081c.md` prüfen – fehlt die Datei, mit `review-request-8.md` im Worktree `C:\Users\Darts\aorv` (auf `96c081c`) neu starten. Danach A/B auf der finalen SHA im Worktree `C:\Users\Darts\aot7`.
 
 Ollama-Tests auf `de7056d` (`tests/test_ollama_*.py`): Provider 47 passed/1 skipped (Symlink-Recht fehlt), Kampagne/Benchmark/Web grün. Ruff, Format, `git diff --check` sauber.
 
