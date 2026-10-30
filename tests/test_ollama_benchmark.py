@@ -323,6 +323,31 @@ def test_aggregation_never_prefers_a_fast_unusable_model() -> None:
     assert 0.0 < aggregate.wilson_lower(6, 6) < 1.0
 
 
+def test_keyword_scoring_alone_never_makes_a_reviewer_or_security_success() -> None:
+    def run(role: str, claude: float | None, codex: float | None, security: bool = False):
+        return {
+            "model": "m",
+            "role": role,
+            "difficulty": "easy",
+            "objective": {"score": 100, "passed": True, "severe": False},
+            "claude": claude,
+            "codex": codex,
+            "security_relevant": security,
+        }
+
+    # Without content ratings a perfect keyword score is no success for reviews ...
+    assert not aggregate.combine_run(run("reviewer", None, None))["success"]
+    assert not aggregate.combine_run(run("reviewer", 90, None))["success"]
+    # ... nor when the two blind ratings diverge, nor for security-relevant worker tasks.
+    assert not aggregate.combine_run(run("reviewer", 95, 60))["success"]
+    assert not aggregate.combine_run(run("worker", None, None, security=True))["success"]
+    assert aggregate.combine_run(run("reviewer", 90, 85))["success"]
+    # Objective worker tests (pytest results) keep their previous rule.
+    assert aggregate.combine_run(run("worker", None, None))["success"]
+    cell = aggregate.summarize([run("reviewer", None, None) for _ in range(6)])["cells"][0]
+    assert cell["successes"] == 0 and cell["suitability"] == "ungeeignet"
+
+
 # --- regressions for the independent review of the preparation ---------------------------
 
 

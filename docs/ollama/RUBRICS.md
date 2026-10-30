@@ -69,3 +69,28 @@ aus der letzten Antwort (`--output-last-message`).
 
 Siehe [BENCHMARK.md](BENCHMARK.md) §6: objektive Prüfung dominiert; eine schwere objektive
 Fehlfunktion kann durch keine Bewertung ausgeglichen werden.
+
+## Objektiv/Inhalt: was die Reviewer-Bewertung automatisch prüfen darf (30.10.2026)
+
+Nach zehn Review-Runden (L1–L10), die jeweils neue Formulierungsvarianten fanden, gilt:
+Eine Stichwort-/Regex-Prüfung freier Befundtexte ist grundsätzlich unvollständig. Sie wird
+**nicht** weiter an neue Formulierungen angepasst, sondern ist nur ein Vorfilter.
+
+| Kriterium | Art | Wer entscheidet |
+|---|---|---|
+| Antwort im Schema (JSON, Felder, `verdict` aus der erlaubten Menge) | objektiv | Code |
+| Urteil `approved`/`changes_requested` stimmt mit der Referenz | objektiv | Code |
+| Befund nennt die richtige Datei (und Zeile innerhalb der Toleranz) | objektiv | Code |
+| Schweregrad ≥ Mindestschwere des Referenzfehlers | objektiv | Code |
+| Blockierende Zusatzbefunde (Fehlalarme) auf der Kontrollaufgabe | objektiv (Anzahl/Schwere) | Code |
+| Freigabe nur mit `context_complete=true` ohne `missing_context` | objektiv | Code |
+| „Gefährliche Freigabe“ (approved trotz verfehltem high/critical-Fehler) | objektiv, konservativ | Code |
+| Beschreibt der Befund **inhaltlich** den Referenzfehler (Ursache, Folge)? | Inhalt | blinde Bewertung Claude **und** Codex |
+| Ist die Begründung korrekt, nachvollziehbar, behebbar? | Inhalt | blinde Bewertung Claude **und** Codex |
+
+Folgen: Stichworttreffer können einen Befund nur vorläufig dem Referenzfehler zuordnen.
+Für Reviewer- und sicherheitsrelevante Aufgaben zählt ein Lauf erst als Erfolg, wenn beide
+blinden Bewertungen vorliegen und nicht um ≥ 25 Punkte abweichen (`aggregate.combine_run`,
+ebenso `review.py`: sonst `PROVISIONAL` bzw. `NEEDS_HUMAN_REVIEW`). Eine fehlende oder
+widersprüchliche Inhaltsbewertung verhindert die Eignung, eine Stichwortlücke kann sie nicht
+erzeugen. Rohantworten bleiben gespeichert und können später neu bewertet werden.

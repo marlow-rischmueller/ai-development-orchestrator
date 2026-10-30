@@ -150,6 +150,11 @@ Regeln:
 - Erfolg = objektiv bestanden **und** Q ≥ 70.
 - Weichen Claude und Codex um ≥ 25 Punkte ab → Markierung „manuell prüfen“; der Lauf
   zählt mit der gemittelten Note, die Abweichung wird im Bericht aufgeführt.
+- **Reviewer-Aufgaben und sicherheitsrelevante Aufgaben (seit 30.10.2026):** Die
+  Stichwortprüfung ist nur ein Vorfilter. Erfolg verlangt zusätzlich **beide** blinden
+  Inhaltsbewertungen ohne Abweichung ≥ 25; fehlt eine oder weichen sie ab, zählt der Lauf
+  nicht als Erfolg („inhaltliche Bewertung erforderlich“). Eine Stichworterkennung allein
+  erzeugt damit keine Eignung. Kriterienaufteilung: [RUBRICS.md](RUBRICS.md) §Objektiv/Inhalt.
 - Zelle: Erfolgsquote, Wilson-Untergrenze (95 %), Einstufung
   - **geeignet**: ≥ 4 gültige Läufe und Untergrenze ≥ 0,6,
   - **eingeschränkt geeignet**: Erfolgsquote ≥ 50 %,

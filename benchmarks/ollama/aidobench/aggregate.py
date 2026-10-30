@@ -62,15 +62,27 @@ def combine_run(run: dict[str, Any]) -> dict[str, Any]:
     if severe:
         quality = min(quality, SEVERE_CAP)
     flags = []
-    if None in ratings.values():
+    incomplete = None in ratings.values()
+    diverging = not incomplete and abs(ratings["claude"] - ratings["codex"]) >= DIVERGENCE
+    if incomplete:
         flags.append("Bewertung unvollständig")
-    if None not in ratings.values() and abs(ratings["claude"] - ratings["codex"]) >= DIVERGENCE:
+    if diverging:
         flags.append("Bewertungen weichen stark ab – manuell prüfen")
+    # Reviewer findings are matched by keywords, which cannot judge free text reliably; the
+    # same holds for every security-relevant task. There the objective score alone never
+    # makes a success: both blind content ratings must exist and agree (as in review.py).
+    content_required = run["role"] == "reviewer" or bool(run.get("security_relevant"))
+    content_ok = not content_required or not (incomplete or diverging)
+    if not content_ok:
+        flags.append("inhaltliche Bewertung erforderlich – zählt nicht als Erfolg")
     if run.get("error"):
         flags.append(f"Fehler: {run['error']}")
     return {
         "quality": round(quality, 1),
-        "success": bool(objective.get("passed")) and not severe and quality >= SUCCESS_Q,
+        "success": bool(objective.get("passed"))
+        and not severe
+        and content_ok
+        and quality >= SUCCESS_Q,
         "severe": severe,
         "flags": flags,
     }
