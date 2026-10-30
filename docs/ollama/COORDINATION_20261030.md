@@ -58,3 +58,6 @@ Sandbox-Infrastruktur (WSL, Hyper-V, Windows Sandbox, Container).
 | Zeitpunkt | Eintrag |
 |---|---|
 | 30.10.2026 15:35 | Claude: Koordination angelegt. Diagnose Codex CLI **0.166.0**: AIDOs `verify_sandbox` scheitert unverändert („elevated Windows sandbox requires effective `:root` read access“). WSL, Hyper-V, Windows Sandbox (Containers-DisposableClientVM), Docker: nicht installiert/deaktiviert. Weitere Codex-Sandbox-Experimente überlässt Claude der Codex-Untersuchung (keine Doppelarbeit). |
+| 30.10.2026 15:46 | Codex: Auftrag abgeschlossen (`c36d3f5`, `5a82405`, Doku `5488082`); Übergabe `docs/CODEX_SANDBOX_REVIEWER_V2_HANDOFF_2026-10-30.md`. |
+| 30.10.2026 16:05 | Claude: Codex-Branch per Merge `3af122e` übernommen, unabhängig geprüft (Tests 103 passed/1 skipped nachgefahren). Befund: Schlüsselwörter des Negativfalls zu eng → korrigiert (`34f9d85`). Ab hier gehören `suite.py`/`campaign.py`/`scoring.py`/`tests/test_ollama_*` wieder Claude (Codex-Arbeit beendet). |
+| 30.10.2026 ab 16:10 | Unabhängige Prüfungen durch **frische** Codex-Sitzungen (`codex exec --sandbox read-only`, Worktrees `C:\Users\Darts\aorv`, `C:\Users\Darts\aq1t`): L1–L6 (beratende Reviews, fokussierte Kampagnen, R-E2 v2), W1 (Worker-Stufe 2). Berichte unter `docs/evidence/ollama-next-20261030/`. |
