@@ -63,42 +63,61 @@ def test_new_events_appear_after_the_last_position(store):
     assert kinds(list_events(store, since=since)[1]) == [("c", "created")]
 
 
-def test_the_selection_happens_in_the_database(store, monkeypatch):
-    # Behaviour, not SQL text: SQLite's authorizer reports every read of the events table
-    # (whatever the query looks like), and a wrapped row factory counts the rows handed to
-    # Python. A bounded query hands over a few rows; loading all events, or filtering and
-    # limiting in Python, hands over hundreds.
+def test_the_selection_happens_in_the_database(store, tmp_path, monkeypatch):
+    # Behaviour, not SQL text (reviews W5/W6). The events table becomes a view of the same
+    # name whose ``detail`` column is computed by a counting SQL function. SQLite evaluates
+    # it only for rows it hands to the caller - whatever the query text, cursor, fetch method
+    # or row factory - so filtering in the database counts only the delivered events, while
+    # loading events to filter them in Python counts every loaded one. The function exists
+    # only on connections from Store._connect(); other connections cannot read the view.
     import sqlite3
 
-    for n in range(150):
-        create_task(store, {"id": f"bulk{n}", "title": "Bulk"})
-        store.transition(f"bulk{n}", Status.QUEUED, Status.CANCELLED)
-    tables, rows = set(), []
+    for n in range(300):
+        create_task(store, {"id": f"bulk{n}", "title": "Bulk"})  # 300 non-status events
+    create_task(store, {"id": "late", "title": "Late"})
+    store.transition("late", Status.QUEUED, Status.CANCELLED)
+    raw = sqlite3.connect(tmp_path / "t.db")
+    raw.executescript(
+        """
+        ALTER TABLE events RENAME TO events_data;
+        CREATE VIEW events AS
+            SELECT id, task_id, kind, feed_probe(id, detail) AS detail FROM events_data;
+        CREATE TRIGGER events_insert INSTEAD OF INSERT ON events BEGIN
+            INSERT INTO events_data (task_id, kind, detail)
+            VALUES (NEW.task_id, NEW.kind, NEW.detail);
+        END;
+        """
+    )
+    raw.close()
+    delivered = set()
     original = Store._connect
 
     def traced(self):
         conn = original(self)
 
-        def authorizer(action, arg1, arg2, dbname, source):
-            if action == sqlite3.SQLITE_READ and arg1:
-                tables.add(arg1.lower())
-            return sqlite3.SQLITE_OK
+        def probe(event_id, detail):
+            delivered.add(event_id)
+            return detail
 
-        conn.set_authorizer(authorizer)
-        inner = conn.row_factory
-
-        def counting(cursor, row):
-            rows.append(1)
-            return inner(cursor, row) if inner else row
-
-        conn.row_factory = counting
+        conn.create_function("feed_probe", 2, probe)
         return conn
 
     monkeypatch.setattr(Store, "_connect", traced)
-    code, body = list_events(store, since=1, kind="status:", limit=1)
-    assert code == 200 and len(body["events"]) == 1
-    assert "events" in tables, "events were not read through Store._connect()"
-    assert len(rows) <= 5, f"{len(rows)} event rows were loaded for limit=1"
+    cases = [
+        ({"since": 5, "kind": "status:", "limit": 1}, [("late", "status:cancelled")]),
+        ({"since": 306, "limit": 1}, [("late", "status:cancelled")]),
+        ({"since": 0, "kind": "deleted", "limit": 1}, []),
+        ({"since": 0, "kind": "created", "limit": 1}, [("a", "created")]),  # 303 would match
+    ]
+    for kwargs, expected in cases:
+        delivered.clear()
+        code, body = list_events(store, **kwargs)
+        assert code == 200 and kinds(body) == expected, (kwargs, body)
+        # The delivered events plus at most one look-ahead row.
+        assert len(delivered) <= kwargs["limit"] + 1, (kwargs, len(delivered))
+    delivered.clear()
+    list_events(store, since=0, limit=2)
+    assert len(delivered) >= 2, "events were not read through Store._connect()"
 
 
 @pytest.mark.parametrize(

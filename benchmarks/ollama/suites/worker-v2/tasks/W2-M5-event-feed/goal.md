@@ -16,5 +16,5 @@ abholen können, ohne jedes Mal alle Ereignisse zu laden.
    sind gewöhnliche Zeichen).
 4. Ungültige Parameter (`since` keine ganze Zahl ≥ 0, `limit` nicht 1–500, `kind` leer oder
    länger als 40 Zeichen) → 400. Die Auswahl erfolgt in der Datenbank (begrenzte Abfrage),
-   nicht durch Laden aller Ereignisse; Datenbankzugriffe laufen wie bisher über
-   `Store._connect()`.
+   nicht durch Laden aller Ereignisse: Je Aufruf liefert die Datenbank höchstens `limit` + 1
+   Ereignisse an Python. Datenbankzugriffe laufen wie bisher über `Store._connect()`.

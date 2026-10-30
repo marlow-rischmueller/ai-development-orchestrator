@@ -57,16 +57,34 @@ def test_a_partial_solution_is_not_a_pass() -> None:
 
 EVENT_SQL = "sql = f\"SELECT * FROM events WHERE {' AND '.join(clauses)} ORDER BY id LIMIT ?\""
 EVENT_FETCH = "return conn.execute(sql, (*params, limit)).fetchall()"
+PY_MATCH = (
+    "(kind is None or r['kind'] == kind or (kind.endswith(':') and r['kind'].startswith(kind)))"
+)
 
 
 @pytest.mark.parametrize(
     ("old", "new", "passes"),
     [
-        # Correct alternatives the database check must accept (review W5).
+        # Correct alternatives the database check must accept (reviews W5/W6).
         (EVENT_SQL, EVENT_SQL.replace("FROM events", "FROM /* event feed */ main . events"), True),
         (EVENT_SQL, EVENT_SQL.replace("FROM events", "FROM (main.events)"), True),
         (EVENT_SQL, EVENT_SQL.replace("FROM events", "FROM [events]"), True),
-        # Plausible wrong ones: limit in Python, or everything loaded and filtered in Python.
+        (
+            EVENT_FETCH,
+            "cols = [r[1] for r in conn.execute('PRAGMA table_info(events)')]\n"
+            "    assert cols\n"
+            "    return conn.execute(sql, (*params, limit + 1)).fetchall()[:limit]",
+            True,
+        ),
+        (
+            EVENT_FETCH,
+            "cur = conn.cursor()\n"
+            "    cur.row_factory = sqlite3.Row\n"
+            "    return [r for r in cur.execute(sql, (*params, limit))]",
+            True,
+        ),
+        # Plausible wrong ones: limit in Python, everything loaded, own row factory hiding
+        # a full load, filtering while streaming (stops after ``limit`` matches).
         (
             EVENT_FETCH,
             "return conn.execute(sql[: -len(' LIMIT ?')], params).fetchall()[:limit]",
@@ -74,9 +92,29 @@ EVENT_FETCH = "return conn.execute(sql, (*params, limit)).fetchall()"
         ),
         (
             EVENT_FETCH,
-            "rows = conn.execute('SELECT * FROM events ORDER BY id').fetchall()\n"
-            "    return [r for r in rows if r['id'] > since and (kind is None or r['kind'] == kind"
-            " or (kind.endswith(':') and r['kind'].startswith(kind)))][:limit]",
+            "rows = conn.execute('SELECT * FROM events ORDER BY id').fetchall()\n"  # noqa: S608 - code text of a wrong answer
+            f"    return [r for r in rows if r['id'] > since and {PY_MATCH}][:limit]",
+            False,
+        ),
+        (
+            EVENT_FETCH,
+            "cur = conn.cursor()\n"  # noqa: S608 - code text of a wrong answer
+            "    cur.row_factory = sqlite3.Row\n"
+            "    rows = cur.execute('SELECT * FROM events ORDER BY id').fetchall()\n"
+            f"    return [r for r in rows if r['id'] > since and {PY_MATCH}][:limit]",
+            False,
+        ),
+        (
+            EVENT_FETCH,
+            "out = []\n"  # noqa: S608 - code text of a wrong answer
+            "    for r in conn.execute(\n"
+            "        'SELECT * FROM events WHERE id > ? ORDER BY id', (since,)\n"
+            "    ):\n"
+            f"        if {PY_MATCH}:\n"
+            "            out.append(r)\n"
+            "            if len(out) == limit:\n"
+            "                break\n"
+            "    return out",
             False,
         ),
     ],

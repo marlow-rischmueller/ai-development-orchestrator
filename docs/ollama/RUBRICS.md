@@ -100,6 +100,6 @@ Stichworttreffer nie ohne sie (Review L11, Befund 2). Bekannte Grenze (L11, low)
 fachfremde Kritik kann den Vorfilter passieren – das fangen nur die Inhaltsbewertungen ab.
 Für Reviewer- und sicherheitsrelevante Aufgaben zählt ein Lauf erst als Erfolg, wenn beide
 blinden Bewertungen vorliegen und nicht um ≥ 25 Punkte abweichen (`aggregate.combine_run`,
-ebenso `review.py`: sonst `PROVISIONAL` bzw. `NEEDS_HUMAN_REVIEW`). Eine fehlende oder
+ebenso `review.py`: sonst nur vorläufig bzw. manuell zu prüfen). Eine fehlende oder
 widersprüchliche Inhaltsbewertung verhindert die Eignung, eine Stichwortlücke kann sie nicht
 erzeugen. Rohantworten bleiben gespeichert und können später neu bewertet werden.

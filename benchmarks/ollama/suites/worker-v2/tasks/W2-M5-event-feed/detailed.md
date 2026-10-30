@@ -13,7 +13,8 @@ abholen können, ohne jedes Mal alle Ereignisse zu laden.
 ## Anforderungen
 
 1. SQL: `SELECT … FROM events WHERE id > ? [AND kind-Filter] ORDER BY id LIMIT ?`, über eine
-   Verbindung aus `Store._connect()` (die Tests beobachten die Abfragen dort).
+   Verbindung aus `Store._connect()` (die Tests beobachten dort, wie viele Ereignisse die
+   Datenbank liefert: höchstens `limit` + 1).
 2. `kind`-Filter: exakt (`kind = ?`); endet der Wert auf `:`, Präfixvergleich – sicher ohne
    `LIKE`-Sonderzeichen-Probleme, z. B. `substr(kind, 1, length(?)) = ?`.
 3. Antwort: `{"events": [{"id", "task_id", "kind", "detail"}, …], "next_since": …}` mit
