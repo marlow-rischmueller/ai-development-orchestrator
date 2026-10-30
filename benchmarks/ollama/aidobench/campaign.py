@@ -796,7 +796,7 @@ def lock_dir() -> Path:
     return Path(base) / "AIDO" / "ollama-bench" / "locks"
 
 
-def runner_lock(folder: Path | None = None) -> Any:
+def runner_lock(folder: Path | None = None, name: str = "runner.lock") -> Any:
     """Exclusive OS lock: one benchmark runner per computer (None if another one holds it).
 
     Independent of campaign, spool folder and how the endpoint is written, so two runners
@@ -805,7 +805,7 @@ def runner_lock(folder: Path | None = None) -> Any:
     """
     target = folder or lock_dir()
     target.mkdir(parents=True, exist_ok=True)
-    handle = (target / "runner.lock").open("a+b")
+    handle = (target / name).open("a+b")
     try:
         if sys.platform == "win32":
             import msvcrt

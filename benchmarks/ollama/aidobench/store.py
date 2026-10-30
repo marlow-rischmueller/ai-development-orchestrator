@@ -30,6 +30,7 @@ from pathlib import Path, PurePosixPath
 from typing import Any
 
 LOCAL_ONLY = frozenset({"runner.pid", "STOP"})
+RECORD_NAMESPACES = ("campaigns", "evaluation-rounds", "private")
 _PART = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._@+-]{0,120}$")
 _DIGEST = re.compile(r"^[0-9a-f]{64}$")
 
@@ -258,12 +259,15 @@ class ResultStore:
                 except json.JSONDecodeError:
                     continue  # a cut-off last line; the scan below finds the file
         known = {e.get("rel") for e in entries}
-        campaigns = self.spool / "campaigns"
-        if campaigns.is_dir():
-            # Every file below campaigns/ written by put() is an immutable record; the runner's
-            # own logs, pid and stop files are local and never synced. Derived state that
-            # replace() spooled lives under derived/ and is not a record.
-            for path in sorted(campaigns.rglob("*")):
+        # Every file below these namespaces written by put() is an immutable record (campaign
+        # files, evaluation rounds and their private mapping); the runner's own logs, pid and
+        # stop files are local and never synced. Derived state that replace() spooled lives
+        # under derived/ and is not a record; ledger/ in the spool is only the local mirror.
+        for namespace in RECORD_NAMESPACES:
+            folder = self.spool / namespace
+            if not folder.is_dir():
+                continue
+            for path in sorted(folder.rglob("*")):
                 name = path.name
                 if (
                     not path.is_file()

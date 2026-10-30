@@ -30,6 +30,7 @@ import json
 import re
 from typing import Any
 
+from aidobench.campaign import runner_lock
 from aidobench.prompts import render
 from aidobench.review import valid_evaluation
 from aidobench.store import RecordExists, ResultStore, dump, sha256
@@ -422,17 +423,13 @@ def write_progress(store: ResultStore, round_id: str, evaluator: str) -> list[di
 
 
 def parse_records(text: str) -> tuple[list[Any], int]:
-    """Complete JSON records of an answer: fenced blocks, else the whole text, else lines.
+    """Complete JSON records of an answer: its fenced ```json blocks, else the whole text.
 
-    Only whole values are taken (an array contributes its elements); nothing is recovered
-    from inside a malformed value. Returns (records, number of unparseable segments).
+    Only complete values are taken (an array contributes its elements); nothing is ever
+    recovered from inside a malformed value - a broken block or text yields no record.
+    Returns (records, number of unparseable segments).
     """
-    segments = [m.group(1) for m in _FENCE.finditer(text)]
-    if not segments:
-        try:
-            segments = [json.dumps(json.loads(text))]
-        except json.JSONDecodeError:
-            segments = [line for line in text.splitlines() if line.strip().startswith("{")]
+    segments = [m.group(1) for m in _FENCE.finditer(text)] or [text]
     records: list[Any] = []
     broken = 0
     for segment in segments:
@@ -446,8 +443,20 @@ def parse_records(text: str) -> tuple[list[Any], int]:
 
 
 def ingest(store: ResultStore, round_id: str, evaluator: str, text: str) -> dict[str, Any]:
+    """Store new valid records; serialized per computer, so the existence check (results
+    folder and spool) and the publication of a record can never interleave."""
     if evaluator not in EVALUATORS:
         raise ValueError(f"unknown evaluator {evaluator!r}")
+    lock = runner_lock(name="evalround-ingest.lock")
+    if lock is None:
+        raise ValueError("another evaluation intake is running on this computer")
+    try:
+        return _ingest_locked(store, round_id, evaluator, text)
+    finally:
+        lock.close()
+
+
+def _ingest_locked(store: ResultStore, round_id: str, evaluator: str, text: str) -> dict[str, Any]:
     data = _blocks(store, round_id)
     known = {c for b in data["blocks"] for c in b["codes"]} | set(data["calibration"])
     records, broken = parse_records(text)

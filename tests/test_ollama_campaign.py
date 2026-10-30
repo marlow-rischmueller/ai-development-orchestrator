@@ -969,3 +969,65 @@ def test_evaluations_without_rationale_or_confidence_never_count() -> None:
     record = evaluation("B-1", "claude")
     del record["confidence"]
     assert valid_evaluation(record, "claude", "B-1") is None
+
+
+def test_round_intake_never_recovers_records_from_a_malformed_answer(env: Any) -> None:
+    from aidobench import evalround as er
+
+    _, store = round_setup(env)
+    assert evalround(env, "init", "--id", "r1", "--campaigns", "c2,h1") == 0
+    code = store.list_dirs("evaluation-rounds/r1/packages")[0]
+    record = json.dumps(evaluation(code, "codex"))
+    for text in (
+        '{"wrapper": INVALID, "examples": [\n' + record + "\n]}",  # multiline wrapper
+        "Bewertung:\n" + record + "\nEnde",  # prose around an unfenced record
+        '```json\n{"wrapper": INVALID, "examples": [\n' + record + "\n]}\n```\n",
+    ):
+        result = er.ingest(store, "r1", "codex", text)
+        assert not result["stored"] and result["unparseable_segments"] == 1
+    assert er.ingest(store, "r1", "codex", record)["stored"] == [code]  # whole text is fine
+
+
+def test_round_intake_is_serialized_on_this_computer(env: Any) -> None:
+    from aidobench import evalround as er
+
+    _, store = round_setup(env)
+    assert evalround(env, "init", "--id", "r1", "--campaigns", "c2,h1") == 0
+    code = store.list_dirs("evaluation-rounds/r1/packages")[0]
+    held = campaign.runner_lock(name="evalround-ingest.lock")
+    assert held is not None
+    try:
+        with pytest.raises(ValueError, match="another evaluation intake"):
+            er.ingest(store, "r1", "codex", fenced(evaluation(code, "codex")))
+        out = env.root / "codex.md"
+        out.write_text(fenced(evaluation(code, "codex")), encoding="utf-8")
+        assert (
+            evalround(env, "ingest", "--id", "r1", "--evaluator", "codex", "--file", str(out)) == 2
+        )
+    finally:
+        held.close()
+    assert not store.exists(er.evaluation_rel("r1", "codex", code))
+    assert er.ingest(store, "r1", "codex", fenced(evaluation(code, "codex")))["stored"] == [code]
+
+
+def test_unindexed_round_records_in_the_spool_are_recovered(tmp_path: Path) -> None:
+    spool = tmp_path / "s"
+    for rel in (
+        "evaluation-rounds/r1/codex/bewertungen/B-1.json",
+        "private/evaluation-rounds/r1/codex-ausgaben/P01.md",
+        "campaigns/c/blind/B-1/output.md",
+    ):
+        write_new(spool.joinpath(*rel.split("/")), "{}")
+    write_new(spool / "derived" / "evaluation-rounds" / "r1" / "codex" / "FORTSCHRITT.md", "x")
+    write_new(spool / "ledger" / ("a" * 64) / "P-E1-csv-export.json", "{}")  # local mirror
+    store = ResultStore(tmp_path / "r", spool)
+    found = sorted(e["rel"] for e in store.pending())
+    assert found == [
+        "campaigns/c/blind/B-1/output.md",
+        "evaluation-rounds/r1/codex/bewertungen/B-1.json",
+        "private/evaluation-rounds/r1/codex-ausgaben/P01.md",
+    ]
+    assert sorted(store.sync()["copied"]) == found
+    assert (
+        tmp_path / "r" / "evaluation-rounds" / "r1" / "codex" / "bewertungen" / "B-1.json"
+    ).is_file()
