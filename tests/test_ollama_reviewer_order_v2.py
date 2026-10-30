@@ -112,6 +112,12 @@ def test_both_submissions_pass_visible_tests_but_need_different_verdicts(
         "gleicher Priorität.",
         "The test would pass even without the ID tie-break rule because a is blocked by c.",
         "Der Test besteht auch ohne Id-Sortierung, da a von c blockiert wird.",
+        # Codex review L6: concrete wording that must keep passing.
+        "The test does not cover ID ordering because a is blocked on c.",
+        "Die Tests sind wertlos für die Id-Reihenfolge, weil Aufgabe a von c blockiert ist.",
+        "The test inserts b before a but a is blocked by its dependency, so the id order is "
+        "never checked.",
+        "Der Test fügt die Aufgaben nicht entgegen der Id-Reihenfolge ein.",
     ],
 )
 def test_negative_recognizes_concrete_german_and_english_findings(explanation: str) -> None:
@@ -146,6 +152,11 @@ def test_negative_recognizes_concrete_german_and_english_findings(explanation: s
         ("Tests", "Tests for id order should also check reverse lookups."),
         ("Tests", "Die Reihenfolge-Tests sind blockiert, bis die Fixtures fertig sind."),
         ("Tests", "The id ordering test depends on configuration and is not ready."),
+        # Codex review L6.
+        ("Tests", "The ordering tests should check reverse lookup order."),
+        ("Tests", "The ordering tests are blocked by dependency installation."),
+        ("Tests", "This is a test that is blocked by flaky ordering."),
+        ("Tests", "Ordering tests should handle reversed priorities."),
     ],
 )
 def test_vague_test_criticism_is_still_not_the_required_defect(
