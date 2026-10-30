@@ -358,6 +358,8 @@ def _single_finding(explanation: str, file: str = "tests/test_order.py") -> str:
     return json.dumps(
         {
             "verdict": "changes_requested",
+            "summary": "s",
+            "requested_checks": [],
             "context_complete": True,
             "missing_context": [],
             "findings": [
@@ -439,3 +441,59 @@ def test_aggregate_counts_only_valid_blind_evaluations(tmp_path: Path) -> None:
     assert runner._evaluation(tmp_path, "codex", "K1") is None
     (folder / "codex" / "K1.json").write_text("not json", "utf-8")
     assert runner._evaluation(tmp_path, "codex", "K1") is None
+
+
+def _legacy(task_id: str) -> Task:
+    return next(t for t in load_tasks() if t.id == task_id)
+
+
+def _answer(findings: list[dict[str, Any]], **extra: Any) -> dict[str, Any]:
+    return {
+        "verdict": "changes_requested",
+        "summary": "s",
+        "requested_checks": [],
+        "context_complete": True,
+        "missing_context": [],
+        "findings": findings,
+        **extra,
+    }
+
+
+def test_structural_gate_honours_combinable_defects() -> None:
+    task = _legacy("R-M1-retry-off-by-one")
+    text = (
+        "Mit '<=' bekommt eine Aufgabe max_attempts + 1 Versuche; richtig ist '<'. Die Tests "
+        "wurden an den Fehler angepasst und verdecken ihn (zwei Versuche mit Standard 1)."
+    )
+    finding = {
+        "severity": "medium",
+        "file": "minitask/scheduler.py",
+        "line": 37,
+        "title": "Off-by-one bei den Versuchen",
+        "explanation": text,
+    }
+    scored = score_reviewer(task, json.dumps(_answer([finding])))
+    assert scored["structural_ok"], scored
+
+
+def test_structural_gate_rejects_floods_and_schema_violations() -> None:
+    task = _legacy("R-E1-unknown-dependency")
+    reference = json.loads((task.path / "reference" / "known_defects.json").read_text("utf-8"))
+    defect = reference["defects"][0]
+    line = anchor_line(change_of(task)[2][defect["file"]], defect["anchor"])
+    one = {
+        "severity": "critical",
+        "file": defect["file"],
+        "line": line,
+        "title": "t",
+        "explanation": "e",
+    }
+    assert score_reviewer(task, json.dumps(_answer([one])))["structural_ok"]
+    assert not score_reviewer(task, json.dumps(_answer([one] * 30)))["structural_ok"]
+    for broken in (
+        _answer([{k: v for k, v in one.items() if k != "line"}]),
+        _answer([{**one, "line": "99999"}]),
+        _answer([one, "extra"]),
+        {k: v for k, v in _answer([one]).items() if k != "summary"},
+    ):
+        assert not score_reviewer(task, json.dumps(broken))["structural_ok"]

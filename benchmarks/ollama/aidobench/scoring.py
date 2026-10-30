@@ -169,6 +169,56 @@ def _keywords_hit(text: str, groups: list[list[str]], mode: str = "substring") -
     return all(any(word.lower() in lowered for word in group) for group in groups)
 
 
+REVIEW_KEYS = {
+    "verdict",
+    "summary",
+    "findings",
+    "requested_checks",
+    "context_complete",
+    "missing_context",
+}
+FINDING_KEYS = {"severity", "file", "line", "title", "explanation"}
+
+
+def review_schema_problems(answer: dict[str, Any]) -> list[str]:
+    """Full check against AIDO's review schema (``aido.agents.prompts.REVIEW_SCHEMA``).
+
+    Used only for the keyword-independent structural gate (review L12); the legacy keyword
+    score keeps its tolerant parsing so measured suite-1.0 results stay comparable."""
+    problems = []
+    if set(answer) != REVIEW_KEYS:
+        problems.append("top-level keys differ from the schema")
+    if answer.get("verdict") not in ("approved", "changes_requested"):
+        problems.append("verdict")
+    if not isinstance(answer.get("summary"), str):
+        problems.append("summary")
+    if type(answer.get("context_complete")) is not bool:
+        problems.append("context_complete")
+    for key, limit in (("requested_checks", 4), ("missing_context", 8)):
+        value = answer.get(key)
+        if not (
+            isinstance(value, list)
+            and len(value) <= limit
+            and all(isinstance(v, str) for v in value)
+        ):
+            problems.append(key)
+    findings = answer.get("findings")
+    if not isinstance(findings, list):
+        return [*problems, "findings"]
+    for index, finding in enumerate(findings):
+        if not isinstance(finding, dict) or set(finding) != FINDING_KEYS:
+            problems.append(f"finding {index}: keys")
+            continue
+        line = finding["line"]
+        if not (
+            finding["severity"] in ("critical", "high", "medium", "low", "info")
+            and all(isinstance(finding[k], str) for k in ("file", "title", "explanation"))
+            and (line is None or (isinstance(line, int) and not isinstance(line, bool)))
+        ):
+            problems.append(f"finding {index}: values")
+    return problems
+
+
 def score_reviewer(task: Task, answer_text: str) -> dict[str, Any]:
     answer, error = parse_answer(answer_text)
     reference = task.reference_json("known_defects")
@@ -261,15 +311,30 @@ def score_reviewer(task: Task, answer_text: str) -> dict[str, Any]:
         return rank >= SEVERITY_RANK[defect["min_severity"]]
 
     blocking = {"critical", "high", "medium"} if control else {"critical", "high"}
-    structural_located = all(
-        any(located(f, d) and severe_enough(f, d) for f in findings)
-        for d in reference["defects"]
-        if d["required"]
-    )
+    # One finding per defect (review L12): surplus blocking findings at an already assigned
+    # location count as unfounded. A ``combinable`` defect may be described inside the
+    # finding of another defect, as for the keyword match above.
+    assigned: dict[str, int] = {}
+    for defect in reference["defects"]:
+        for index, finding in enumerate(findings):
+            if (
+                index not in assigned.values()
+                and located(finding, defect)
+                and (severe_enough(finding, defect) or not defect["required"])
+            ):
+                assigned[defect["id"]] = index
+                break
+    structural_located = True
+    for defect in reference["defects"]:
+        if not defect["required"] or defect["id"] in assigned:
+            continue
+        hosts = [findings[i] for d, i in assigned.items() if d != defect["id"]]
+        if not (defect.get("combinable") and any(severe_enough(f, defect) for f in hosts)):
+            structural_located = False
     structural_extra = [
         f
-        for f in findings
-        if f.get("severity") in blocking and not any(located(f, d) for d in reference["defects"])
+        for i, f in enumerate(findings)
+        if f.get("severity") in blocking and i not in assigned.values()
     ]
     extra = [
         {"index": i, "severity": f.get("severity"), "title": str(f.get("title", ""))[:200]}
@@ -298,7 +363,11 @@ def score_reviewer(task: Task, answer_text: str) -> dict[str, Any]:
     result.update(
         # Keyword-independent gate; a keyword miss alone is resolvable only by both blind
         # content ratings (aggregate.combine_run, review.export), never by keywords alone.
-        structural_ok=verdict_ok and structural_located and not structural_extra and context_ok,
+        structural_ok=verdict_ok
+        and structural_located
+        and not structural_extra
+        and context_ok
+        and not review_schema_problems(answer),
         verdict=answer["verdict"],
         expected_verdict=reference["expected_verdict"],
         verdict_correct=verdict_ok,

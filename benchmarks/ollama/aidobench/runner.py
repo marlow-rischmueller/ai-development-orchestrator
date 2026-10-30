@@ -281,7 +281,9 @@ def cmd_score(args: argparse.Namespace) -> int:
         output = (folder / "output.md").read_text(encoding="utf-8")
         objective = score(task, output, runner=runner)
         if meta.get("status") == "truncated":
-            objective.update(passed=False, severe=True, reason="answer truncated")
+            objective.update(
+                passed=False, structural_ok=False, severe=True, reason="answer truncated"
+            )
         _write_new(folder / "objective.json", _dump(objective))
         if task.role == "worker":
             _write_new(folder / "changes.diff", worker_diff(task, output))

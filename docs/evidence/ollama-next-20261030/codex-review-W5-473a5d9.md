@@ -1,5 +1,5 @@
-VERDICT: CHANGES_REQUESTED  
-REVIEWED_SHA: 473a5d9b210a8ecb3b413517e3386f91cf839f1f  
+VERDICT: CHANGES_REQUESTED
+REVIEWED_SHA: 473a5d9b210a8ecb3b413517e3386f91cf839f1f
 CONTEXT_COMPLETE: true
 
 Reviewed the requested `f41796f..HEAD` diff, the event-feed task’s goal/detailed statements, hidden tests and references, supporting fixture/tooling, and previous W1–W4 reports.

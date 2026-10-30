@@ -1,5 +1,5 @@
-VERDICT: CHANGES_REQUESTED  
-REVIEWED_SHA: 473a5d9b210a8ecb3b413517e3386f91cf839f1f  
+VERDICT: CHANGES_REQUESTED
+REVIEWED_SHA: 473a5d9b210a8ecb3b413517e3386f91cf839f1f
 CONTEXT_COMPLETE: true
 
 The specific L10 examples are **FIXED**: all **36 stored vague negatives fail**, and all **18 stored concrete positives pass**, including “ID tie breaker removed.” The broader scoring defect is **PARTIALLY FIXED**, and the addendum’s requirement is not enforced on every path.
