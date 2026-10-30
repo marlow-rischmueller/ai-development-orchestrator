@@ -130,7 +130,7 @@ dem Host, um zu zeigen, dass sie ein Leck erkennen würde):
 
 | Nachweis | Ergebnis |
 |---|---|
-| `tests/test_wsb_sandbox.py` (Windows, `.venv`, Python 3.13.16) | **71 passed, 2 skipped** (Symlink-Tests: keine Symlink-Rechte; Junction-Tests laufen) |
+| `tests/test_wsb_sandbox.py` (Windows, `.venv`, Python 3.13.16) | **73 passed, 2 skipped** (Symlink-Tests: keine Symlink-Rechte; Junction-Tests laufen) |
 | Konfiguration: alle Freigaben aus, genau ein beschreibbarer Ordner; Audit erkennt Netzwerk an, zweiten beschreibbaren Ordner, Ordner außerhalb der Wurzel | bestanden |
 | Pilot-Wurzel lehnt Profil, Dokumente, `%APPDATA%`, AIDO-Daten, Repository, UNC, Laufwerkswurzel, Profil-umschließende Pfade ab | bestanden |
 | Ergebnisleser: fehlend, falsches Schema/Lauf-Id, falscher Status, `bool` als Exitcode, zu lange Texte, zu große Datei | jeweils abgelehnt |
@@ -175,7 +175,9 @@ dem Host, um zu zeigen, dass sie ein Leck erkennen würde):
    Id trotzdem gestoppt). Gelingt das nicht im Zeitfenster, lautet das Ergebnis `stop_failed`
    (Review WSB3). Von `wsb start` gemeldete Ids gelten auch ohne Bestätigung als eigene und
    werden bei unbekanntem Zustand trotzdem gestoppt; eine Unterbrechung (Strg+C) während
-   Schonfrist oder Aufräumen wird erst nach dem bestätigten Stopp weitergereicht (Review WSB4). Gast-Fakten (Adapter, Grafik) zählen nur mit
+   Schonfrist oder Aufräumen wird erst nach dem Stoppversuch weitergereicht (Review WSB4). Die
+   Eigentumsliste ist ein gemeinsamer Zustand: gemeldete und gefundene Ids werden vor jedem
+   unterbrechbaren Schritt eingetragen und bei jedem weiteren Versuch erneut gestoppt (WSB5). Gast-Fakten (Adapter, Grafik) zählen nur mit
    ausdrücklichem Erfolgsdatensatz; der Kindprozess-Bericht nur mit Exitcode 0, als flaches,
    begrenztes JSON.
 8. Firewall: ein blockierter Canary-Listener allein beweist keine Netzsperre; deshalb zählt

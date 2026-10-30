@@ -574,7 +574,7 @@ class Launcher(Protocol):
     def available(self) -> bool: ...
     def ids(self) -> set[str]: ...
     def any_running(self) -> bool: ...
-    def start(self, staged: StagedRun) -> str: ...
+    def start(self, staged: StagedRun, owned: set[str]) -> str: ...
     def running(self, handle: str) -> bool: ...
     def stop(self, handle: str) -> None: ...
 
@@ -654,13 +654,17 @@ class WindowsSandboxLauncher:
         # Also sandboxes opened by hand (process check), not only those wsb.exe lists.
         return bool(self.ids()) or self._processes()
 
-    def start(self, staged: StagedRun) -> str:
+    def start(self, staged: StagedRun, owned: set[str]) -> str:
+        """``owned`` is the caller's shared ownership set: every id ``wsb start`` reports is
+        added *before* any further (interruptible) step, so cleanup can always target it
+        (review WSB5)."""
         before = self.ids()
         try:
             done = self._run([str(self.wsb), "start", "--config", staged.config_xml], 300)
         except LauncherError as exc:
             raise StartUnclear(str(exc), before) from exc
         ids = {i.lower() for i in GUID.findall(done.stdout + done.stderr)}
+        owned |= ids - before
         if done.returncode != 0 or len(ids) != 1 or ids & before:
             raise StartUnclear(
                 f"wsb start returned {done.returncode} with {len(ids)} ids",
@@ -755,7 +759,9 @@ def _reconcile(
     end = clock() + max(settings.stop_timeout, RECONCILE_QUIET + 10.0)
     quiet_since: float | None = None
     stopped: set[str] = set()
-    owned = set(known or ())
+    # Shared with the caller (not a copy): ids found here survive an interrupted attempt
+    # and are stopped again by the next one (review WSB5).
+    owned = known if known is not None else set()
     while clock() < end:
         try:
             new = launcher.ids() - before
@@ -767,7 +773,7 @@ def _reconcile(
                     launcher.stop(handle)
             sleep(settings.poll_interval)
             continue
-        owned |= new
+        owned |= new  # recorded before any (interruptible) stop
         if not new:
             quiet_since = clock() if quiet_since is None else quiet_since
             if clock() - quiet_since >= RECONCILE_QUIET:
@@ -825,7 +831,7 @@ def run_staged(
     attempted = False
     try:
         attempted = True  # from here on, cleanup reconciles whatever may have started
-        handle = launcher.start(staged)
+        handle = launcher.start(staged, known)
         run.events.append(f"started {handle}")
         while True:
             free = free_mb()

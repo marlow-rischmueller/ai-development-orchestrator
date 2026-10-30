@@ -248,8 +248,9 @@ class FakeLauncher:
     def ids(self) -> set[str]:
         return {"fake"} if self.alive else set()
 
-    def start(self, staged: StagedRun) -> str:
+    def start(self, staged: StagedRun, owned: set[str]) -> str:
         self.alive, self.staged = True, staged
+        owned.add("fake")
         return "fake"
 
     def running(self, handle: str) -> bool:
@@ -527,7 +528,7 @@ def test_ambiguous_start_owns_only_the_new_sandbox(root, project) -> None:
     foreign = "11111111-1111-1111-1111-111111111111"
     launcher.vms.add(foreign)  # someone else's sandbox, already running
     with pytest.raises(wsb.StartUnclear) as caught:
-        launcher.start(_staged(root, project))
+        launcher.start(_staged(root, project), set())
     assert caught.value.before == {foreign}
     clock = Clock()
     run = wsb.SandboxRun("r1", "launch_error")
@@ -757,8 +758,8 @@ def test_unrecognised_list_output_means_stop_failed_not_stopped(root, project) -
     launcher = _ScriptedWsb()
     real_start = launcher.start
 
-    def start(staged):
-        handle = real_start(staged)
+    def start(staged, owned):
+        handle = real_start(staged, owned)
         launcher.list_text = "garbled"  # from now on every status query is unknown
         return handle
 
@@ -926,3 +927,63 @@ def test_an_unconfirmed_start_id_is_stopped_even_when_lists_fail(root, project) 
     )
     assert run.status == "stop_failed" and not run.stopped
     assert GUID_A in launcher.stops and not launcher.vms
+
+
+# --- review WSB5 regressions ---------------------------------------------------------------
+
+
+def test_an_interrupt_during_start_confirmation_keeps_the_returned_id(root, project) -> None:
+    launcher = _ScriptedWsb()
+    original = launcher._run
+    state = {"started": False, "interrupted": False}
+
+    def interrupt_confirmation(argv, timeout):
+        if argv[1] == "list" and state["started"]:
+            if not state["interrupted"]:
+                state["interrupted"] = True
+                raise KeyboardInterrupt
+            return __import__("subprocess").CompletedProcess(argv, 1, "", "error")
+        done = original(argv, timeout)
+        if argv[1] == "start":
+            state["started"] = True
+        return done
+
+    launcher._run = interrupt_confirmation  # type: ignore[method-assign]
+    clock = Clock()
+    with pytest.raises(KeyboardInterrupt):
+        wsb.run_staged(
+            _staged(root, project),
+            launcher=launcher,
+            settings=SETTINGS,
+            clock=clock,
+            sleep=clock.sleep,
+            free_mb=lambda: 8000,
+        )
+    assert GUID_A in launcher.stops and not launcher.vms
+
+
+def test_ids_found_by_an_interrupted_reconciliation_are_stopped_on_retry(root, project):
+    launcher = _ScriptedWsb(start_reports_id=False)
+    original = launcher._run
+    state = {"stops": 0}
+
+    def interrupt_first_stop(argv, timeout):
+        if argv[1] == "stop":
+            state["stops"] += 1
+            if state["stops"] == 1:
+                launcher.fail_lists = 10_000  # afterwards the state is unknown
+                raise KeyboardInterrupt
+        return original(argv, timeout)
+
+    launcher._run = interrupt_first_stop  # type: ignore[method-assign]
+    clock = Clock()
+    with pytest.raises(KeyboardInterrupt):
+        wsb.run_staged(
+            _staged(root, project),
+            launcher=launcher,
+            settings=SETTINGS,
+            clock=clock,
+            sleep=clock.sleep,
+            free_mb=lambda: 8000,
+        )
+    assert state["stops"] >= 2 and not launcher.vms
