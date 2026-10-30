@@ -130,7 +130,7 @@ dem Host, um zu zeigen, dass sie ein Leck erkennen würde):
 
 | Nachweis | Ergebnis |
 |---|---|
-| `tests/test_wsb_sandbox.py` (Windows, `.venv`, Python 3.13.16) | **60 passed, 2 skipped** (Symlink-Tests: keine Symlink-Rechte; Junction-Tests laufen) |
+| `tests/test_wsb_sandbox.py` (Windows, `.venv`, Python 3.13.16) | **66 passed, 2 skipped** (Symlink-Tests: keine Symlink-Rechte; Junction-Tests laufen) |
 | Konfiguration: alle Freigaben aus, genau ein beschreibbarer Ordner; Audit erkennt Netzwerk an, zweiten beschreibbaren Ordner, Ordner außerhalb der Wurzel | bestanden |
 | Pilot-Wurzel lehnt Profil, Dokumente, `%APPDATA%`, AIDO-Daten, Repository, UNC, Laufwerkswurzel, Profil-umschließende Pfade ab | bestanden |
 | Ergebnisleser: fehlend, falsches Schema/Lauf-Id, falscher Status, `bool` als Exitcode, zu lange Texte, zu große Datei | jeweils abgelehnt |
@@ -164,12 +164,16 @@ dem Host, um zu zeigen, dass sie ein Leck erkennen würde):
 7. `wsb.exe`-Ausgabeformat (`list`, `start` mit Id) und `LogonCommand`-Verhalten unter
    `wsb start` sind noch nicht am echten System geprüft. Weicht das Format ab, startet der
    Pilot nicht bzw. stoppt nur neu erschienene Ids – er fällt nicht auf andere Wege zurück.
-   `wsb list` wird streng gelesen (leer = keine Sandbox, sonst genau eine Id je Zeile);
+   `wsb list` wird streng gelesen (leer = keine Sandbox, sonst je Zeile **nur** eine Id, ohne
+   weiteren Text);
    jedes andere Format gilt als „unbekannt“ – dann wird nichts gestartet bzw. der Lauf als
    `stop_failed` gemeldet und das Ergebnis nicht gelesen (Review WSB2). Ein unklarer Start
-   (keine/mehrere Ids, Id nicht gelistet) übergibt die Id-Momentaufnahme an `run_staged`, das
-   bis zu 60 s nach neuen Ids sucht, sie stoppt und den Stopp bestätigt; bleibt der Zustand
-   unklar, lautet das Ergebnis `stop_failed`. Gast-Fakten (Adapter, Grafik) zählen nur mit
+   (keine/mehrere Ids, Id nicht gelistet, Abbruch, Dekodierfehler) ändert nichts am
+   Aufräumen: `run_staged` nimmt vor jedem Start selbst eine Id-Momentaufnahme und stoppt danach
+   **immer** jede seither neue Id, bis erfolgreiche Abfragen 20 s lang keine mehr zeigen
+   (spät erscheinende Ids werden mit erfasst; bei unbekanntem Zustand wird die bekannte eigene
+   Id trotzdem gestoppt). Gelingt das nicht im Zeitfenster, lautet das Ergebnis `stop_failed`
+   (Review WSB3). Gast-Fakten (Adapter, Grafik) zählen nur mit
    ausdrücklichem Erfolgsdatensatz; der Kindprozess-Bericht nur mit Exitcode 0, als flaches,
    begrenztes JSON.
 8. Firewall: ein blockierter Canary-Listener allein beweist keine Netzsperre; deshalb zählt

@@ -29,6 +29,7 @@ Not wired into AIDO's runtime test selection yet; ``aido.sandbox.wsb_pilot`` dri
 
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import re
@@ -49,6 +50,7 @@ RESULT_FILE = "result.json"
 DONE_FILE = "done"
 RUN_ID = re.compile(r"^[a-z0-9][a-z0-9-]{1,62}$")
 GUID = re.compile(r"[0-9a-fA-F]{8}-(?:[0-9a-fA-F]{4}-){3}[0-9a-fA-F]{12}")
+GUID_LINE = re.compile(r"\s*\{?([0-9a-fA-F]{8}-(?:[0-9a-fA-F]{4}-){3}[0-9a-fA-F]{12})\}?\s*")
 STATUSES = frozenset({"passed", "failed", "timeout", "error"})
 PYTEST_ARGS = re.compile(r"^[A-Za-z0-9_.:=/\\-]{1,200}$")
 SANDBOX_PROCESSES = (
@@ -609,14 +611,20 @@ class WindowsSandboxLauncher:
     def _run(self, argv: list[str], timeout: float) -> subprocess.CompletedProcess[str]:
         try:
             return subprocess.run(  # noqa: S603 - fixed executables, argument list
-                argv, capture_output=True, text=True, timeout=timeout, check=False
+                argv,
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",  # undecodable output is data, never an exception
+                timeout=timeout,
+                check=False,
             )
-        except (OSError, subprocess.SubprocessError) as exc:
+        except (OSError, ValueError, subprocess.SubprocessError) as exc:
             raise LauncherError(f"{Path(argv[0]).name} failed: {type(exc).__name__}") from exc
 
     def ids(self) -> set[str]:
-        """Running sandbox ids. Empty output = none; every other line must carry exactly
-        one id - any other format is unknown and raises (fail closed)."""
+        """Running sandbox ids. Empty output = none; every other line must consist of one
+        id and nothing else - any other format is unknown and raises (fail closed, WSB3)."""
         if self.wsb is None:
             raise LauncherError("wsb.exe is not available")
         done = self._run([str(self.wsb), "list"], 120)
@@ -626,10 +634,10 @@ class WindowsSandboxLauncher:
         for line in done.stdout.splitlines():
             if not line.strip():
                 continue
-            ids = GUID.findall(line)
-            if len(ids) != 1:
+            match = GUID_LINE.fullmatch(line)
+            if match is None:
                 raise LauncherError("unrecognised wsb list output")
-            found.add(ids[0].lower())
+            found.add(match.group(1).lower())
         return found
 
     def _processes(self) -> bool:
@@ -671,6 +679,9 @@ class WindowsSandboxLauncher:
 
 
 # --- one run -------------------------------------------------------------------------------
+
+
+RECONCILE_QUIET = 20.0  # seconds without any of our ids before "stopped" is believed
 
 
 @dataclass
@@ -721,30 +732,50 @@ def _running(launcher: Launcher, handle: str, run: SandboxRun) -> bool | None:
         return None
 
 
-def _owned_after_unclear_start(
+def _reconcile(
     launcher: Launcher,
     before: set[str],
     settings: WsbSettings,
     clock: Callable[[], float],
     sleep: Callable[[float], None],
     run: SandboxRun,
-) -> tuple[list[str], bool]:
-    """(our ids, resolved). Watches for new ids for a while: a sandbox still starting may
-    appear late. Resolved only if every query succeeded; unknown state is never "none"."""
-    end = clock() + min(60.0, settings.stop_timeout)
-    failed = False
-    while True:
+    known: set[str] | None = None,
+) -> bool:
+    """Stop every sandbox that appeared since ``before`` until successful queries show none
+    for a quiet window (late, staggered ids are caught too). True only then (review WSB3).
+
+    ``before`` is empty in practice: nothing is started while any sandbox runs."""
+    end = clock() + max(settings.stop_timeout, RECONCILE_QUIET + 10.0)
+    quiet_since: float | None = None
+    stopped: set[str] = set()
+    owned = set(known or ())
+    while clock() < end:
         try:
             new = launcher.ids() - before
-            failed = False
         except (LauncherError, OSError, subprocess.SubprocessError) as exc:
-            run.events.append(f"ownership query failed: {type(exc).__name__}")
-            new, failed = set(), True
-        if new:
-            return sorted(new), True
-        if clock() >= end:
-            return [], not failed
+            run.events.append(f"status query failed: {type(exc).__name__}")
+            quiet_since = None
+            for handle in sorted(owned):  # state unknown: stop what we know is ours anyway
+                with contextlib.suppress(LauncherError, OSError, subprocess.SubprocessError):
+                    launcher.stop(handle)
+            sleep(settings.poll_interval)
+            continue
+        owned |= new
+        if not new:
+            quiet_since = clock() if quiet_since is None else quiet_since
+            if clock() - quiet_since >= RECONCILE_QUIET:
+                run.events.append(f"stopped and verified: {sorted(stopped) or 'none'}")
+                return True
+        else:
+            quiet_since = None
+            for handle in sorted(new):
+                try:
+                    launcher.stop(handle)
+                    stopped.add(handle)
+                except (LauncherError, OSError, subprocess.SubprocessError) as exc:
+                    run.events.append(f"stop error {type(exc).__name__}")
         sleep(settings.poll_interval)
+    return False
 
 
 def run_staged(
@@ -775,21 +806,18 @@ def run_staged(
     except (WsbError, OSError) as exc:
         run.status, run.problem = "refused", str(exc)[:400]
         return run
+    try:
+        before = launcher.ids()
+    except (LauncherError, OSError, subprocess.SubprocessError) as exc:
+        run.status, run.problem = "busy", f"sandbox state unknown ({exc}); nothing started"
+        return run
     started = clock()
     deadline = started + settings.test_timeout + settings.start_timeout
     handle: str | None = None
-    owned: list[str] = []
-    resolved = True
+    attempted = False
     try:
-        try:
-            handle = launcher.start(staged)
-        except StartUnclear as exc:
-            run.events.append(f"unclear start: {exc}")
-            owned, resolved = _owned_after_unclear_start(
-                launcher, exc.before, settings, clock, sleep, run
-            )
-            raise
-        owned = [handle]
+        attempted = True  # from here on, cleanup reconciles whatever may have started
+        handle = launcher.start(staged)
         run.events.append(f"started {handle}")
         while True:
             free = free_mb()
@@ -816,13 +844,17 @@ def run_staged(
                 run.status, run.problem = "invalid_result", "sandbox ended without a result"
                 break
             sleep(settings.poll_interval)
-    except (WsbError, LauncherError, OSError, subprocess.SubprocessError) as exc:
-        run.status, run.problem = "launch_error", str(exc)[:400]
+    except Exception as exc:  # noqa: BLE001 - any start/watch failure: reported, then cleanup
+        run.status, run.problem = "launch_error", f"{type(exc).__name__}: {exc}"[:400]
     finally:
-        results = [_stop(launcher, own, settings, clock, sleep, run) for own in owned]
-        run.stopped = resolved and all(results)
+        # Also on KeyboardInterrupt: stop whatever appeared since the snapshot, then verify.
+        if attempted:
+            if handle is not None:
+                _grace(launcher, handle, settings, clock, sleep, run)
+            known = {handle} if handle is not None else set()
+            run.stopped = _reconcile(launcher, before, settings, clock, sleep, run, known)
         run.seconds = round(clock() - started, 1)
-    if not run.stopped:
+    if attempted and not run.stopped:
         run.events.append("WARNING: sandbox not verified as stopped (or ownership unknown)")
         run.status, run.problem = "stop_failed", "sandbox may still run; result not read"
         return run
@@ -837,27 +869,15 @@ def run_staged(
     return run
 
 
-def _stop(
+def _grace(
     launcher: Launcher,
     handle: str,
     settings: WsbSettings,
     clock: Callable[[], float],
     sleep: Callable[[float], None],
     run: SandboxRun,
-) -> bool:
-    """Stop our sandbox; True only after a successful query reports it gone."""
-    end = clock() + settings.stop_timeout
-    # Give a guest that is shutting itself down a short moment, then stop it in any case.
+) -> None:
+    """Give a guest that is shutting itself down a short moment before stopping it."""
     grace = clock() + min(20.0, settings.stop_timeout / 3)
     while clock() < grace and _running(launcher, handle, run) is True:
         sleep(settings.poll_interval)
-    while clock() < end:
-        if _running(launcher, handle, run) is False:
-            run.events.append("stopped")
-            return True
-        try:
-            launcher.stop(handle)
-        except (LauncherError, OSError, subprocess.SubprocessError) as exc:
-            run.events.append(f"stop error {type(exc).__name__}")
-        sleep(settings.poll_interval)
-    return _running(launcher, handle, run) is False

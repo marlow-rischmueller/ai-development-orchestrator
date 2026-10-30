@@ -245,6 +245,9 @@ class FakeLauncher:
     def any_running(self) -> bool:
         return self.busy
 
+    def ids(self) -> set[str]:
+        return {"fake"} if self.alive else set()
+
     def start(self, staged: StagedRun) -> str:
         self.alive, self.staged = True, staged
         return "fake"
@@ -528,11 +531,88 @@ def test_ambiguous_start_owns_only_the_new_sandbox(root, project) -> None:
     assert caught.value.before == {foreign}
     clock = Clock()
     run = wsb.SandboxRun("r1", "launch_error")
-    owned, resolved = wsb._owned_after_unclear_start(
-        launcher, caught.value.before, SETTINGS, clock, clock.sleep, run
+    assert wsb._reconcile(launcher, caught.value.before, SETTINGS, clock, clock.sleep, run)
+    assert launcher.stops == ["22222222-2222-2222-2222-222222222222"]
+    assert launcher.vms == {foreign}
+
+
+def test_staggered_ids_after_an_unclear_start_are_all_stopped(root, project) -> None:
+    launcher = _ScriptedWsb(start_reports_id=False)
+    late = "33333333-3333-3333-3333-333333333333"
+    state = {"started": False, "added": False}
+    original = launcher._run
+
+    def staggered(argv, timeout):
+        if argv[1] == "start":
+            state["started"] = True
+        elif argv[1] == "list" and state["started"] and not launcher.vms and not state["added"]:
+            state["added"] = True
+            launcher.vms.add(late)  # a second instance becomes visible only later
+        return original(argv, timeout)
+
+    launcher._run = staggered  # type: ignore[method-assign]
+    clock = Clock()
+    run = wsb.run_staged(
+        _staged(root, project),
+        launcher=launcher,
+        settings=SETTINGS,
+        clock=clock,
+        sleep=clock.sleep,
+        free_mb=lambda: 8000,
     )
-    assert owned == ["22222222-2222-2222-2222-222222222222"] and resolved
-    assert launcher.stops == [] and foreign in launcher.vms
+    assert run.stopped and not launcher.vms and late in launcher.stops
+
+
+@pytest.mark.parametrize(
+    "listing",
+    [
+        "ERROR: could not query instance 22222222-2222-2222-2222-222222222222",
+        "22222222-2222-2222-2222-222222222222 (stopping)",
+        "Id: 22222222-2222-2222-2222-222222222222",
+    ],
+)
+def test_list_lines_with_extra_text_are_unknown(listing: str) -> None:
+    with pytest.raises(wsb.LauncherError):
+        _ScriptedWsb(list_text=listing).ids()
+
+
+@pytest.mark.parametrize("failure", [KeyboardInterrupt, UnicodeDecodeError])
+def test_interrupted_or_undecodable_start_is_still_cleaned_up(root, project, failure) -> None:
+    launcher = _ScriptedWsb()
+    original = launcher._run
+
+    def start_then_fail(argv, timeout):
+        done = original(argv, timeout)
+        if argv[1] == "start":
+            if failure is UnicodeDecodeError:
+                raise UnicodeDecodeError("utf-8", b"\xff", 0, 1, "bad")
+            raise KeyboardInterrupt
+        return done
+
+    launcher._run = start_then_fail  # type: ignore[method-assign]
+    clock = Clock()
+    staged = _staged(root, project)
+    if failure is KeyboardInterrupt:
+        with pytest.raises(KeyboardInterrupt):
+            wsb.run_staged(
+                staged,
+                launcher=launcher,
+                settings=SETTINGS,
+                clock=clock,
+                sleep=clock.sleep,
+                free_mb=lambda: 8000,
+            )
+    else:
+        run = wsb.run_staged(
+            staged,
+            launcher=launcher,
+            settings=SETTINGS,
+            clock=clock,
+            sleep=clock.sleep,
+            free_mb=lambda: 8000,
+        )
+        assert run.status == "launch_error" and run.stopped
+    assert not launcher.vms and launcher.stops
 
 
 def test_without_wsb_exe_the_launcher_is_unavailable(tmp_path: Path, monkeypatch) -> None:
