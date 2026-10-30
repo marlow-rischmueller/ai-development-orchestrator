@@ -55,6 +55,46 @@ def test_a_partial_solution_is_not_a_pass() -> None:
     assert not result["passed"] and 0.5 < result["hidden_pass_ratio"] < 1.0
 
 
+EVENT_SQL = "sql = f\"SELECT * FROM events WHERE {' AND '.join(clauses)} ORDER BY id LIMIT ?\""
+EVENT_FETCH = "return conn.execute(sql, (*params, limit)).fetchall()"
+
+
+@pytest.mark.parametrize(
+    ("old", "new", "passes"),
+    [
+        # Correct alternatives the database check must accept (review W5).
+        (EVENT_SQL, EVENT_SQL.replace("FROM events", "FROM /* event feed */ main . events"), True),
+        (EVENT_SQL, EVENT_SQL.replace("FROM events", "FROM (main.events)"), True),
+        (EVENT_SQL, EVENT_SQL.replace("FROM events", "FROM [events]"), True),
+        # Plausible wrong ones: limit in Python, or everything loaded and filtered in Python.
+        (
+            EVENT_FETCH,
+            "return conn.execute(sql[: -len(' LIMIT ?')], params).fetchall()[:limit]",
+            False,
+        ),
+        (
+            EVENT_FETCH,
+            "rows = conn.execute('SELECT * FROM events ORDER BY id').fetchall()\n"
+            "    return [r for r in rows if r['id'] > since and (kind is None or r['kind'] == kind"
+            " or (kind.endswith(':') and r['kind'].startswith(kind)))][:limit]",
+            False,
+        ),
+    ],
+)
+def test_event_feed_database_check_judges_behaviour_not_sql_text(
+    old: str, new: str, passes: bool
+) -> None:
+    task = TASKS["W2-M5-event-feed"]
+    answer = json.loads(workerv2.reference_answer(task))
+    edit = next(e for e in answer["edits"] if e["path"] == "taskhub/store.py")
+    assert old in edit["content"]
+    edit["content"] = edit["content"].replace(old, new)
+    result = score_worker(task, json.dumps(answer), runner=TrustedHostRunner())
+    assert result["passed"] is passes, result["hidden_tests"]
+    if not passes:
+        assert result["hidden_pass_ratio"] > 0.8  # only the database check fails
+
+
 def test_edits_outside_the_project_are_rejected() -> None:
     task = TASKS["W2-E3-backoff-bug"]
     answer = {

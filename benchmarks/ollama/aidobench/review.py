@@ -171,6 +171,14 @@ def _evaluation(runner: Runner, evaluator: str, code: str | None) -> float | Non
     return valid_evaluation(data, evaluator, code)
 
 
+def _objective_gate(row: dict[str, Any], role: str) -> bool:
+    """Reviewer cases: the keyword-independent structural gate (both content ratings are
+    required next to it); older verdicts without it fall back to the keyword result."""
+    if role == "reviewer" and row.get("structural_ok") is not None:
+        return bool(row["structural_ok"])
+    return bool(row["passed"])
+
+
 def aido_profile(metrics: Any) -> str | None:
     """The AIDO profile a case's options correspond to (only exact matches; else None).
 
@@ -220,6 +228,7 @@ def export(runner: Runner) -> dict[str, Any]:
                 "task": task_id,
                 "status": verdict.get("status"),
                 "passed": verdict.get("passed"),
+                "structural_ok": verdict.get("structural_ok"),
                 "wall": verdict.get("wall_seconds"),
                 "claude": _evaluation(runner, "claude", code),
                 "codex": _evaluation(runner, "codex", code),
@@ -243,7 +252,8 @@ def export(runner: Runner) -> dict[str, Any]:
             status = "NEEDS_HUMAN_REVIEW"
         elif complete and claude and codex:
             good = all(
-                r["passed"] and r["claude"] >= SUCCESS and r["codex"] >= SUCCESS for r in scored
+                _objective_gate(r, role) and r["claude"] >= SUCCESS and r["codex"] >= SUCCESS
+                for r in scored
             )
             status = "PASS" if good else "FAIL"
         else:

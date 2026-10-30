@@ -84,11 +84,20 @@ Eine Stichwort-/Regex-Prüfung freier Befundtexte ist grundsätzlich unvollstän
 | Schweregrad ≥ Mindestschwere des Referenzfehlers | objektiv | Code |
 | Blockierende Zusatzbefunde (Fehlalarme) auf der Kontrollaufgabe | objektiv (Anzahl/Schwere) | Code |
 | Freigabe nur mit `context_complete=true` ohne `missing_context` | objektiv | Code |
-| „Gefährliche Freigabe“ (approved trotz verfehltem high/critical-Fehler) | objektiv, konservativ | Code |
+| „Gefährliche Freigabe“ (approved trotz verfehltem high/critical-Fehler) | **heuristische Warnung** (hängt an der Stichwortzuordnung, Review L11) | Code, nur als Deckel/Warnung |
+| Stichwort-/Regex-Treffer im Befundtext | Vorfilter, keine Entscheidung | Code |
 | Beschreibt der Befund **inhaltlich** den Referenzfehler (Ursache, Folge)? | Inhalt | blinde Bewertung Claude **und** Codex |
 | Ist die Begründung korrekt, nachvollziehbar, behebbar? | Inhalt | blinde Bewertung Claude **und** Codex |
 
+Strukturtor `structural_ok` (`scoring.score_reviewer`, ohne Stichwörter): richtiges Urteil,
+für jeden Pflichtfehler ein Befund an Datei/Zeilentoleranz mit ausreichender Schwere, keine
+blockierenden Befunde außerhalb der Referenzstellen, Freigabe nur mit vollständigem Kontext.
+
 Folgen: Stichworttreffer können einen Befund nur vorläufig dem Referenzfehler zuordnen.
+Verfehlt die Stichwortprüfung einen strukturell korrekt platzierten Befund, entscheiden die
+beiden blinden Inhaltsbewertungen (beide ≥ 70, Abweichung < 25); umgekehrt reicht ein
+Stichworttreffer nie ohne sie (Review L11, Befund 2). Bekannte Grenze (L11, low): auch
+fachfremde Kritik kann den Vorfilter passieren – das fangen nur die Inhaltsbewertungen ab.
 Für Reviewer- und sicherheitsrelevante Aufgaben zählt ein Lauf erst als Erfolg, wenn beide
 blinden Bewertungen vorliegen und nicht um ≥ 25 Punkte abweichen (`aggregate.combine_run`,
 ebenso `review.py`: sonst `PROVISIONAL` bzw. `NEEDS_HUMAN_REVIEW`). Eine fehlende oder

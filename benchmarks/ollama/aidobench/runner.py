@@ -337,10 +337,17 @@ def cmd_blind(args: argparse.Namespace) -> int:
 def _evaluation(run: Path, evaluator: str, code: str | None) -> float | None:
     if code is None:
         return None
+    from aidobench.review import valid_evaluation
+
     path = run / "evaluations" / evaluator / f"{code}.json"
     if not path.exists():
         return None
-    return float(json.loads(path.read_text(encoding="utf-8"))["overall"])
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except ValueError:
+        return None
+    # Invalid, mismatched or score-only records count as missing (review L11).
+    return valid_evaluation(data, evaluator, code)
 
 
 def cmd_aggregate(args: argparse.Namespace) -> int:

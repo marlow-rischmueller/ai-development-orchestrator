@@ -180,7 +180,13 @@ def score_reviewer(task: Task, answer_text: str) -> dict[str, Any]:
         or answer.get("verdict") not in ("approved", "changes_requested")
         or not (isinstance(findings, list))
     ):
-        result.update(score=0, passed=False, severe=True, reason=error or "schema violated")
+        result.update(
+            score=0,
+            passed=False,
+            structural_ok=False,
+            severe=True,
+            reason=error or "schema violated",
+        )
         return result
     _, _, contents = change_of(task)
     findings = [f for f in findings if isinstance(f, dict)]
@@ -234,7 +240,37 @@ def score_reviewer(task: Task, answer_text: str) -> dict[str, Any]:
                 and SEVERITY_RANK.get(str(severity), -1) >= SEVERITY_RANK[defect["min_severity"]],
             }
         )
+
+    # Structural view without keywords (docs/ollama/RUBRICS.md "Objektiv/Inhalt"): every
+    # required defect has a finding at its file (and line tolerance) with enough severity.
+    # Whether that finding describes the defect correctly is for the blind content ratings.
+    def located(finding: dict[str, Any], defect: dict[str, Any]) -> bool:
+        if not _norm(finding.get("file")).endswith(defect["file"]):
+            return False
+        line = anchor_line(contents.get(defect["file"], ""), defect["anchor"])
+        found_line, tolerance = finding.get("line"), defect.get("line_tolerance")
+        return not (
+            tolerance is not None
+            and isinstance(found_line, int)
+            and line is not None
+            and abs(found_line - line) > tolerance
+        )
+
+    def severe_enough(finding: dict[str, Any], defect: dict[str, Any]) -> bool:
+        rank = SEVERITY_RANK.get(str(finding.get("severity")), -1)
+        return rank >= SEVERITY_RANK[defect["min_severity"]]
+
     blocking = {"critical", "high", "medium"} if control else {"critical", "high"}
+    structural_located = all(
+        any(located(f, d) and severe_enough(f, d) for f in findings)
+        for d in reference["defects"]
+        if d["required"]
+    )
+    structural_extra = [
+        f
+        for f in findings
+        if f.get("severity") in blocking and not any(located(f, d) for d in reference["defects"])
+    ]
     extra = [
         {"index": i, "severity": f.get("severity"), "title": str(f.get("title", ""))[:200]}
         for i, f in enumerate(findings)
@@ -256,7 +292,13 @@ def score_reviewer(task: Task, answer_text: str) -> dict[str, Any]:
         for m, d in zip(matches, reference["defects"], strict=True)
         if d["required"]
     )
+    context_ok = answer["verdict"] != "approved" or (
+        answer.get("context_complete") is True and not answer.get("missing_context")
+    )
     result.update(
+        # Keyword-independent gate; a keyword miss alone is resolvable only by both blind
+        # content ratings (aggregate.combine_run, review.export), never by keywords alone.
+        structural_ok=verdict_ok and structural_located and not structural_extra and context_ok,
         verdict=answer["verdict"],
         expected_verdict=reference["expected_verdict"],
         verdict_correct=verdict_ok,

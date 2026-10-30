@@ -75,14 +75,21 @@ def combine_run(run: dict[str, Any]) -> dict[str, Any]:
     content_ok = not content_required or not (incomplete or diverging)
     if not content_ok:
         flags.append("inhaltliche Bewertung erforderlich – zählt nicht als Erfolg")
+    gate = bool(objective.get("passed"))
+    if run["role"] == "reviewer" and objective.get("structural_ok") is not None:
+        # Whether a located finding describes the defect is content: a keyword miss is
+        # resolved by both blind ratings (each >= SUCCESS_Q), never by keywords alone.
+        gate = bool(objective["structural_ok"]) and (
+            gate
+            or (content_ok and min(ratings["claude"] or 0.0, ratings["codex"] or 0.0) >= SUCCESS_Q)
+        )
+        if gate and not objective.get("passed"):
+            flags.append("Stichwortprüfung verfehlt – Erfolg durch beide Inhaltsbewertungen")
     if run.get("error"):
         flags.append(f"Fehler: {run['error']}")
     return {
         "quality": round(quality, 1),
-        "success": bool(objective.get("passed"))
-        and not severe
-        and content_ok
-        and quality >= SUCCESS_Q,
+        "success": gate and not severe and content_ok and quality >= SUCCESS_Q,
         "severe": severe,
         "flags": flags,
     }

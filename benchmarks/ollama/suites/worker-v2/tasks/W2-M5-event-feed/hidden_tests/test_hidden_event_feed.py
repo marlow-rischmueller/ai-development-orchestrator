@@ -64,25 +64,41 @@ def test_new_events_appear_after_the_last_position(store):
 
 
 def test_the_selection_happens_in_the_database(store, monkeypatch):
+    # Behaviour, not SQL text: SQLite's authorizer reports every read of the events table
+    # (whatever the query looks like), and a wrapped row factory counts the rows handed to
+    # Python. A bounded query hands over a few rows; loading all events, or filtering and
+    # limiting in Python, hands over hundreds.
     import sqlite3
 
-    import re
-
-    statements = []
+    for n in range(150):
+        create_task(store, {"id": f"bulk{n}", "title": "Bulk"})
+        store.transition(f"bulk{n}", Status.QUEUED, Status.CANCELLED)
+    tables, rows = set(), []
     original = Store._connect
 
     def traced(self):
         conn = original(self)
-        conn.set_trace_callback(statements.append)
+
+        def authorizer(action, arg1, arg2, dbname, source):
+            if action == sqlite3.SQLITE_READ and arg1:
+                tables.add(arg1.lower())
+            return sqlite3.SQLITE_OK
+
+        conn.set_authorizer(authorizer)
+        inner = conn.row_factory
+
+        def counting(cursor, row):
+            rows.append(1)
+            return inner(cursor, row) if inner else row
+
+        conn.row_factory = counting
         return conn
 
     monkeypatch.setattr(Store, "_connect", traced)
     code, body = list_events(store, since=1, kind="status:", limit=1)
     assert code == 200 and len(body["events"]) == 1
-    plain = [re.sub(r'["`\[\]]', "", s).lower() for s in statements]
-    reads = [s for s in plain if re.search(r"from\s+(\w+\s*\.\s*)?events\b", s)]
-    assert reads, "events were not read through Store._connect()"
-    assert all(re.search(r"\bwhere\b", s) and re.search(r"\blimit\b", s) for s in reads), reads
+    assert "events" in tables, "events were not read through Store._connect()"
+    assert len(rows) <= 5, f"{len(rows)} event rows were loaded for limit=1"
 
 
 @pytest.mark.parametrize(

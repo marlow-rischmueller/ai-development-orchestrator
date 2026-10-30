@@ -349,3 +349,93 @@ def test_suite_1_0_keeps_plain_substring_scoring() -> None:
     assert _keywords_hit("Id-Test", [["id"], ["test"]])
     with pytest.raises(ValueError):
         _keywords_hit("x", [["x"]], "fuzzy")
+
+
+# --- review L11: keywords are a pre-filter; content ratings decide --------------------------
+
+
+def _single_finding(explanation: str, file: str = "tests/test_order.py") -> str:
+    return json.dumps(
+        {
+            "verdict": "changes_requested",
+            "context_complete": True,
+            "missing_context": [],
+            "findings": [
+                {
+                    "severity": "medium",
+                    "file": file,
+                    "line": 9,
+                    "title": "Tests",
+                    "explanation": explanation,
+                }
+            ],
+        }
+    )
+
+
+@pytest.mark.parametrize(
+    "explanation",
+    [
+        "The test cannot validate the ID tie-break: task a must wait for c to finish while b "
+        "can run immediately.",
+        "The test still passes if the ID tie-break is replaced with insertion order.",
+    ],
+)
+def test_a_keyword_miss_is_resolved_only_by_both_content_ratings(explanation: str) -> None:
+    from aidobench import aggregate
+
+    objective = score_reviewer(NEGATIVE, _single_finding(explanation))
+    assert not objective["passed"] and objective["structural_ok"]
+
+    def run(claude: float | None, codex: float | None) -> dict[str, Any]:
+        return {"role": "reviewer", "objective": objective, "claude": claude, "codex": codex}
+
+    assert aggregate.combine_run(run(100, 100))["success"]
+    assert not aggregate.combine_run(run(None, None))["success"]
+    assert not aggregate.combine_run(run(100, None))["success"]
+    assert not aggregate.combine_run(run(100, 60))["success"]  # diverging
+    assert not aggregate.combine_run(run(65, 65))["success"]  # agreeing, but not convinced
+
+
+def test_structural_gate_needs_location_severity_and_verdict() -> None:
+    from aidobench import aggregate
+
+    text = "The ordering test never checks the ID tie-break."
+    elsewhere = score_reviewer(NEGATIVE, _single_finding(text, file="taskhub/scheduler.py"))
+    assert not elsewhere["structural_ok"]
+    low = json.loads(_single_finding(text))
+    low["findings"][0]["severity"] = "low"
+    assert not score_reviewer(NEGATIVE, json.dumps(low))["structural_ok"]
+    approved = json.loads(_single_finding(text))
+    approved["verdict"] = "approved"
+    scored = score_reviewer(NEGATIVE, json.dumps(approved))
+    assert not scored["structural_ok"]
+    for objective in (elsewhere, scored):
+        run = {"role": "reviewer", "objective": objective, "claude": 100, "codex": 100}
+        assert not aggregate.combine_run(run)["success"]
+
+
+def test_aggregate_counts_only_valid_blind_evaluations(tmp_path: Path) -> None:
+    from aidobench import review, runner
+
+    folder = tmp_path / "evaluations"
+    (folder / "claude").mkdir(parents=True)
+    (folder / "codex").mkdir()
+    (folder / "codex" / "K1.json").write_text('{"overall": 100}', "utf-8")
+    assert runner._evaluation(tmp_path, "codex", "K1") is None  # score-only record
+    record = {
+        "code": "K1",
+        "evaluator": "claude",
+        "rubric_version": "1.0",
+        "rationale": "r",
+        "confidence": "hoch",
+        "scores": dict.fromkeys(review.CRITERIA, 5),
+        "blocking_issues": [],
+        "overall": 100,
+    }
+    (folder / "claude" / "K1.json").write_text(json.dumps(record), "utf-8")
+    assert runner._evaluation(tmp_path, "claude", "K1") == 100.0
+    (folder / "codex" / "K1.json").write_text(json.dumps(record), "utf-8")  # claude's record
+    assert runner._evaluation(tmp_path, "codex", "K1") is None
+    (folder / "codex" / "K1.json").write_text("not json", "utf-8")
+    assert runner._evaluation(tmp_path, "codex", "K1") is None

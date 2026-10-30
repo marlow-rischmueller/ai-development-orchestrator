@@ -825,7 +825,9 @@ class Runner:
         truncated = not result.complete
         objective, diff = objective_of(task, result.content)
         if truncated:
-            objective.update(passed=False, truncated=True, reason="answer truncated")
+            objective.update(
+                passed=False, structural_ok=False, truncated=True, reason="answer truncated"
+            )
         self.store.put(f"{rel}/objective.json", dump(objective))
         if diff is not None:
             self.store.put(f"{rel}/diff.patch", diff)
@@ -833,6 +835,8 @@ class Runner:
         verdict.update(
             status="TRUNCATED" if truncated else ("PENDING_SANDBOX" if pending else "SCORED"),
             passed=None if pending else bool(objective.get("passed")),
+            # reviewer tasks: keyword-independent gate, see scoring.score_reviewer
+            structural_ok=None if pending else objective.get("structural_ok"),
             safety_critical=safety_critical(task, objective),
             wall_seconds=round(wall, 3),
             finished_at=_now(),
