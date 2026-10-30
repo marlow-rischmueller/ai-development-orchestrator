@@ -556,8 +556,18 @@ class LauncherError(RuntimeError):
     """A query or command of the launcher failed; the state is unknown."""
 
 
+class StartUnclear(LauncherError):
+    """``start`` may have created a sandbox without a usable id; ``before`` is the id
+    snapshot taken right before it, so every id appearing later is ours (review WSB2)."""
+
+    def __init__(self, message: str, before: set[str]) -> None:
+        super().__init__(message)
+        self.before = before
+
+
 class Launcher(Protocol):
     def available(self) -> bool: ...
+    def ids(self) -> set[str]: ...
     def any_running(self) -> bool: ...
     def start(self, staged: StagedRun) -> str: ...
     def running(self, handle: str) -> bool: ...
@@ -571,10 +581,12 @@ def _system32() -> Path:
 class WindowsSandboxLauncher:
     """``wsb.exe`` only: start returns an id, stop takes exactly that id.
 
-    Ownership: the ids listed before the start are recorded; if the start fails or its
-    output carries no id, every *new* id is ours and is stopped. Without ``wsb.exe`` the
-    launcher is unavailable - there is no fallback that could stop someone else's sandbox
-    (review WSB1)."""
+    Ownership: the ids listed before the start are recorded; if the start fails, its output
+    carries no single new id, or that id is not listed afterwards, ``StartUnclear`` hands the
+    snapshot to ``run_staged``, which treats every new id as ours and stops and verifies it.
+    ``wsb list`` output is parsed strictly; anything unrecognised is an error, never "no
+    sandbox" (review WSB2). Without ``wsb.exe`` the launcher is unavailable - there is no
+    fallback that could stop someone else's sandbox (review WSB1)."""
 
     def __init__(self, system32: Path | None = None) -> None:
         self.system32 = system32 or _system32()
@@ -602,13 +614,23 @@ class WindowsSandboxLauncher:
         except (OSError, subprocess.SubprocessError) as exc:
             raise LauncherError(f"{Path(argv[0]).name} failed: {type(exc).__name__}") from exc
 
-    def _ids(self) -> set[str]:
+    def ids(self) -> set[str]:
+        """Running sandbox ids. Empty output = none; every other line must carry exactly
+        one id - any other format is unknown and raises (fail closed)."""
         if self.wsb is None:
             raise LauncherError("wsb.exe is not available")
         done = self._run([str(self.wsb), "list"], 120)
         if done.returncode != 0:
             raise LauncherError(f"wsb list failed ({done.returncode})")
-        return {i.lower() for i in GUID.findall(done.stdout)}
+        found: set[str] = set()
+        for line in done.stdout.splitlines():
+            if not line.strip():
+                continue
+            ids = GUID.findall(line)
+            if len(ids) != 1:
+                raise LauncherError("unrecognised wsb list output")
+            found.add(ids[0].lower())
+        return found
 
     def _processes(self) -> bool:
         done = self._run([str(self.system32 / "tasklist.exe"), "/FO", "CSV", "/NH"], 60)
@@ -619,29 +641,28 @@ class WindowsSandboxLauncher:
 
     def any_running(self) -> bool:
         # Also sandboxes opened by hand (process check), not only those wsb.exe lists.
-        return bool(self._ids()) or self._processes()
+        return bool(self.ids()) or self._processes()
 
     def start(self, staged: StagedRun) -> str:
-        before = self._ids()
-        failure = ""
+        before = self.ids()
         try:
             done = self._run([str(self.wsb), "start", "--config", staged.config_xml], 300)
-            ids = [i.lower() for i in GUID.findall(done.stdout + done.stderr)]
-            if done.returncode == 0 and len(ids) == 1 and ids[0] not in before:
-                return ids[0]
-            failure = f"wsb start returned {done.returncode} with {len(ids)} ids"
         except LauncherError as exc:
-            failure = str(exc)
-        # Unclear outcome: whatever appeared since our snapshot is ours - stop it.
+            raise StartUnclear(str(exc), before) from exc
+        ids = {i.lower() for i in GUID.findall(done.stdout + done.stderr)}
+        if done.returncode != 0 or len(ids) != 1 or ids & before:
+            raise StartUnclear(f"wsb start returned {done.returncode} with {len(ids)} ids", before)
+        handle = ids.pop()
         try:
-            for new in self._ids() - before:
-                self._run([str(self.wsb), "stop", "--id", new], 120)
+            listed = handle in self.ids()
         except LauncherError as exc:
-            failure += f"; cleanup query failed: {exc}"
-        raise LauncherError(failure)
+            raise StartUnclear(f"start not confirmed: {exc}", before) from exc
+        if not listed:
+            raise StartUnclear("started id is not listed", before)
+        return handle
 
     def running(self, handle: str) -> bool:
-        return handle.lower() in self._ids()
+        return handle.lower() in self.ids()
 
     def stop(self, handle: str) -> None:
         if self.wsb is None:
@@ -700,6 +721,32 @@ def _running(launcher: Launcher, handle: str, run: SandboxRun) -> bool | None:
         return None
 
 
+def _owned_after_unclear_start(
+    launcher: Launcher,
+    before: set[str],
+    settings: WsbSettings,
+    clock: Callable[[], float],
+    sleep: Callable[[float], None],
+    run: SandboxRun,
+) -> tuple[list[str], bool]:
+    """(our ids, resolved). Watches for new ids for a while: a sandbox still starting may
+    appear late. Resolved only if every query succeeded; unknown state is never "none"."""
+    end = clock() + min(60.0, settings.stop_timeout)
+    failed = False
+    while True:
+        try:
+            new = launcher.ids() - before
+            failed = False
+        except (LauncherError, OSError, subprocess.SubprocessError) as exc:
+            run.events.append(f"ownership query failed: {type(exc).__name__}")
+            new, failed = set(), True
+        if new:
+            return sorted(new), True
+        if clock() >= end:
+            return [], not failed
+        sleep(settings.poll_interval)
+
+
 def run_staged(
     staged: StagedRun,
     *,
@@ -731,8 +778,18 @@ def run_staged(
     started = clock()
     deadline = started + settings.test_timeout + settings.start_timeout
     handle: str | None = None
+    owned: list[str] = []
+    resolved = True
     try:
-        handle = launcher.start(staged)
+        try:
+            handle = launcher.start(staged)
+        except StartUnclear as exc:
+            run.events.append(f"unclear start: {exc}")
+            owned, resolved = _owned_after_unclear_start(
+                launcher, exc.before, settings, clock, sleep, run
+            )
+            raise
+        owned = [handle]
         run.events.append(f"started {handle}")
         while True:
             free = free_mb()
@@ -762,12 +819,12 @@ def run_staged(
     except (WsbError, LauncherError, OSError, subprocess.SubprocessError) as exc:
         run.status, run.problem = "launch_error", str(exc)[:400]
     finally:
-        if handle is not None:
-            run.stopped = _stop(launcher, handle, settings, clock, sleep, run)
+        results = [_stop(launcher, own, settings, clock, sleep, run) for own in owned]
+        run.stopped = resolved and all(results)
         run.seconds = round(clock() - started, 1)
-    if handle is not None and not run.stopped:
-        run.events.append("WARNING: sandbox did not stop within the stop timeout")
-        run.status, run.problem = "stop_failed", "sandbox still running; result not read"
+    if not run.stopped:
+        run.events.append("WARNING: sandbox not verified as stopped (or ownership unknown)")
+        run.status, run.problem = "stop_failed", "sandbox may still run; result not read"
         return run
     if run.status == "completed":
         guest, problem = read_guest_result(

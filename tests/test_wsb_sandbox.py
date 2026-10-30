@@ -358,7 +358,7 @@ def test_busy_or_missing_sandbox_is_never_touched(root, project) -> None:
 
 def test_a_sandbox_that_will_not_stop_is_reported(root, project) -> None:
     run = _run(_staged(root, project), FakeLauncher(_finish(GOOD), sticky=True))
-    assert not run.stopped and any("did not stop" in e for e in run.events)
+    assert not run.stopped and any("not verified as stopped" in e for e in run.events)
 
 
 def test_guest_runner_is_standard_library_only() -> None:
@@ -519,39 +519,20 @@ def test_unknown_state_still_stops_and_unverified_stop_withholds_the_result(root
     assert sticky.status == "stop_failed" and sticky.guest is None
 
 
-class _FakeWsb(wsb.WindowsSandboxLauncher):
-    """``wsb.exe`` simulated: ``start`` creates a VM but reports no id."""
-
-    def __init__(self) -> None:
-        super().__init__()
-        self.ids: set[str] = {"11111111-1111-1111-1111-111111111111"}  # someone else's
-        self.stopped: list[str] = []
-
-    @property
-    def wsb(self) -> Path:
-        return Path("C:/fake/wsb.exe")
-
-    def _run(self, argv, timeout):
-        import subprocess as sp
-
-        if argv[1] == "list":
-            return sp.CompletedProcess(argv, 0, "\n".join(self.ids), "")
-        if argv[1] == "start":
-            self.ids.add("22222222-2222-2222-2222-222222222222")
-            return sp.CompletedProcess(argv, 0, "started", "")
-        if argv[1] == "stop":
-            self.stopped.append(argv[3])
-            self.ids.discard(argv[3])
-            return sp.CompletedProcess(argv, 0, "", "")
-        raise AssertionError(argv)
-
-
-def test_ambiguous_start_stops_only_the_new_sandbox(root, project) -> None:
-    launcher = _FakeWsb()
-    with pytest.raises(wsb.LauncherError):
+def test_ambiguous_start_owns_only_the_new_sandbox(root, project) -> None:
+    launcher = _ScriptedWsb(start_reports_id=False)
+    foreign = "11111111-1111-1111-1111-111111111111"
+    launcher.vms.add(foreign)  # someone else's sandbox, already running
+    with pytest.raises(wsb.StartUnclear) as caught:
         launcher.start(_staged(root, project))
-    assert launcher.stopped == ["22222222-2222-2222-2222-222222222222"]
-    assert "11111111-1111-1111-1111-111111111111" in launcher.ids
+    assert caught.value.before == {foreign}
+    clock = Clock()
+    run = wsb.SandboxRun("r1", "launch_error")
+    owned, resolved = wsb._owned_after_unclear_start(
+        launcher, caught.value.before, SETTINGS, clock, clock.sleep, run
+    )
+    assert owned == ["22222222-2222-2222-2222-222222222222"] and resolved
+    assert launcher.stops == [] and foreign in launcher.vms
 
 
 def test_without_wsb_exe_the_launcher_is_unavailable(tmp_path: Path, monkeypatch) -> None:
@@ -638,3 +619,168 @@ def test_pilot_refuses_an_empty_case_selection(root) -> None:
 
     with pytest.raises(WsbError):
         wsb_pilot.pilot(root, [])
+
+
+# --- review WSB2 regressions ---------------------------------------------------------------
+
+
+class _ScriptedWsb(wsb.WindowsSandboxLauncher):
+    """``wsb.exe`` simulated with scripted ``list`` outputs and VM state."""
+
+    def __init__(self, *, start_reports_id: bool = True, list_text=None, stop_works=True):
+        super().__init__()
+        self.vms: set[str] = set()
+        self.start_reports_id = start_reports_id
+        self.list_text = list_text
+        self.stop_works = stop_works
+        self.stops: list[str] = []
+        self.fail_lists = 0
+
+    @property
+    def wsb(self) -> Path:
+        return Path("C:/fake/wsb.exe")
+
+    def _processes(self) -> bool:
+        return False
+
+    def _run(self, argv, timeout):
+        import subprocess as sp
+
+        if argv[1] == "list":
+            if self.fail_lists:
+                self.fail_lists -= 1
+                return sp.CompletedProcess(argv, 1, "", "error")
+            text = self.list_text if self.list_text is not None else "\n".join(self.vms)
+            return sp.CompletedProcess(argv, 0, text, "")
+        if argv[1] == "start":
+            new = "22222222-2222-2222-2222-222222222222"
+            self.vms.add(new)
+            return sp.CompletedProcess(argv, 0, new if self.start_reports_id else "ok", "")
+        if argv[1] == "stop":
+            self.stops.append(argv[3])
+            if self.stop_works:
+                self.vms.discard(argv[3])
+            return sp.CompletedProcess(argv, 0, "", "")
+        raise AssertionError(argv)
+
+
+def test_unrecognised_list_output_is_never_read_as_no_sandbox() -> None:
+    launcher = _ScriptedWsb(list_text="unrecognized listing format")
+    with pytest.raises(wsb.LauncherError):
+        launcher.ids()
+    with pytest.raises(wsb.LauncherError):
+        launcher.running("22222222-2222-2222-2222-222222222222")
+    assert _ScriptedWsb(list_text="").ids() == set()
+
+
+def test_unrecognised_list_output_means_stop_failed_not_stopped(root, project) -> None:
+    launcher = _ScriptedWsb()
+    real_start = launcher.start
+
+    def start(staged):
+        handle = real_start(staged)
+        launcher.list_text = "garbled"  # from now on every status query is unknown
+        return handle
+
+    launcher.start = start  # type: ignore[method-assign]
+    clock = Clock()
+    run = wsb.run_staged(
+        _staged(root, project),
+        launcher=launcher,
+        settings=SETTINGS,
+        clock=clock,
+        sleep=clock.sleep,
+        free_mb=lambda: 8000,
+    )
+    assert run.status == "stop_failed" and not run.stopped and run.guest is None
+    assert launcher.stops  # the stop was still attempted
+
+
+def test_unclear_start_stops_and_verifies_the_new_sandbox(root, project) -> None:
+    launcher = _ScriptedWsb(start_reports_id=False)
+    clock = Clock()
+    run = wsb.run_staged(
+        _staged(root, project),
+        launcher=launcher,
+        settings=SETTINGS,
+        clock=clock,
+        sleep=clock.sleep,
+        free_mb=lambda: 8000,
+    )
+    assert run.status == "launch_error" and run.stopped
+    assert launcher.stops and not launcher.vms
+
+
+def test_unclear_start_with_failing_stop_or_queries_is_reported(root, project) -> None:
+    stuck = _ScriptedWsb(start_reports_id=False, stop_works=False)
+    clock = Clock()
+    run = wsb.run_staged(
+        _staged(root, project),
+        launcher=stuck,
+        settings=SETTINGS,
+        clock=clock,
+        sleep=clock.sleep,
+        free_mb=lambda: 8000,
+    )
+    assert run.status == "stop_failed" and not run.stopped and stuck.stops
+
+    blind = _ScriptedWsb(start_reports_id=False)
+    original = blind._run
+
+    def start_then_blind(argv, timeout):
+        done = original(argv, timeout)
+        if argv[1] == "start":
+            blind.fail_lists = 10_000
+        return done
+
+    blind._run = start_then_blind  # type: ignore[method-assign]
+    clock = Clock()
+    run = wsb.run_staged(
+        _staged(root, project, "r2"),
+        launcher=blind,
+        settings=SETTINGS,
+        clock=clock,
+        sleep=clock.sleep,
+        free_mb=lambda: 8000,
+    )
+    assert run.status == "stop_failed" and not run.stopped
+
+
+def test_child_report_must_be_a_successful_flat_report() -> None:
+    from aido.sandbox import wsb_pilot
+
+    spec = wsb_pilot.probe_spec("t" * 32, [Path("C:/a"), Path("C:/b")], None)
+    baseline = dict.fromkeys(wsb_pilot.mandatory_baseline(spec), "allowed")
+    guest = _complete_guest(spec)
+    guest["boundary"]["probes"]["child_process"]["outcome"] = "error"
+    assert not wsb_pilot.judge_boundary(guest, baseline, spec)["ok"]
+    guest = _complete_guest(spec)
+    guest["boundary"]["probes"]["child_process"]["detail"] = "[" * 5000 + "]" * 5000
+    assert not wsb_pilot.judge_boundary(guest, baseline, spec)["ok"]
+    guest = _complete_guest(spec)
+    guest["boundary"]["probes"]["child_process"]["detail"] = "[" * 1500 + "]" * 1500
+    assert not wsb_pilot.judge_boundary(guest, baseline, spec)["ok"]
+
+
+@pytest.mark.parametrize(
+    ("stdout", "code", "names"),
+    [
+        ('{"ok":true,"names":[]}', 0, []),
+        ('{"ok":true,"names":"Ethernet"}', 0, ["Ethernet"]),
+        ('{"ok":true,"names":["A","B"]}', 0, ["A", "B"]),
+        ("", 0, None),
+        ('{"ok":false}', 0, None),
+        ('{"ok":true,"names":[]}', 1, None),
+    ],
+)
+def test_guest_fact_queries_need_an_explicit_success_record(stdout, code, names) -> None:
+    import subprocess as sp
+
+    from aido.sandbox import wsb_guest
+
+    done = sp.CompletedProcess([], code, stdout, "")
+    if names is None:
+        with pytest.raises((RuntimeError, ValueError)):
+            wsb_guest._structured(done)
+    else:
+        assert wsb_guest._structured(done) == names

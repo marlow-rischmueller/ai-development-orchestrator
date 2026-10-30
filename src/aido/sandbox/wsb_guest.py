@@ -73,6 +73,21 @@ def _write(path: str) -> str:
     return "written"
 
 
+def _structured(done: subprocess.CompletedProcess) -> list[str]:
+    """Only an explicit success record counts; an empty list is never a silent failure."""
+    if done.returncode != 0:
+        raise RuntimeError(f"query failed with {done.returncode}")
+    data = json.loads(done.stdout)
+    if not isinstance(data, dict) or data.get("ok") is not True:
+        raise RuntimeError("query did not report success")
+    names = data.get("names")
+    names = [] if names is None else names
+    names = [names] if isinstance(names, str) else names
+    if not isinstance(names, list) or not all(isinstance(n, str) for n in names):
+        raise RuntimeError("query returned malformed names")
+    return names
+
+
 def _adapters() -> list[str]:
     done = subprocess.run(  # noqa: S603 - fixed system executable and command
         [
@@ -80,15 +95,15 @@ def _adapters() -> list[str]:
             "-NoProfile",
             "-NonInteractive",
             "-Command",
-            "Get-NetAdapter -ErrorAction SilentlyContinue | ForEach-Object Name",
+            "$ErrorActionPreference = 'Stop'; "
+            "$names = @(Get-NetAdapter | ForEach-Object Name); "
+            "ConvertTo-Json -Compress @{ok = $true; names = $names}",
         ],
         capture_output=True,
         text=True,
         timeout=60,
     )
-    if done.returncode != 0:
-        raise RuntimeError(f"query failed with {done.returncode}")
-    return [line.strip() for line in done.stdout.splitlines() if line.strip()]
+    return _structured(done)
 
 
 def _video() -> list[str]:
@@ -98,15 +113,15 @@ def _video() -> list[str]:
             "-NoProfile",
             "-NonInteractive",
             "-Command",
-            "Get-CimInstance Win32_VideoController | ForEach-Object Name",
+            "$ErrorActionPreference = 'Stop'; "
+            "$names = @(Get-CimInstance Win32_VideoController | ForEach-Object Name); "
+            "ConvertTo-Json -Compress @{ok = $true; names = $names}",
         ],
         capture_output=True,
         text=True,
         timeout=60,
     )
-    if done.returncode != 0:
-        raise RuntimeError(f"query failed with {done.returncode}")
-    return [line.strip() for line in done.stdout.splitlines() if line.strip()]
+    return _structured(done)
 
 
 def _memory_mb() -> int:
@@ -179,7 +194,10 @@ def run_probes(spec: dict) -> dict:
             text=True,
             timeout=120,
         )
-        results["child_process"] = {"outcome": "report", "detail": child.stdout.strip()[:600]}
+        results["child_process"] = {
+            "outcome": "report" if child.returncode == 0 else "error",
+            "detail": child.stdout.strip()[:600],
+        }
     except Exception as exc:  # noqa: BLE001
         results["child_process"] = {"outcome": "error", "detail": type(exc).__name__}
     facts = {}

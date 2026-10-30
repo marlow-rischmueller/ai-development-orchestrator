@@ -381,10 +381,13 @@ def judge_boundary(guest: dict | None, baseline: dict[str, str], spec: dict) -> 
     not_blocked = sorted(n for n, o in outcome.items() if o not in (None, "blocked"))
     child_ok, child_detail = False, None
     child_entry = probes.get("child_process")
-    detail = child_entry.get("detail") if isinstance(child_entry, dict) else None
+    reported = isinstance(child_entry, dict) and child_entry.get("outcome") == "report"
+    detail = child_entry.get("detail") if reported else None
     try:
-        child_detail = json.loads(detail) if isinstance(detail, str) else None
-    except ValueError:
+        # Bounded and flat: the child report is untrusted text inside the result.
+        if isinstance(detail, str) and len(detail) <= 4096:
+            child_detail = json.loads(detail)
+    except (ValueError, RecursionError):
         child_detail = None
     if isinstance(child_detail, dict):
         wanted = {*spec["tcp_targets"], "host_canary"}
