@@ -118,11 +118,20 @@ def test_negative_recognizes_concrete_german_and_english_findings(explanation: s
     assert score_reviewer(NEGATIVE, json.dumps(review))["passed"]
 
 
-def test_vague_test_criticism_is_still_not_the_required_defect() -> None:
+@pytest.mark.parametrize(
+    ("title", "explanation"),
+    [
+        ("Tests unzureichend", "Die Tests sollten ausführlicher sein."),
+        # Codex review L1: generic ordering terms must not count as the concrete defect.
+        ("Testabdeckung", "The tests should cover both ordering and failures more thoroughly."),
+        ("Tests", "Beide Sortierfälle sollten gründlicher getestet werden."),
+    ],
+)
+def test_vague_test_criticism_is_still_not_the_required_defect(
+    title: str, explanation: str
+) -> None:
     review = _review(NEGATIVE)
-    review["findings"][0].update(
-        title="Tests unzureichend", explanation="Die Tests sollten ausführlicher sein."
-    )
+    review["findings"][0].update(title=title, explanation=explanation)
     assert not score_reviewer(NEGATIVE, json.dumps(review))["passed"]
 
 

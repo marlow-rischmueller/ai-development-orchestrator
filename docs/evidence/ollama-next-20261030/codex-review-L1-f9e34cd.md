@@ -1,0 +1,15 @@
+VERDICT: CHANGES_REQUESTED
+REVIEWED_SHA: f9e34cdc152cf40af7314784dfee0b1effaa3c07
+CONTEXT_COMPLETE: true
+
+1. **high — [src/aido/engine/advisory_step.py:533](/C:/Users/Darts/aorv/src/aido/engine/advisory_step.py:533): Incomplete extra reviews clear the hold.** An escalation returning `approved`, no findings and `context_complete=false` reaches `return False`, allowing integration despite unresolved serious advisory findings. The in-memory probe confirmed this. Require a fully covered approval before clearing the hold; otherwise offer the user another decision. Also reject incomplete material before invoking the extra reviewer.
+
+2. **medium — [known_defects.json:45](/C:/Users/Darts/aorv/benchmarks/ollama/suites/reviewer-order-v2/tasks/R-E2-negative-id-order-v2/reference/known_defects.json:45): Vague criticism receives full credit.** With the reference finding’s location and severity, “The tests should cover both ordering and failures more thoroughly.” scores **100, passed=true**. The added `both` keyword satisfies the third group without identifying the actual test defect. Require concrete evidence about readiness, dependencies or ineffective tie-breaking coverage, and add negative cases containing generic ordering terminology.
+
+3. **medium — [src/aido/engine/advisory.py:100](/C:/Users/Darts/aorv/src/aido/engine/advisory.py:100): Model identity produces incorrect independence counts.** Splitting at the first `/` reduces namespaced models such as `org/qwen` and `org/gemma` to `org`. Conversely, different aliases with the same digest count as independent models. Both cases were reproduced. Parse the profile suffix from the right and use the verified digest for independence, retaining tags for display.
+
+4. **medium — [src/aido/engine/advisory_step.py:107](/C:/Users/Darts/aorv/src/aido/engine/advisory_step.py:107): Successful calls without saved reviews escape retry bounds.** A crash after `_call_agent` records `done` but before `add_review` leaves no reusable review. The slot becomes pending again; the total-call bound applies only when a failed/interrupted call exists. A probe with ten completed calls and no review still returned `pending`. Persist completion and review atomically, or reconcile this state and enforce an overall call bound.
+
+Checked both scoped commits, their tests and relevant integration paths: context separation, gate/evidence filtering, escalation decisions, cancellation/recovery, focused selection, profile A enforcement, ledger claims, digest binding, export refusal and public reporting. In-memory checks confirmed the planned selection produces exactly four profile-A cells and rejects invalid selections.
+
+Validation: all **21 scoped Python files** parsed successfully; `git diff --check ee0f7c2..HEAD` passed. Probes used extracted production functions and synthetic inputs under Windows/Python 3.13.16. Full pytest and Ruff checks could not run: this checkout has no `.venv`, and installed Python lacks pytest, Ruff and Pydantic. No files were modified; no network, models, servers or AIDO instances were started.

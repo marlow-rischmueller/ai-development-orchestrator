@@ -95,9 +95,23 @@ class SlotResult:
 
     @property
     def model_version(self) -> str:
-        """``tag@digest`` the review really used (without profile), else the configured tag."""
+        """``tag@digest`` the review really used (without profile), else the configured tag.
+
+        Observed models look like ``tag@digest/profile:fingerprint``; tags may contain ``/``
+        (``org/model``), digests never do.
+        """
         observed = self.review.observed_model if self.review else None
-        return observed.split("/", 1)[0] if observed else self.model
+        if not observed:
+            return self.model
+        tag, at, rest = observed.partition("@")
+        return f"{tag}@{rest.split('/', 1)[0]}" if at else observed
+
+    @property
+    def identity(self) -> str:
+        """What makes two reviewers the same model: the weights' digest, not the alias."""
+        version = self.model_version
+        _, at, digest = version.rpartition("@")
+        return digest.removeprefix("sha256:") if at and digest else version
 
     @property
     def complete(self) -> bool:
@@ -113,8 +127,9 @@ class MergedFinding:
     title: str
     explanation: str
     slots: tuple[int, ...]  # 0-based slots that reported it
-    models: tuple[str, ...]  # distinct model versions among them
+    models: tuple[str, ...]  # distinct model versions among them (display)
     security: bool
+    identities: tuple[str, ...] = ()  # distinct model weights (digests): independent reporters
     variants: tuple[dict[str, Any], ...] = field(default_factory=tuple)
 
     @property
@@ -184,7 +199,7 @@ class PanelSummary:
                     "slots": [n + 1 for n in f.slots],
                     "models": list(f.models),
                     "reported_by": len(f.slots),
-                    "independent_reporters": len(f.models),
+                    "independent_reporters": len(f.identities or f.models),
                     "of": len([s for s in self.slots if s.review is not None]),
                     "security": f.security,
                     "blocking": f.blocking,
@@ -256,6 +271,7 @@ def merge_findings(slots: Sequence[SlotResult]) -> list[MergedFinding]:
                 slots=tuple(sorted({s.slot for s, _ in group})),
                 models=tuple(dict.fromkeys(s.model_version for s, _ in group)),
                 security=any(security_related(f) for _, f in group),
+                identities=tuple(dict.fromkeys(s.identity for s, _ in group)),
                 variants=tuple(
                     {
                         "slot": s.slot + 1,
@@ -278,8 +294,10 @@ def summarize(sha: str, slots: Sequence[SlotResult]) -> PanelSummary:
         return PanelSummary(sha, "not_configured", (), (), 0, (), ())
     findings = merge_findings(slots)
     reviewed = [s for s in slots if s.review is not None]
-    versions = [s.model_version for s in reviewed]
-    repeated = tuple(sorted({v for v in versions if versions.count(v) > 1}))
+    identities = [s.identity for s in reviewed]
+    repeated = tuple(
+        sorted({s.model_version for s in reviewed if identities.count(s.identity) > 1})
+    )
     notes: list[str] = []
     if repeated:
         notes.append(
@@ -320,7 +338,7 @@ def summarize(sha: str, slots: Sequence[SlotResult]) -> PanelSummary:
         status,
         tuple(slots),
         tuple(findings),
-        len(set(versions)),
+        len(set(identities)),
         repeated,
         tuple(notes),
     )

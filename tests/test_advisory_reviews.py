@@ -5,6 +5,7 @@ All reviewers are fakes; no model is called. The binding gate must behave exactl
 
 from __future__ import annotations
 
+import hashlib
 from collections.abc import Callable
 from datetime import UTC, datetime
 from pathlib import Path
@@ -125,6 +126,11 @@ def add_task(env: Env, description: str = "Implement it.") -> None:
     )
 
 
+def version(model: str) -> str:
+    """A stable fake ``tag@digest`` (different models, different weights)."""
+    return f"{model}@{hashlib.sha256(model.encode()).hexdigest()}"
+
+
 def record(
     role: str, verdict: Verdict, findings: list[Finding], *, sha: str = "s" * 40, model: str = "m"
 ) -> ReviewRecord:
@@ -136,7 +142,7 @@ def record(
         reviewer_role=role,
         harness="ollama",
         requested_model=model,
-        observed_model=f"{model}@{'b' * 64}/standard:fp",
+        observed_model=f"{version(model)}/standard:fp",
         effort="standard",
         session_id=None,
         reviewed_sha=sha,
@@ -175,7 +181,7 @@ def test_agreeing_findings_are_merged_and_single_findings_stay_open() -> None:
     merged = {f.title: f for f in summary.findings}
     shared = next(f for f in summary.findings if len(f.slots) == 2)
     assert shared.severity == "critical"  # the most severe report wins, nothing is averaged
-    assert shared.models == (f"gemma@{'b' * 64}", f"qwen@{'b' * 64}")
+    assert shared.models == (version("gemma"), version("qwen"))
     assert merged["Logging fehlt"].slots == (0,)  # only one reviewer: kept, not voted away
     assert summary.needs_attention
 
@@ -207,8 +213,8 @@ def test_same_model_twice_is_not_independent_confirmation() -> None:
         "s" * 40, [SlotResult(0, "qwen", "done", one), SlotResult(1, "qwen", "done", two)]
     )
     assert summary.independent_models == 1
-    assert summary.repeated_models == (f"qwen@{'b' * 64}",)
-    assert summary.findings[0].models == (f"qwen@{'b' * 64}",)  # 2 reports, 1 model
+    assert summary.repeated_models == (version("qwen"),)
+    assert summary.findings[0].models == (version("qwen"),)  # 2 reports, 1 model
     assert len(summary.findings[0].slots) == 2
     assert any("keine unabhängige Bestätigung" in n for n in summary.notes)
 
@@ -523,3 +529,77 @@ def test_evidence_lists_only_binding_reviews(tmp_path: Path) -> None:
     env.run_all()
     points = run_checkpoints(env.orchestrator, env.store.get_run(run.id))
     assert points[-1]["review"] == "mock-reviewer"
+
+
+# --- review L1 findings (Codex, 30.10.2026) ------------------------------------------------
+
+
+def test_an_extra_review_without_complete_context_does_not_clear_the_hold(tmp_path: Path) -> None:
+    def partial(_r: ReviewRequest) -> ReviewResult:
+        return ReviewResult(
+            Verdict.APPROVED, "ok", (), context_complete=False, missing_context=("store.py",)
+        )
+
+    claude = FakeEscalation("claude-code", partial)
+    env = advisory_env(
+        tmp_path,
+        [FakeAdvisor("qwen3.8:27b", lambda _r: object_(finding("Datenverlust", line=4)))],
+        {"claude-code": claude},
+        advisory_escalation="claude-code",
+    )
+    add_task(env)
+    run = env.orchestrator.start_run(env.project_id)
+    env.run_all()
+    run = env.store.get_run(run.id)
+    assert run.state is RunState.NEEDS_USER
+    assert "ohne vollständigen Kontext" in (run.state_reason or "")
+    assert env.task("T1").status is TaskStatus.REVIEWING
+
+
+def test_namespaced_tags_and_aliases_are_counted_by_their_weights() -> None:
+    def rec(role: str, observed: str) -> ReviewRecord:
+        base = record(role, Verdict.CHANGES_REQUESTED, [finding("Fehler A")])
+        return ReviewRecord(**{**base.__dict__, "observed_model": observed})
+
+    one, two = "1" * 64, "2" * 64
+    namespaced = summarize(
+        "s" * 40,
+        [
+            SlotResult(0, "org/qwen", "done", rec("advisory-1", f"org/qwen@{one}/standard:fp")),
+            SlotResult(1, "org/gemma", "done", rec("advisory-2", f"org/gemma@{two}/standard:fp")),
+        ],
+    )
+    assert namespaced.independent_models == 2
+    assert namespaced.findings[0].models == (f"org/qwen@{one}", f"org/gemma@{two}")
+    aliases = summarize(
+        "s" * 40,
+        [
+            SlotResult(0, "qwen:latest", "done", rec("advisory-1", f"qwen:latest@{one}/s:f")),
+            SlotResult(1, "qwen:27b", "done", rec("advisory-2", f"qwen:27b@{one}/s:f")),
+        ],
+    )
+    assert aliases.independent_models == 1  # two names, the same weights
+    assert aliases.to_json()["findings"][0]["independent_reporters"] == 1
+
+
+def test_a_finished_call_without_a_stored_review_counts_as_a_failed_try(tmp_path: Path) -> None:
+    env = advisory_env(tmp_path, [FakeAdvisor("qwen3.8:27b")])
+    add_task(env)
+    run = env.orchestrator.start_run(env.project_id)
+    env.tick_until(run.id, "T1", TaskStatus.REVIEWING)
+    task = env.task("T1")
+    sha = task.head_sha or ""
+    prefix = f"{task.id}:a{task.attempt}:advisory-1:{sha[:12]}:{run.id}:"
+    for number in (1, 2):
+        call, _ = env.store.start_agent_call(
+            run_id=run.id,
+            task_id=task.id,
+            idempotency_key=f"{prefix}n{number}",
+            role="advisory-1",
+            harness="ollama",
+            requested_model="qwen3.8:27b",
+            effort="standard",
+        )
+        env.store.finish_agent_call(call.id, status="done")
+    (slot,) = panel_slots(env.store, env.store.get_run(run.id), task, sha)
+    assert slot.status == "failed" and "nicht gespeichert" in slot.error

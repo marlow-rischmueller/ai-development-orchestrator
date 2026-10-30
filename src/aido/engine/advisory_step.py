@@ -57,9 +57,11 @@ if TYPE_CHECKING:
 PANEL_PROFILE = "advisory"
 # Failures that a second call cannot fix (model missing, cloud model, change too large).
 _FINAL_CATEGORIES = {ErrorCategory.POLICY_BLOCK.value}
+# Overall bound per slot and commit: cancelled calls (user stops) are no failures, but
+# every call counts here, so no state can start the slot again without limit.
 _MAX_CALLS_PER_SLOT = MAX_SLOT_CALLS + 2
 # Offers and decisions are read from the run's events (oldest first).
-_EVENT_SCAN = 200_000  # cancelled calls (user stops) are not failures
+_EVENT_SCAN = 200_000
 
 
 def _slot_prefix(run: Run, task: Task, role: str, sha: str) -> str:
@@ -101,15 +103,22 @@ def panel_slots(
             continue
         prefix = _slot_prefix(run, task, role, sha)
         mine = [c for c in calls if c.idempotency_key.startswith(prefix)]
-        failed = [c for c in mine if c.status in ("failed", "interrupted")]
+        # A finished call without a stored review (crash between the two) lost its result:
+        # it counts as a failed try like an interrupted one.
+        failed = [c for c in mine if c.status in ("failed", "interrupted", "done")]
         if any(c.status == "running" for c in mine):
             results.append(SlotResult(index, model, "running"))
-        elif failed and (
-            len(failed) >= MAX_SLOT_CALLS
-            or len(mine) >= _MAX_CALLS_PER_SLOT
-            or failed[-1].error_category in _FINAL_CATEGORIES
+        elif len(mine) >= _MAX_CALLS_PER_SLOT or (
+            failed
+            and (len(failed) >= MAX_SLOT_CALLS or failed[-1].error_category in _FINAL_CATEGORIES)
         ):
-            detail = (failed[-1].error_detail or failed[-1].status).strip().splitlines()
+            last = (failed or mine)[-1]
+            text = (
+                "Ergebnis wurde nicht gespeichert"
+                if last.status == "done"
+                else (last.error_detail or last.status)
+            )
+            detail = text.strip().splitlines()
             results.append(SlotResult(index, model, "failed", error=(detail or ["–"])[0][:300]))
         else:
             results.append(SlotResult(index, model, "pending"))
@@ -513,7 +522,12 @@ class AdvisorySteps:
                     lease=self._tick_lease,
                 ):
                     raise ConflictError("an advisory call of this task changed meanwhile")
-                reason = (earlier_call.error_detail or earlier_call.status).strip().splitlines()
+                text = (
+                    "Ergebnis wurde nicht gespeichert"
+                    if earlier_call.status == "done"
+                    else (earlier_call.error_detail or earlier_call.status)
+                )
+                reason = text.strip().splitlines()
                 self._advisory_offer(
                     run,
                     task,
@@ -533,6 +547,18 @@ class AdvisorySteps:
         objections = [f for f in review.findings if f.severity in BLOCKING_SEVERITIES]
         if review.verdict is Verdict.CHANGES_REQUESTED or objections:
             self._request_changes(run, task, list(review.findings), source="advisory-escalation")
+            return True
+        if not review.fully_covered:
+            # An approval of code the extra reviewer did not (fully) see resolves nothing.
+            missing = "; ".join(review.missing_context) or "Kontext unvollständig"
+            self._advisory_offer(
+                run,
+                task,
+                sha,
+                summary,
+                len(made),
+                f"die Zusatzprüfung durch {choice} gab ohne vollständigen Kontext frei ({missing})",
+            )
             return True
         return False
 
@@ -656,6 +682,17 @@ class AdvisorySteps:
             inline=inline,
             diff_budget=run.settings.review_diff_budget_kb * 1000,
         )
+        if not material.complete:
+            self.store.finish_agent_call(
+                call.id,
+                status="failed",
+                error_category=ErrorCategory.POLICY_BLOCK.value,
+                error_detail=(
+                    "Änderung zu groß für eine vollständige Zusatzprüfung "
+                    f"({len(material.omitted_diffs)} Datei(en) über der Grenze)"
+                ),
+            )
+            return
         checkout = self.data_dir / "checkouts" / task.id / f"advisory-escalation-a{task.attempt}"
         coverage = material.coverage()
         disputed = escalation_findings(summary)
