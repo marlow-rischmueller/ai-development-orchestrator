@@ -1,4 +1,19 @@
-# Aktueller Arbeitsstand: Ollama-Integration und einmalige GPU-Benchmarks (29.10.2026)
+# Separater Codex-Auftrag: Sandbox und Reviewer-v2 (30.10.2026)
+
+Eigener Branch `codex/sandbox-reviewer-v2-20261030`, Worktree `.worktrees/codex-sbv2`,
+Basis `ee0f7c2`. Commits `c36d3f5` (Sandboxbericht), `5a82405` (getestete Kandidaten).
+Auf `5a82405`: 103 passed/1 skipped, Ruff/Format/Diff grün; nur gezielte Benchmarktests in
+der direkten Entwicklungsumgebung, kein AIDO-Sandbox- oder vollständiger A/B-Nachweis.
+Codex 0.166.0 scheitert weiterhin am engen AIDO-Profil. Keine gespeicherten Antworten oder
+neuen Modellaufrufe. Aktive/historische Suite unverändert; zwei v2-Kandidaten vorbereitet.
+Unabhängige Reviewfreigabe offen für `ee0f7c2..5a82405`; Claude integriert später kontrolliert.
+Vollständige Übergabe/Dateien/Tests/Grenzen/Nutzerentscheidungen:
+`docs/CODEX_SANDBOX_REVIEWER_V2_HANDOFF_2026-10-30.md`. Abschlussdoku als Nachfolgecommit.
+Dieser Eintrag ersetzt nicht Claudes parallelen Runtime-Arbeitsstand.
+
+---
+
+# Vorheriger Arbeitsstand: Ollama-Integration und einmalige GPU-Benchmarks (29.10.2026)
 
 Branch `feat/ollama-integration-20261029` (nur lokal) auf `prep/ollama-phase2-20261029`
 @ `8b1fdf5`. Code-Endstand `e2f08c0`, danach nur Dokumentation. Vollständiger Stand,
