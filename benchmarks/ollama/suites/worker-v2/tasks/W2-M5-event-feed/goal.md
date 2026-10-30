@@ -12,7 +12,8 @@ abholen können, ohne jedes Mal alle Ereignisse zu laden.
 2. `next_since` ist die Id des letzten gelieferten Ereignisses bzw. `since`, wenn keines kam.
    Wer mit `next_since` weiterfragt, erhält jedes Ereignis genau einmal.
 3. `kind` filtert exakt; endet `kind` auf `:`, gilt es als Präfix (`"status:"` liefert alle
-   Statuswechsel).
+   Statuswechsel). Beides vergleicht wörtlich und beachtet Groß-/Kleinschreibung (`_` und `%`
+   sind gewöhnliche Zeichen).
 4. Ungültige Parameter (`since` keine ganze Zahl ≥ 0, `limit` nicht 1–500, `kind` leer oder
    länger als 40 Zeichen) → 400. Die Auswahl erfolgt in der Datenbank (begrenzte Abfrage),
    nicht durch Laden aller Ereignisse; Datenbankzugriffe laufen wie bisher über

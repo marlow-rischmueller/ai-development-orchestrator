@@ -51,6 +51,12 @@ def test_kind_filter_exact_and_prefix(store):
     assert list_events(store, kind="status")[1]["events"] == []
 
 
+@pytest.mark.parametrize("kind", ["STATUS:", "Status:", "stat_s:", "stat%:", "%", "_reated"])
+def test_the_prefix_is_compared_literally_and_case_sensitively(store, kind):
+    code, body = list_events(store, kind=kind)
+    assert code == 200 and body["events"] == []
+
+
 def test_new_events_appear_after_the_last_position(store):
     since = list_events(store)[1]["next_since"]
     create_task(store, {"id": "c", "title": "C"})
@@ -74,7 +80,7 @@ def test_the_selection_happens_in_the_database(store, monkeypatch):
     code, body = list_events(store, since=1, kind="status:", limit=1)
     assert code == 200 and len(body["events"]) == 1
     plain = [re.sub(r'["`\[\]]', "", s).lower() for s in statements]
-    reads = [s for s in plain if re.search(r"from\s+(\w+\.)?events\b", s)]
+    reads = [s for s in plain if re.search(r"from\s+(\w+\s*\.\s*)?events\b", s)]
     assert reads, "events were not read through Store._connect()"
     assert all(re.search(r"\bwhere\b", s) and re.search(r"\blimit\b", s) for s in reads), reads
 
