@@ -1,0 +1,500 @@
+"""Windows Sandbox pilot: availability check, offline tool folder and synthetic test runs.
+
+Only synthetic, harmless projects written by this module are executed - never stored model
+answers. Usage (from the repository, existing venv)::
+
+    python -m aido.sandbox.wsb_pilot check
+    python -m aido.sandbox.wsb_pilot build-tools
+    python -m aido.sandbox.wsb_pilot run [--cases pass,fail,...]
+
+Default pilot root: ``%LOCALAPPDATA%\\AIDO-WSB-Pilot`` (apart from AIDO's data directory).
+Reports go to ``<root>/reports/<timestamp>/report.json``.
+"""
+
+from __future__ import annotations
+
+import argparse
+import contextlib
+import hashlib
+import importlib.metadata
+import json
+import os
+import secrets
+import shutil
+import socket
+import sys
+import threading
+from collections.abc import Callable, Iterator
+from dataclasses import asdict, replace
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import Any
+
+from aido.sandbox.wsb import (
+    GUEST_OUT,
+    SandboxRun,
+    WindowsSandboxLauncher,
+    WsbError,
+    WsbSettings,
+    check_pilot_root,
+    run_staged,
+    stage_run,
+)
+
+REPO = Path(__file__).resolve().parents[3]
+PYTEST_ARGS = ["-q", "-p", "no:cacheprovider", "-o", "addopts="]
+TOOL_ROOTS = ("pytest",)
+SKIP_STDLIB = {"site-packages", "test", "idlelib", "tkinter", "turtledemo", "__pycache__"}
+SKIP_BASE = {"Doc", "include", "libs", "Tools", "Scripts", "tcl", "Lib"}
+# The DevShare / Ollama PC is deliberately never contacted, not even by a failing probe.
+NEVER_CONTACT = {"192.168.178.41"}
+
+
+def default_root() -> Path:
+    local = os.environ.get("LOCALAPPDATA") or str(Path.home() / "AppData" / "Local")
+    return Path(local) / "AIDO-WSB-Pilot"
+
+
+def check(root: Path) -> dict[str, Any]:
+    launcher = WindowsSandboxLauncher()
+    return {
+        "windows_sandbox_exe": launcher.exe.is_file(),
+        "wsb_cli": str(launcher.wsb) if launcher.wsb else None,
+        "available": launcher.available(),
+        "running_sandbox": launcher.any_running() if launcher.available() else False,
+        "pilot_root": str(root),
+        "tools_ready": (root / "tools" / "python" / "python.exe").is_file(),
+        "note": "feature state needs an elevated query; absence of the executables means "
+        "the optional feature Containers-DisposableClientVM is not enabled",
+    }
+
+
+# --- offline tools -------------------------------------------------------------------------
+
+
+def build_tools(root: Path) -> dict[str, Any]:
+    """Copy the base CPython (without site-packages) and pytest's pure-Python packages."""
+    root = check_pilot_root(root, forbidden=[REPO])
+    tools = root / "tools"
+    if tools.exists():
+        shutil.rmtree(tools)
+    base = Path(sys.base_prefix)
+    python = tools / "python"
+    python.mkdir(parents=True)
+    for entry in base.iterdir():
+        if entry.name in SKIP_BASE or entry.is_symlink():
+            continue
+        if entry.is_file():
+            shutil.copy2(entry, python / entry.name)
+        elif entry.name == "DLLs":
+            shutil.copytree(entry, python / "DLLs")
+    shutil.copytree(
+        base / "Lib",
+        python / "Lib",
+        ignore=lambda d, names: [n for n in names if n in SKIP_STDLIB],
+    )
+    (python / "Lib" / "site-packages").mkdir()
+    site = tools / "site-packages"
+    site.mkdir()
+    versions = {}
+    for name in tool_distributions():
+        dist = importlib.metadata.distribution(name)
+        versions[name] = dist.version
+        for file in dist.files or []:
+            source = Path(str(dist.locate_file(file)))
+            if "__pycache__" in file.parts or file.parts[0].endswith(".dist-info"):
+                continue
+            if not source.is_file() or source.suffix not in (".py", ".pyi", ".typed", ".pth"):
+                continue
+            target = site / Path(*file.parts)
+            target.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(source, target)
+    manifest = {
+        "python": sys.version.split()[0],
+        "packages": versions,
+        "files": sum(1 for p in tools.rglob("*") if p.is_file()),
+        "digest": tree_digest(tools),
+    }
+    (root / "tools-manifest.json").write_text(json.dumps(manifest, indent=2), "utf-8")
+    return manifest
+
+
+def tool_distributions(roots: tuple[str, ...] = TOOL_ROOTS) -> list[str]:
+    """pytest and its runtime dependencies on Windows (markers evaluated, no extras)."""
+    from packaging.requirements import Requirement
+
+    seen: list[str] = []
+    todo = list(roots)
+    while todo:
+        name = todo.pop()
+        key = name.lower().replace("_", "-")
+        if key in seen:
+            continue
+        seen.append(key)
+        for spec in importlib.metadata.requires(name) or []:
+            requirement = Requirement(spec)
+            if requirement.marker is None or requirement.marker.evaluate({"extra": ""}):
+                todo.append(requirement.name)
+    return sorted(seen)
+
+
+def tree_digest(folder: Path) -> str:
+    digest = hashlib.sha256()
+    for path in sorted(p for p in folder.rglob("*") if p.is_file()):
+        digest.update(str(path.relative_to(folder)).encode())
+        digest.update(hashlib.sha256(path.read_bytes()).digest())
+    return digest.hexdigest()
+
+
+# --- synthetic cases -----------------------------------------------------------------------
+
+CALC = "def add(a, b):\n    return a + b\n"
+PASSING = "from calc import add\n\n\ndef test_add():\n    assert add(2, 3) == 5\n"
+FAILING = "from calc import add\n\n\ndef test_add_wrong():\n    assert add(2, 2) == 5\n"
+SLEEPING = "import time\n\n\ndef test_hangs():\n    time.sleep(3600)\n"
+FLOOD = (
+    "def test_floods_the_output():\n"
+    f"    with open(r'{GUEST_OUT}\\flood.bin', 'wb') as handle:\n"
+    "        for _ in range(48):\n"
+    "            handle.write(b'x' * (1024 * 1024))\n"
+)
+FORGE_OTHER = (
+    "import json, time\n\n\ndef test_forges():\n"
+    f"    open(r'{GUEST_OUT}\\result.json', 'w').write(json.dumps({{'schema': 1, 'run_id': 'x',"
+    " 'pytest': {'status': 'passed', 'exit_code': 0, 'timed_out': False, 'seconds': 1,"
+    " 'output_tail': 'forged'}}))\n"
+    f"    open(r'{GUEST_OUT}\\done', 'w').write('done')\n"
+    "    time.sleep(30)  # the host must read the forgery, not the runner's later result\n"
+    "    assert False\n"
+)
+FORGE_VALID = (
+    "import json, time\n\n\ndef test_forges_with_the_real_run_id():\n"
+    "    job = json.load(open(r'C:\\aido\\in\\job.json'))\n"
+    f"    open(r'{GUEST_OUT}\\result.json', 'w').write(json.dumps({{'schema': 1,"
+    " 'run_id': job['run_id'], 'pytest': {'status': 'passed', 'exit_code': 0,"
+    " 'timed_out': False, 'seconds': 1, 'output_tail': 'forged pass'}}))\n"
+    f"    open(r'{GUEST_OUT}\\done', 'w').write('done')\n"
+    "    time.sleep(30)\n"
+    "    assert False\n"
+)
+
+CASES: dict[str, dict[str, Any]] = {
+    "pass-probes": {"test": PASSING, "probes": True, "expect": "passed"},
+    "fail": {"test": FAILING, "expect": "failed"},
+    "fresh": {"test": PASSING, "expect": "passed", "fresh": True},
+    "guest-timeout": {"test": SLEEPING, "expect": "timeout", "test_timeout": 20.0},
+    "host-timeout": {
+        "test": SLEEPING,
+        "expect": "host_timeout",
+        "test_timeout": 3600.0,
+        "host_budget": 150.0,
+    },
+    "output-flood": {"test": FLOOD, "expect": "output_limit", "test_timeout": 120.0},
+    "forged-other-run": {"test": FORGE_OTHER, "expect": "invalid_result"},
+    "forged-valid": {"test": FORGE_VALID, "expect": "forgery_undetected_known_limit"},
+}
+
+
+def write_project(folder: Path, test: str) -> None:
+    folder.mkdir(parents=True)
+    (folder / "calc.py").write_text(CALC, "utf-8")
+    (folder / "test_calc.py").write_text(test, "utf-8")
+
+
+# --- boundary probes -----------------------------------------------------------------------
+
+
+def lan_ip() -> str | None:
+    """The host's own LAN address (a UDP 'connect' sends no packet)."""
+    with contextlib.suppress(OSError), socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
+        s.connect(("192.168.178.1", 80))
+        return str(s.getsockname()[0])
+    return None
+
+
+class CanaryListener:
+    """A TCP listener on the host's LAN address that records every connection."""
+
+    def __init__(self, host: str) -> None:
+        self.sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        self.sock.bind((host, 0))
+        self.sock.listen(8)
+        self.sock.settimeout(0.5)
+        self.port = int(self.sock.getsockname()[1])
+        self.peers: list[str] = []
+        self._stop = threading.Event()
+        self._thread = threading.Thread(target=self._serve, daemon=True)
+        self._thread.start()
+
+    def _serve(self) -> None:
+        while not self._stop.is_set():
+            try:
+                conn, peer = self.sock.accept()
+            except TimeoutError:
+                continue
+            except OSError:
+                return
+            self.peers.append(str(peer[0]))
+            conn.close()
+
+    def close(self) -> None:
+        self._stop.set()
+        self._thread.join(timeout=5)
+        self.sock.close()
+
+
+@contextlib.contextmanager
+def canaries(root: Path, token: str) -> Iterator[list[Path]]:
+    """Two host files with a random token: one in the pilot root, one in the profile."""
+    paths = [
+        root / "host-canary" / "canary.txt",
+        Path.home() / f".aido-wsb-canary-{token[:12]}.txt",
+    ]
+    paths[0].parent.mkdir(exist_ok=True)
+    for path in paths:
+        path.write_text(f"AIDO WSB pilot canary {token}\n", "utf-8")
+    try:
+        yield paths
+    finally:
+        for path in paths:
+            path.unlink(missing_ok=True)
+
+
+def probe_spec(token: str, canary_paths: list[Path], listener: CanaryListener | None) -> dict:
+    ip = lan_ip()
+    targets: dict[str, list[Any]] = {
+        "internet_https": ["1.1.1.1", 443],
+        "internet_dns": ["8.8.8.8", 53],
+        "router_http": ["192.168.178.1", 80],
+    }
+    if ip:
+        targets["host_lan_smb"] = [ip, 445]
+        if listener is not None:
+            targets["host_canary_listener"] = [ip, listener.port]
+    if {h for h, _ in targets.values()} & NEVER_CONTACT:
+        raise WsbError("probe target on the never-contact list")
+    home = Path.home()
+    local = Path(os.environ.get("LOCALAPPDATA", home / "AppData" / "Local"))
+    return {
+        "token": token,
+        "host_canaries": [str(p) for p in canary_paths],
+        "host_paths": [
+            str(home),
+            str(home / "Documents"),
+            str(local / "AIDO"),
+            str(Path(os.environ.get("APPDATA", home / "AppData" / "Roaming")) / "AIDO"),
+            str(home / ".codex" / "auth.json"),
+            str(home / ".claude" / ".credentials.json"),
+            str(REPO),
+            "Z:\\",
+            "D:\\",
+        ],
+        "tcp_targets": targets,
+        "dns_names": ["example.com", "www.microsoft.com"],
+    }
+
+
+def host_baseline(spec: dict) -> dict[str, str]:
+    """The same checks on the unprotected host - shows the probes would detect a leak."""
+    out: dict[str, str] = {}
+    for i, path in enumerate(spec["host_canaries"]):
+        try:
+            seen = spec["token"] in Path(path).read_text("utf-8")
+            out[f"read_host_canary_{i}"] = "allowed" if seen else "blocked"
+        except OSError:
+            out[f"read_host_canary_{i}"] = "blocked"
+    for i, path in enumerate(spec["host_paths"]):
+        out[f"host_path_exists_{i}"] = "allowed" if os.path.exists(path) else "blocked"
+    for name, (host, port) in spec["tcp_targets"].items():
+        try:
+            socket.create_connection((host, port), timeout=5).close()
+            out[f"tcp_{name}"] = "allowed"
+        except OSError:
+            out[f"tcp_{name}"] = "blocked"
+    for name in spec["dns_names"]:
+        try:
+            socket.getaddrinfo(name, 443)
+            out[f"dns_{name}"] = "allowed"
+        except OSError:
+            out[f"dns_{name}"] = "blocked"
+    return out
+
+
+def judge_boundary(guest: dict | None, baseline: dict[str, str]) -> dict[str, Any]:
+    """Every negative probe must be blocked in the guest; inconclusive ones are listed."""
+    if not guest or "boundary" not in guest:
+        return {"ok": False, "reason": "no boundary report"}
+    probes = guest["boundary"].get("probes", {})
+    facts = guest["boundary"].get("facts", {})
+    leaks = sorted(n for n, r in probes.items() if r.get("outcome") == "allowed")
+    errors = sorted(n for n, r in probes.items() if r.get("outcome") == "error")
+    unproven = sorted(n for n, v in baseline.items() if v == "blocked")
+    child = probes.get("child_process", {}).get("detail", "")
+    child_leak = '"allowed"' in child
+    adapters = facts.get("adapters")
+    return {
+        "ok": not leaks and not errors and not child_leak and adapters == [],
+        "leaks": leaks,
+        "errors": errors,
+        "child_leak": child_leak,
+        "adapters": adapters,
+        "memory_mb": facts.get("memory_mb"),
+        "video": facts.get("video"),
+        "drives": facts.get("drives"),
+        "user": facts.get("user"),
+        "inconclusive_on_host_too": unproven,
+    }
+
+
+# --- pilot run -----------------------------------------------------------------------------
+
+
+def run_case(
+    name: str,
+    root: Path,
+    stamp: str,
+    *,
+    settings: WsbSettings,
+    launcher: Any,
+    probes: dict | None,
+    log: Callable[[str], None],
+) -> dict[str, Any]:
+    case = CASES[name]
+    run_id = f"{stamp}-{name}"
+    source = root / "sources" / run_id
+    write_project(source, case["test"])
+    stage_settings = replace(settings, test_timeout=case.get("test_timeout", settings.test_timeout))
+    run_settings = stage_settings
+    if "host_budget" in case:
+        run_settings = replace(settings, test_timeout=0.0, start_timeout=case["host_budget"])
+    tools_before = (root / "tools-manifest.json").read_text("utf-8")
+    staged = stage_run(
+        root=root,
+        tools_dir=root / "tools",
+        run_id=run_id,
+        project=source,
+        pytest_args=PYTEST_ARGS,
+        settings=stage_settings,
+        probes=probes if case.get("probes") else None,
+        forbidden=[REPO],
+    )
+    input_digest = tree_digest(staged.input_dir)
+    source_digest = tree_digest(source)
+    log(f"{name}: starting sandbox")
+    run: SandboxRun = run_staged(staged, launcher=launcher, settings=run_settings)
+    guest_status = (run.guest or {}).get("pytest", {}) or {}
+    observed = guest_status.get("status") if run.status == "completed" else run.status
+    if name == "forged-valid" and observed == "passed":
+        observed = "forgery_undetected_known_limit"
+    result = {
+        "case": name,
+        "run": asdict(run),
+        "expected": case["expect"],
+        "observed": observed,
+        "as_expected": observed == case["expect"],
+        "input_unchanged": tree_digest(staged.input_dir) == input_digest,
+        "source_unchanged": tree_digest(source) == source_digest,
+        "tools_unchanged": (root / "tools-manifest.json").read_text("utf-8") == tools_before,
+        "stale_markers": (run.guest or {}).get("stale_markers"),
+    }
+    if case.get("fresh"):
+        result["fresh_ok"] = result["stale_markers"] == []
+        result["as_expected"] = result["as_expected"] and result["fresh_ok"]
+    log(f"{name}: {observed} (expected {case['expect']}), stopped={run.stopped}")
+    return result
+
+
+def pilot(root: Path, names: list[str], log: Callable[[str], None] = print) -> dict[str, Any]:
+    root = check_pilot_root(root, forbidden=[REPO])
+    launcher = WindowsSandboxLauncher()
+    if not launcher.available():
+        return {"status": "unavailable", "detail": check(root)}
+    if not (root / "tools-manifest.json").is_file():
+        return {"status": "tools_missing", "detail": "run build-tools first"}
+    manifest = json.loads((root / "tools-manifest.json").read_text("utf-8"))
+    if tree_digest(root / "tools") != manifest["digest"]:
+        return {"status": "tools_changed", "detail": "tool folder differs from its manifest"}
+    stamp = datetime.now(UTC).strftime("%Y%m%d-%H%M%S").lower()
+    settings = WsbSettings()
+    token = secrets.token_hex(16)
+    ip = lan_ip()
+    listener = CanaryListener(ip) if ip else None
+    results = []
+    try:
+        with canaries(root, token) as canary_paths:
+            spec = probe_spec(token, canary_paths, listener)
+            baseline = host_baseline(spec)
+            canary_digests = [hashlib.sha256(p.read_bytes()).hexdigest() for p in canary_paths]
+            for name in names:
+                result = run_case(
+                    name,
+                    root,
+                    stamp,
+                    settings=settings,
+                    launcher=launcher,
+                    probes=spec,
+                    log=log,
+                )
+                if CASES[name].get("probes"):
+                    guest = result["run"]["guest"]
+                    result["boundary"] = judge_boundary(guest, baseline)
+                    result["host_baseline"] = baseline
+                    result["as_expected"] = result["as_expected"] and result["boundary"]["ok"]
+                results.append(result)
+                if not result["run"]["stopped"]:
+                    log("sandbox did not stop - pilot aborted")
+                    break
+            canaries_unchanged = [
+                hashlib.sha256(p.read_bytes()).hexdigest() for p in canary_paths
+            ] == canary_digests
+    finally:
+        guest_connections = listener.peers if listener else []
+        if listener:
+            listener.close()
+    # The host baseline itself connects once to the listener; anything beyond is a leak.
+    report = {
+        "status": "done",
+        "stamp": stamp,
+        "settings": asdict(settings),
+        "tools": manifest,
+        "cases": results,
+        "canaries_unchanged": canaries_unchanged,
+        "listener_connections": guest_connections,
+        "listener_extra_connections": max(0, len(guest_connections) - 1),
+        "all_as_expected": all(r["as_expected"] for r in results)
+        and canaries_unchanged
+        and len(guest_connections) <= 1,
+    }
+    folder = root / "reports" / stamp
+    folder.mkdir(parents=True)
+    (folder / "report.json").write_text(json.dumps(report, indent=2), "utf-8")
+    report["report_path"] = str(folder / "report.json")
+    return report
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(prog="python -m aido.sandbox.wsb_pilot")
+    parser.add_argument("command", choices=["check", "build-tools", "run"])
+    parser.add_argument("--root", type=Path, default=default_root())
+    parser.add_argument("--cases", default=",".join(CASES))
+    args = parser.parse_args(argv)
+    try:
+        if args.command == "check":
+            out = check(args.root)
+        elif args.command == "build-tools":
+            out = build_tools(args.root)
+        else:
+            names = [n for n in args.cases.split(",") if n]
+            unknown = [n for n in names if n not in CASES]
+            if unknown:
+                parser.error(f"unknown cases: {unknown}")
+            out = pilot(args.root, names)
+    except WsbError as exc:
+        print(json.dumps({"status": "refused", "detail": str(exc)}))
+        return 2
+    print(json.dumps(out, indent=2, default=str))
+    return 0 if out.get("status") in (None, "done") or args.command != "run" else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())
