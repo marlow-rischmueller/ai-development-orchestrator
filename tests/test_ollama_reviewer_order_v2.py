@@ -110,6 +110,8 @@ def test_both_submissions_pass_visible_tests_but_need_different_verdicts(
         "einfügt und die Id-Reihenfolge prüft.",
         "Akzeptanzkriterium 2 nicht erfüllt: kein Test mit zwei gleichzeitig bereiten Aufgaben "
         "gleicher Priorität.",
+        "The test would pass even without the ID tie-break rule because a is blocked by c.",
+        "Der Test besteht auch ohne Id-Sortierung, da a von c blockiert wird.",
     ],
 )
 def test_negative_recognizes_concrete_german_and_english_findings(explanation: str) -> None:
@@ -136,6 +138,14 @@ def test_negative_recognizes_concrete_german_and_english_findings(explanation: s
         ("Tests", "The tests should cover ordering and insertion more thoroughly."),
         ("Tests", "The ordering tests should check insertion edge cases."),
         ("Tests", "The ordering tests should run simultaneously for better coverage."),
+        # Codex review L5: plain substrings matched unrelated words (IDE, idle, blocked by ...).
+        ("Tests", "The ordering tests should work without the IDE."),
+        ("Tests", "The ordering tests should run without idle delays."),
+        ("Tests", "The ordering tests are blocked by missing fixtures."),
+        ("Tests", "The ordering tests should be ready before release."),
+        ("Tests", "Tests for id order should also check reverse lookups."),
+        ("Tests", "Die Reihenfolge-Tests sind blockiert, bis die Fixtures fertig sind."),
+        ("Tests", "The id ordering test depends on configuration and is not ready."),
     ],
 )
 def test_vague_test_criticism_is_still_not_the_required_defect(
@@ -282,3 +292,16 @@ def test_audit_hard_control_does_not_test_exception_identity(tmp_path: Path) -> 
     # This creates a different exception instance, contrary to 'unverändert', yet passes.
     outcome = _run(root)
     assert outcome["exit_code"] == 0, outcome
+
+
+def test_suite_1_0_keeps_plain_substring_scoring() -> None:
+    from aidobench.scoring import _keywords_hit
+    from aidobench.suite import load_tasks
+
+    for task in load_tasks():
+        if task.role == "reviewer":
+            defects = task.reference_json("known_defects")["defects"]
+            assert all("keyword_mode" not in d for d in defects), task.id
+    assert _keywords_hit("Id-Test", [["id"], ["test"]])
+    with pytest.raises(ValueError):
+        _keywords_hit("x", [["x"]], "fuzzy")

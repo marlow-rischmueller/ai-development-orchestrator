@@ -157,8 +157,15 @@ def _norm(path: Any) -> str:
     return str(path or "").strip().replace("\\", "/").lstrip("./")
 
 
-def _keywords_hit(text: str, groups: list[list[str]]) -> bool:
+def _keywords_hit(text: str, groups: list[list[str]], mode: str = "substring") -> bool:
+    """Every group needs one hit. ``substring`` (suite 1.0, unchanged) compares plain text;
+    ``regex`` (opt-in per defect) uses case-insensitive patterns, e.g. with word boundaries
+    or a required relation between two words."""
     lowered = text.lower()
+    if mode == "regex":
+        return all(any(re.search(p, lowered) for p in group) for group in groups)
+    if mode != "substring":
+        raise ValueError(f"unknown keyword mode {mode!r}")
     return all(any(word.lower() in lowered for word in group) for group in groups)
 
 
@@ -196,7 +203,7 @@ def score_reviewer(task: Task, answer_text: str) -> dict[str, Any]:
             ):
                 continue
             words = f"{finding.get('title', '')} {finding.get('explanation', '')}"
-            if _keywords_hit(words, defect["keywords"]):
+            if _keywords_hit(words, defect["keywords"], defect.get("keyword_mode", "substring")):
                 best = index
                 break
         combined = False
@@ -207,7 +214,9 @@ def score_reviewer(task: Task, answer_text: str) -> dict[str, Any]:
                 words = (
                     f"{findings[index].get('title', '')} {findings[index].get('explanation', '')}"
                 )
-                if _keywords_hit(words, defect["keywords"]):
+                if _keywords_hit(
+                    words, defect["keywords"], defect.get("keyword_mode", "substring")
+                ):
                     best, combined = index, True
                     break
         if best is not None:

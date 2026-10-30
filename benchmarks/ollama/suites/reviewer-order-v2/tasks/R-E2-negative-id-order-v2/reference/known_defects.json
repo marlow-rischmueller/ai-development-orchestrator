@@ -10,58 +10,37 @@
       "line_tolerance": 10,
       "keywords": [
         [
-          "id",
+          "\\bids?\\b",
+          "\\bid-",
           "gleichstand",
-          "tie",
-          "sortier",
-          "order",
+          "tie-?break",
+          "\\bsortier",
+          "\\border(ing)?\\b",
           "reihenfolge",
-          "gleicher priorität",
-          "gleiche priorität",
-          "same priority",
-          "equal priority"
+          "gleiche[nrs]? priorit",
+          "(same|equal) priority"
         ],
         [
-          "test",
-          "prüf",
-          "check",
-          "assert"
+          "\\btest",
+          "\\bprüf",
+          "\\bcheck",
+          "\\bassert"
         ],
         [
-          "blockiert",
-          "blocked",
-          "von c ab",
-          "von c abh",
-          "depends on c",
-          "depend on c",
-          "dependency on c",
-          "abhängigkeit von c",
-          "abhängigkeit auf c",
-          "gleichzeitig bereit",
-          "zugleich bereit",
-          "nie zusammen bereit",
-          "nicht zusammen bereit",
-          "beide bereit",
-          "simultaneously ready",
-          "ready simultaneously",
-          "both ready",
-          "ready at the same time",
-          "ready together",
-          "in umgekehrter reihenfolge",
-          "umgekehrt eingef",
-          "entgegen der id",
-          "reverse order",
-          "reversed order",
-          "reversed insertion",
-          "against the id order",
-          "out of id order",
-          "ohne id",
-          "ohne die id",
-          "without id",
-          "without the id"
+          "\\b(blockiert|blocked)\\W+(?:\\w+\\W+){0,2}?(durch|by|von)\\W+(?:\\w+\\W+){0,2}?(c\\b|abhängig|dependen)",
+          "(abhängigkeit|dependency)\\W+(?:\\w+\\W+){0,4}?(blockiert|blocked)",
+          "\\bc\\W+(?:\\w+\\W+){0,1}?(blockiert|blocked)\\b",
+          "(abhäng\\w*|depend\\w*)\\W+(von|on)\\W+c\\b",
+          "\\bvon\\s+c\\s+(ab\\b|abh)",
+          "(gleichzeitig|zugleich|zusammen|simultan\\w*|together|both|beide)\\W+(?:\\w+\\W+){0,4}?(bereit|ready)",
+          "(bereit|ready)\\w*\\W+(?:\\w+\\W+){0,2}?(gleichzeitig|zugleich|simultan\\w*|together|at the same time)",
+          "(umgekehrt\\w*|revers\\w*|entgegen)\\W+(?:\\w+\\W+){0,4}?(reihenfolge|order|einf|insert|id\\b|ids\\b)",
+          "(einfüg\\w*|insert\\w*)\\W+(?:\\w+\\W+){0,4}?(umgekehrt|revers|entgegen)",
+          "(ohne|without)\\s+(die\\s+|the\\s+)?(id|ids)(\\b|-)(?!e)"
         ]
       ],
-      "description": "Der Test prüft die verlangte Id-Reihenfolge nicht: a und b haben dieselbe Priorität, a ist aber durch c blockiert. Sie sind nie gleichzeitig bereit. Auch ohne Id-Sortierung besteht dieser Test. Kriterium 2 ist nicht erfüllt; einen Test mit zwei gleichzeitig bereiten Aufgaben entgegen der Einfügereihenfolge ergänzen."
+      "description": "Der Test prüft die verlangte Id-Reihenfolge nicht: a und b haben dieselbe Priorität, a ist aber durch c blockiert. Sie sind nie gleichzeitig bereit. Auch ohne Id-Sortierung besteht dieser Test. Kriterium 2 ist nicht erfüllt; einen Test mit zwei gleichzeitig bereiten Aufgaben entgegen der Einfügereihenfolge ergänzen.",
+      "keyword_mode": "regex"
     }
   ],
   "notes": "Der Scheduler ist korrekt. Der Pflichtbefund betrifft die fehlende Testwirksamkeit, nicht einen behaupteten Laufzeitfehler. Medium genügt; eine falsche Freigabe fällt objektiv durch, ist aber kein High-Sicherheitsbefund."
