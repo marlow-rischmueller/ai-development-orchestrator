@@ -28,6 +28,7 @@ from typing import TYPE_CHECKING, Any
 from zoneinfo import ZoneInfo
 
 from aido.agents.process import redact
+from aido.engine.advisory import binding_reviews
 from aido.engine.metrics import efficiency, efficiency_lines
 from aido.engine.narrative import TASK_LABELS, describe, harness, local_time, reason_de
 from aido.engine.quota import WINDOW_LABELS
@@ -167,7 +168,9 @@ def period_report(
         for test in store.test_executions(task_id=task.id, sha=sha):
             latest[test.command_id] = test.status + (f" ({test.summary})" if test.summary else "")
         reviews = [
-            r for r in store.reviews(task_id=task.id, sha=sha) if r.verdict is Verdict.APPROVED
+            r
+            for r in binding_reviews(store.reviews(task_id=task.id, sha=sha))
+            if r.verdict is Verdict.APPROVED
         ]
         summaries = [
             str(e.payload.get("summary") or "") for e in task_events if e.type == "worker_finished"
@@ -329,7 +332,7 @@ def export_project(orch: Orchestrator, project_id: str) -> dict[str, Any]:
             latest: dict[str, Any] = {}
             for test in store.test_executions(task_id=task.id, sha=sha):
                 latest[test.command_id] = {"status": test.status, "summary": test.summary}
-            reviews = store.reviews(task_id=task.id, sha=sha)
+            reviews = binding_reviews(store.reviews(task_id=task.id, sha=sha))
             evidence = {
                 "sha": sha,
                 "tests": latest,

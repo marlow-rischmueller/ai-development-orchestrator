@@ -25,6 +25,8 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError
 from aido.agents.process import redact
 from aido.agents.transcript import entries_for
 from aido.engine import backlog, checkpoints, handoff
+from aido.engine.advisory import is_advisory_role
+from aido.engine.advisory_step import advisory_view
 from aido.engine.checkpoints import RestoreError
 from aido.engine.finalize import FinalizeError, cleanup, finalize_run, git_overview
 from aido.engine.github import GitHubService, RemoteError
@@ -184,6 +186,13 @@ class MessageIn(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     text: str = Field(min_length=1, max_length=MAX_MESSAGE)
+
+
+class AdvisoryDecisionIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    sha: str = Field(pattern=r"^[0-9a-f]{40}$")
+    choice: Literal["claude-code", "codex-cli", "continue"]
 
 
 class MoveIn(BaseModel):
@@ -685,9 +694,12 @@ def engine_router(
                     "missing_context": list(r.missing_context),
                     "coverage": r.coverage,
                     "fully_covered": r.fully_covered,
+                    "role": r.reviewer_role,
+                    "advisory": is_advisory_role(r.reviewer_role),
                 }
                 for r in store.reviews(task_id=task_id)
             ],
+            "advisory": advisory_view(store, task),
             "calls": [call_out(c, keys) for c in store.list_agent_calls(task_id=task_id)],
             "messages": store.messages(task_id=task_id),
             "timeline": [_event_out(e, keys, {task.id: task.title}) for e in events],
@@ -778,6 +790,17 @@ def engine_router(
             )
         wake()
         return tasks_payload(task.project_id)
+
+    @router.post("/tasks/{task_id}/advisory-decision", response_model=None)
+    @guard
+    def advisory_decision(task_id: str, payload: AdvisoryDecisionIn) -> Any:
+        task = store.get_task(task_id)
+        try:
+            orchestrator.decide_advisory(task_id, payload.sha, payload.choice)
+        except ValueError as exc:
+            return _error(422, str(exc))
+        wake()
+        return {"advisory": advisory_view(store, store.get_task(task_id)), "task": task.key}
 
     @router.post("/tasks/{task_id}/{action}", response_model=None)
     @guard

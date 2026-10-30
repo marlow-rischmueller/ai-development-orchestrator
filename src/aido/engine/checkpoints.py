@@ -28,6 +28,7 @@ import threading
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+from aido.engine.advisory import binding_reviews
 from aido.git.repo import GitError, GitRepo
 from aido.models import Run, Verdict
 from aido.storage.engine import NotFoundError
@@ -75,7 +76,7 @@ def run_checkpoints(orch: Orchestrator, run: Run) -> list[dict[str, Any]]:
         latest: dict[str, str] = {}
         for test in store.test_executions(task_id=task.id, sha=sha):
             latest[test.command_id] = test.status
-        reviews = store.reviews(task_id=task.id, sha=sha)
+        reviews = binding_reviews(store.reviews(task_id=task.id, sha=sha))
         approved = [r for r in reviews if r.verdict is Verdict.APPROVED]
         points.append(
             {

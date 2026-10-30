@@ -133,6 +133,7 @@ HARNESS_LABELS = {
 }
 # A local model and its exact version: "<tag>@<64-hex digest>".
 OLLAMA_MODEL_VERSION_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:\-]{0,63}@[0-9a-f]{64}")
+OLLAMA_MODEL_TAG_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:/\-]{0,99}")
 ROLES = ("worker", "reviewer", "planner")
 
 
@@ -208,6 +209,33 @@ class ProjectSettings(BaseModel):
     # AND a current, complete suitability assessment for reviews (checked at the gate).
     ollama_binding_reviews: StrictBool = False
     ollama_binding_review_models: list[str] = Field(default_factory=list, max_length=10)
+    # Advisory local reviews (aido.engine.advisory): further reviews of the same commit by
+    # local models, each in its own fresh context, before the binding review. They never
+    # approve anything and never change the gate. A model may be listed twice (separate
+    # contexts), which is shown but never counted as independent confirmation.
+    advisory_review_models: list[str] = Field(default_factory=list, max_length=4)
+    advisory_review_effort: str = Field(default="standard", max_length=40)
+    # Serious advisory findings on a commit the gate would pass: "off" only shows them, "ask"
+    # pauses the run for the user's decision, a provider name is the user's standing
+    # permission to have that provider check them in an extra (advisory) review.
+    advisory_escalation: Literal["off", "ask", "claude-code", "codex-cli"] = "ask"
+
+    @field_validator("advisory_review_models")
+    @classmethod
+    def _advisory_models(cls, value: list[str]) -> list[str]:
+        for entry in value:
+            if entry == AUTO or not OLLAMA_MODEL_TAG_RE.fullmatch(entry):
+                raise ValueError(
+                    "advisory reviewers must be local model tags (no automatic choice)"
+                )
+        return value
+
+    @field_validator("advisory_review_effort")
+    @classmethod
+    def _advisory_effort(cls, value: str) -> str:
+        if value == AUTO or not re.fullmatch(r"[a-z][a-z0-9_-]{0,39}", value):
+            raise ValueError("advisory reviews need a named Ollama profile")
+        return value
 
     @field_validator("ollama_binding_review_models")
     @classmethod

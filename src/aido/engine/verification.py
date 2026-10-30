@@ -19,6 +19,7 @@ from aido.agents.capabilities import needs_inline_material
 from aido.agents.ollama.assessments import binding_local_reviewers
 from aido.agents.ollama.assessments import load as load_assessments
 from aido.agents.rules import rules_for
+from aido.engine.advisory import is_panel_role
 from aido.engine.gate import GateDecision, dedupe, evaluate_run_gate
 from aido.engine.review_context import ReviewMaterial, build_material, resolve_reload
 from aido.engine.testrun import SandboxedTestRunner, TestRunner, summarize_output
@@ -285,6 +286,9 @@ class VerificationSteps:
         if repo.try_rev_parse(f"refs/heads/{task.branch}") != sha:
             self._block(run, task, f"branch {task.branch} moved away from the reviewed commit")
             return
+        # Advisory local reviews first, each in its own context; they never approve anything.
+        if not self._advisory_panel(run, task, agents, repo, sha, cancel):
+            return
         existing = self._current_reviews(run, task, reviewer.role, sha)
         level = independence(agents.worker.harness, reviewer.harness)
         reload = _reload_wanted(existing)
@@ -343,6 +347,10 @@ class VerificationSteps:
         ):
             return
         decision = self._gate(run, task, agents)
+        if decision.outcome == "approved" and self._advisory_hold(
+            run, task, agents, repo, sha, cancel
+        ):
+            return
         if decision.outcome == "approved":
             self.store.transition_task(
                 task.id,
@@ -418,24 +426,14 @@ class VerificationSteps:
 
         def invoke() -> ReviewResult:
             self._fresh_checkout(repo, checkout, sha)
-            latest: dict[str, TestRecord] = {}
-            for record in self.store.test_executions(task_id=task.id, sha=sha):
-                latest[record.command_id] = record
-            test_summary = (
-                "\n".join(
-                    f"- {t.command_id}: {t.status} (exit code {t.exit_code})"
-                    + (f" - {t.summary}" if t.summary else "")
-                    for t in latest.values()
-                )
-                or "no test run recorded"
-            )
+            test_summary = self._test_summary(task, sha)
             available = tuple(
                 (c, " ".join(self.test_commands[c]))
                 for c in run.settings.review_check_ids
                 if c in self.test_commands
             )
             test_output = self._last_test_output(task, sha)
-            earlier = [r for r in self.store.reviews(task_id=task.id) if r.reviewed_sha != sha]
+            earlier = self._earlier_reviews(task, sha)
             previous = [f for r in earlier for f in r.findings]
             if sections:
                 # A reload repeats the review of this commit: the first pass's findings stay on it.
@@ -581,6 +579,32 @@ class VerificationSteps:
             if r.reviewer_role == role
             and r.settings_version == run.settings_version
             and r.coverage is not None
+        ]
+
+    def _test_summary(self, task: Task, sha: str) -> str:
+        latest: dict[str, TestRecord] = {}
+        for record in self.store.test_executions(task_id=task.id, sha=sha):
+            latest[record.command_id] = record
+        return (
+            "\n".join(
+                f"- {t.command_id}: {t.status} (exit code {t.exit_code})"
+                + (f" - {t.summary}" if t.summary else "")
+                for t in latest.values()
+            )
+            or "no test run recorded"
+        )
+
+    def _earlier_reviews(self, task: Task, sha: str) -> list[ReviewRecord]:
+        """Reviews of earlier commits of this task whose findings a re-review checks.
+
+        Advisory panel reviews are left out: their findings never went to the worker, and no
+        reviewer sees another advisory reviewer's opinion. An extra (escalation) review's
+        objections did go back as a correction, so they are checked like the binding ones.
+        """
+        return [
+            r
+            for r in self.store.reviews(task_id=task.id)
+            if r.reviewed_sha != sha and not is_panel_role(r.reviewer_role)
         ]
 
     def _last_test_output(self, task: Task, sha: str) -> str:

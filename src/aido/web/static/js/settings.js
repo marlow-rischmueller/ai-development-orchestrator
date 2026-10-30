@@ -350,7 +350,7 @@ function workflowCard() {
     el("p", { class: "muted small", text: "Erreicht ein Fenster den Wert, startet AIDO keine neuen Aufrufe dieses Anbieters mehr; ein laufender Schritt wird sauber beendet. Nach dem Reset geht es selbstständig weiter. 100 % = erst beim echten Limit. Nur echte Anbieterwerte zählen – ohne verlässliche Werte reagiert AIDO auf die Limitmeldung der CLI." }),
     toggle("resume_worker_session", "Korrekturen setzen die Worker-Sitzung fort", "spart Tokens: der Worker kennt Aufgabe und Code schon"),
     toggle("worker_self_test", "Worker darf die Tests selbst ausführen", "in der Sandbox, wenn isoliert – findet Fehler vor dem Review"),
-    ollamaBinding());
+    ollamaBinding(), advisoryReviews());
 }
 
 function gitCard() {
@@ -410,6 +410,27 @@ async function save() {
 
 export function hasUnsavedChanges() {
   return dirty;
+}
+
+// Advisory local reviews (aido/engine/advisory.py): extra opinions of local models on every
+// commit, each in its own context. They never approve; the regular review stays binding.
+function advisoryReviews() {
+  const models = el("input", { type: "text", value: (s().advisory_review_models || []).join(", "), maxlength: 420,
+    placeholder: "z. B. gemma4:31b-it-q4_K_M, qwen3.8:27b",
+    on: { change: (e) => set("advisory_review_models", e.target.value.split(",").map((x) => x.trim()).filter(Boolean)) } });
+  const profile = el("input", { type: "text", value: s().advisory_review_effort || "standard", maxlength: 40,
+    on: { change: (e) => set("advisory_review_effort", e.target.value.trim() || "standard") } });
+  const modes = [["off", "nur anzeigen"], ["ask", "nachfragen (empfohlen)"],
+    ["claude-code", "automatisch Claude Code fragen"], ["codex-cli", "automatisch Codex CLI fragen"]];
+  const mode = el("select", { on: { change: (e) => set("advisory_escalation", e.target.value) } },
+    ...modes.map(([value, label]) => el("option", { value, text: label, selected: s().advisory_escalation === value || undefined })));
+  return el("div", { class: "block" },
+    el("h3", { text: "Beratende lokale Zusatzprüfungen" }),
+    el("p", { class: "small", text: "Bis zu vier lokale Modelle prüfen jeden Commit zusätzlich, jedes in eigenem, frischem Kontext und ohne die anderen Ergebnisse zu sehen. AIDO führt die Befunde zusammen, zeigt Übereinstimmungen und Widersprüche; ein Befund, den nur ein Modell meldet, bleibt offen. Diese Prüfungen geben nie etwas frei. Dasselbe Modell darf mehrfach eingetragen werden – das zählt aber nicht als unabhängige Bestätigung." }),
+    el("label", {}, "Modelle (Ollama-Tags, durch Komma getrennt; leer = aus)", models),
+    el("label", {}, "Ollama-Profil", profile),
+    el("label", {}, "Wenn die reguläre Prüfung freigibt, beratende Prüfer aber schwere Einwände melden", mode),
+    el("p", { class: "small muted", text: "„Automatisch fragen“ ist Ihre ausdrückliche Freigabe für einen zusätzlichen Aufruf bei diesem Anbieter (Abo-Kontingent). Bestätigt er einen Fehler, folgt eine Korrekturrunde; seine Zustimmung ersetzt nicht die reguläre Prüfung." }));
 }
 
 // Local models: reviews are advisory unless the user binds exact model versions here; the gate

@@ -49,6 +49,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+from aido.engine.advisory import binding_reviews
 from aido.engine.finalize import FinalizeError, _verify_evidence, _verify_inherited_evidence
 from aido.engine.handoff import Scrubber
 from aido.git.repo import GitError, GitRepo
@@ -464,7 +465,7 @@ class GitHubService:
                 )
                 or "–"
             )
-            reviews = [r for r in self.store.reviews(task_id=task.id, sha=sha)]
+            reviews = binding_reviews(self.store.reviews(task_id=task.id, sha=sha))
             review = reviews[-1] if reviews else None
             review_text = "–"
             if review:

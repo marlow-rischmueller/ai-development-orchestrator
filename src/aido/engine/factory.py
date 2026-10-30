@@ -57,8 +57,17 @@ def build_agents(
             worker=_make(WORKERS, settings.worker_harness, local),
             reviewer=_make(REVIEWERS, settings.reviewer_harness, local),
             planner=_make(PLANNERS, settings.planner_harness, local),
+            # Advisory reviewers are local models only (no automatic provider switch).
+            advisory=tuple(OllamaReviewer(local) for _ in settings.advisory_review_models),
+            escalation={h: REVIEWERS[h]() for h in ("claude-code", "codex-cli")},
         )
-    return AgentSet(worker=MockWorker(), reviewer=MockReviewer(), planner=MockPlanner())
+    return AgentSet(
+        worker=MockWorker(),
+        reviewer=MockReviewer(),
+        planner=MockPlanner(),
+        advisory=tuple(MockReviewer() for _ in settings.advisory_review_models),
+        escalation={h: MockReviewer() for h in ("claude-code", "codex-cli")},
+    )
 
 
 def self_test_bin() -> Path | None:

@@ -1,5 +1,6 @@
 // Task drawer: details, editing, messages to the agent, history of commits/tests/reviews.
 
+import { advisoryBox } from "./advisory.js";
 import { api, patch, post, put } from "./api.js";
 import { button, chip, clear, confirmDialog, dateTime, duration, el, kv, short, time, toast } from "./dom.js";
 import { AUTO, decisionText, effortLabel, effortsFor, modelsFor } from "./modelchoice.js";
@@ -52,7 +53,7 @@ function renderDrawer(drawer, data) {
     task.depends_on.length ? el("span", { class: "muted small", text: ` hängt ab von ${task.depends_on.join(", ")}` }) : null);
   const reason = task.reason_de ? el("p", { class: task.status === "blocked" ? "error" : "muted", text: task.reason_de }) : null;
   clear(drawer, header, status, reason, editor(task, editable), routingBox(task, data, editable), actions(task), messages(task, data.messages),
-    history(data), technical() ? el("details", {}, el("summary", { text: "Technische Daten" }), kv([
+    advisoryBox(task, data.advisory, () => { openTask(task.id); emitRefresh(); }), history(data), technical() ? el("details", {}, el("summary", { text: "Technische Daten" }), kv([
       ["Branch", task.branch || "–"], ["Basis", task.base_sha || "–"], ["Kopf", task.head_sha || "–"],
       ["Integriert", task.integrated_sha || "–"], ["Versuch", task.attempt], ["Technische Wiederholungen", task.technical_retries],
     ])) : null);
@@ -171,8 +172,9 @@ function messages(task, list) {
 
 function history(data) {
   const box = el("div", { class: "block" }, el("h3", { text: "Verlauf dieser Aufgabe" }));
-  if (data.reviews.length) {
-    for (const review of data.reviews) {
+  const binding = data.reviews.filter((r) => !r.advisory);
+  if (binding.length) {
+    for (const review of binding) {
       const approved = review.verdict === "approved";
       box.append(el("article", { class: `review ${approved ? "ok" : "bad"}` },
         el("p", {}, chip(approved ? "freigegeben" : "Änderungen nötig", approved ? "success" : "warning"),
@@ -193,7 +195,7 @@ function history(data) {
     const total = reported.every((t) => t !== null) ? reported.reduce((a, b) => a + b, 0) : null;
     box.append(el("p", { class: "small", text: `Korrekturrunden: ${data.task.correction_rounds} · Tokens aller Agentenläufe: ${total === null ? "nicht vollständig gemeldet" : total.toLocaleString("de-DE")}` }));
     box.append(el("h3", { text: "Agentenläufe" }), el("ul", { class: "small plain" }, ...data.calls.map((c) => el("li", {},
-      el("span", { text: `${c.role === "worker" ? "Worker" : "Reviewer"} ${c.harness_label} · ${c.model || "?"}/${c.effort || "?"} · ${c.status} · ${duration(c.duration_seconds)} · ${tokenText(c.usage)} ` }),
+      el("span", { text: `${roleLabel(c.role)} ${c.harness_label} · ${c.model || "?"}/${c.effort || "?"} · ${c.status} · ${duration(c.duration_seconds)} · ${tokenText(c.usage)} ` }),
       button("Ausgabe", () => { state.openCall = c.id; location.hash = "#agenten"; }, "small"),
       c.routing ? el("details", { class: "small" }, el("summary", {}, "Warum dieses Modell?"),
         el("p", { text: decisionText(c.routing) }),
@@ -203,6 +205,13 @@ function history(data) {
     box.append(el("p", { class: "muted", text: "Noch nicht bearbeitet." }));
   }
   return box;
+}
+
+function roleLabel(role) {
+  if (role === "worker") return "Worker";
+  if (role === "advisory-escalation") return "Zusatzprüfung";
+  if (role.startsWith("advisory-")) return `Beratender Prüfer ${role.slice(9)}`;
+  return "Reviewer";
 }
 
 function coverageLine(review) {

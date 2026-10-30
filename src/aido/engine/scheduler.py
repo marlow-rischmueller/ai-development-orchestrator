@@ -26,6 +26,7 @@ each file stays small enough to be reviewed as a whole:
 - ``run_start``     checks before a run starts (``RunStartChecks``)
 - ``worker_step``   worktree, worker call, commit (``WorkerSteps``)
 - ``verification``  tests, checks, review, gate (``VerificationSteps``)
+- ``advisory_step`` advisory local reviews and their extra review (``AdvisorySteps``)
 - ``task_outcome``  corrections, integration, failures, usage waits (``TaskOutcomes``)
 
 They are parts of one class, not layers: they share the orchestrator's state
@@ -40,13 +41,14 @@ import threading
 import time
 import uuid
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
 from aido.agents.base import AgentError, Planner, Reviewer, Worker
 from aido.agents.limits import MAX_PLAUSIBLE_RESET
+from aido.engine.advisory_step import AdvisorySteps
 from aido.engine.learning import RoutingService
 from aido.engine.run_start import QualityStop, RunStartChecks, RunStartError
 from aido.engine.task_outcome import TaskOutcomes
@@ -77,6 +79,10 @@ class AgentSet:
     worker: Worker
     reviewer: Reviewer
     planner: Planner | None = None
+    # One advisory reviewer per configured slot (aido.engine.advisory), same order.
+    advisory: tuple[Reviewer, ...] = ()
+    # Providers for an extra advisory review, used only with the user's decision/permission.
+    escalation: Mapping[str, Reviewer] = field(default_factory=dict)
 
 
 AgentFactory = Callable[[ProjectSettings], AgentSet]
@@ -88,7 +94,7 @@ def _utcnow() -> datetime:
     return datetime.now(UTC).replace(microsecond=0)
 
 
-class Orchestrator(RunStartChecks, WorkerSteps, VerificationSteps, TaskOutcomes):
+class Orchestrator(RunStartChecks, WorkerSteps, VerificationSteps, AdvisorySteps, TaskOutcomes):
     def __init__(
         self,
         *,

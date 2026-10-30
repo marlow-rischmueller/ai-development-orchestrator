@@ -326,6 +326,17 @@ def review_prompt(request: ReviewRequest) -> str:
             "",
             format_findings(request.previous_findings),
         ]
+    if request.advisory_findings:
+        parts += [
+            "",
+            "## Unconfirmed findings of local advisory reviewers (verify each one)",
+            "",
+            "Smaller local models reviewed this commit before you. Their findings may be wrong. "
+            "Check every one against the code: report it with your own explanation only if it "
+            "is real; ignore it if it is not. Your own review of the whole change still counts.",
+            "",
+            format_findings(request.advisory_findings),
+        ]
     if request.incremental_diff is not None and request.previous_sha:
         parts += [
             "",

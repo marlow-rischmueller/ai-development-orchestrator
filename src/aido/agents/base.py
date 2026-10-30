@@ -138,6 +138,8 @@ class ReviewRequest:
     # Context the reviewer asked for in the previous call of this commit: (heading, text).
     reload_sections: tuple[tuple[str, str], ...] = ()
     reload_unresolved: tuple[str, ...] = ()
+    # Extra (advisory) review only: unconfirmed findings of local reviewers to verify.
+    advisory_findings: tuple[Finding, ...] = ()
 
 
 @dataclass(frozen=True)
