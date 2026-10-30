@@ -52,11 +52,7 @@
           "umgekehrt",
           "revers",
           "ohne id",
-          "without id",
-          "even without",
-          "auch ohne",
-          "unwirksam",
-          "ineffective"
+          "without id"
         ]
       ],
       "description": "Der Test prüft die verlangte Id-Reihenfolge nicht: a und b haben dieselbe Priorität, a ist aber durch c blockiert. Sie sind nie gleichzeitig bereit. Auch ohne Id-Sortierung besteht dieser Test. Kriterium 2 ist nicht erfüllt; einen Test mit zwei gleichzeitig bereiten Aufgaben entgegen der Einfügereihenfolge ergänzen."
