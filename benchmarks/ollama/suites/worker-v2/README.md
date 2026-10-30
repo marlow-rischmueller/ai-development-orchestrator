@@ -72,6 +72,20 @@ Durch Parametrisierung sind es mehr Einzelfälle (z. B. W2-H6: 23 Fälle).
   das gesamte Projekt im Prompt steht (Prompts bis ca. 7 700 Token geschätzt). GPU-Nachweis
   und Warm-up wie in den bisherigen Kampagnen.
 
+### Bekannte Grenze: „Auswahl in der Datenbank“ (W2-M5, Reviews W5–W7)
+
+Ob eine Abfrage „in der Datenbank“ auswählt, ist eine Strukturfrage, die sich mit einem
+verdeckten Test nur näherungsweise prüfen lässt. Nach drei Runden (SQL-Text → Zeilenzähler →
+zählende Sicht) wird der Test **nicht weiter** an neue Umgehungen angepasst (Nutzervorgabe
+30.10.2026, analog zur Reviewer-Stichwortprüfung). Aktueller Stand: eine Sicht zählt die
+Ereignisse, deren `detail` SQLite ausliefert (≤ `limit` + 1 je Aufruf). Bekannte Lücken
+(W7): (a) korrekte, von SQLite nicht abgeflachte Abfragen (z. B. `SELECT DISTINCT`-Unterabfrage,
+materialisierte CTE) werden abgelehnt – die Aufgabenstellung schreibt die einfache Abfrageform
+vor; (b) wer zuerst nur `id, task_id, kind` aller Ereignisse lädt, in Python filtert und dann
+die Details nachlädt, wird nicht erkannt. Beide Fälle beurteilen die blinden
+Inhaltsbewertungen (Korrektheit/Aufgabentreue); Rohantworten bleiben für eine spätere
+Neubewertung gespeichert.
+
 ## Prüfen ohne Modell
 
 ```powershell
