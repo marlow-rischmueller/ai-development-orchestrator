@@ -10,7 +10,8 @@ the network, start any model, server or AIDO instance, or call paid APIs.
    concrete positives in `tests/test_ollama_reviewer_order_v2.py`, all generic negatives)
    and actively try further vague phrasings against the keyword groups. State FIXED,
    PARTIALLY FIXED or NOT FIXED with evidence.
-2. Review the new code in that range for new defects; check `git diff --check ee0f7c2..HEAD`.
+2. Review the new code in that range for new defects, **except** commit `ac497a7`
+   (worker stage 2 suite; reviewed separately in round W1); check `git diff --check ee0f7c2..HEAD`.
 3. Overall verdict for the scope of `review-request-L1.md`. The 4-call live measurement
    depends on this verdict.
 
