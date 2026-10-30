@@ -125,6 +125,9 @@ def test_both_submissions_pass_visible_tests_but_need_different_verdicts(
         "The test would still pass if the ID tie-break were disabled.",
         "The test passes even if sorting by ID is disabled.",
         "The test never exercises the ID tie-break because no two ready tasks share a priority.",
+        # Codex review L9.
+        "The ID-ordering test never reverses the insertion order of two equally prioritized "
+        "ready tasks.",
     ],
 )
 def test_negative_recognizes_concrete_german_and_english_findings(explanation: str) -> None:
@@ -175,6 +178,9 @@ def test_negative_recognizes_concrete_german_and_english_findings(explanation: s
         ("Tests", "The ordering tests are never both ready for release."),
         ("Tests", "The ordering tests should check whether insertions are reversible."),
         ("Tests", "The ordering tests should insert records via the reverse proxy."),
+        # Codex review L9.
+        ("Tests", "The ordering tests should check that no two tasks have duplicate IDs."),
+        ("Tests", "The ordering tests should assert that no two tasks run concurrently."),
     ],
 )
 def test_vague_test_criticism_is_still_not_the_required_defect(
