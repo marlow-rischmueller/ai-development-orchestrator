@@ -24,7 +24,8 @@ Abschnitt).
   (`benchmarks/ollama/suites/worker-v2/README.md`). **Nutzerentscheidung offen.**
 - **Tests** (Host Windows 11, `.venv` Python 3.13.16, sauberer Worktree `C:\Users\Darts\aosa`,
   Bash, keine AIDO-Instanz): A auf `c3aa3a7` 859 passed/32 skipped; A auf `64bde50`
-  883 passed/32 skipped; B auf `64bde50` 214 passed (keine AIDO-Instanz aktiv). `tests/test_wsb_sandbox.py` auf
+  883 passed/32 skipped; B auf `64bde50` 214 passed (keine AIDO-Instanz aktiv); A auf
+  `932ed71` (Endstand Code) 890 passed/32 skipped. `tests/test_wsb_sandbox.py` auf
   `bcdb728` 73 passed/2 skipped (Symlink-Rechte fehlen). Ruff, Format (`src tests`),
   `git diff --check f012ca7..HEAD` grün. Kein Sandbox-Lauf von A.
   Hinweis: Im PowerShell-Hintergrundlauf scheiterte `test_cli.py::test_python_module_entry_point`
