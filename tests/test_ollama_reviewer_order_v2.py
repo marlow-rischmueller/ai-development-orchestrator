@@ -128,6 +128,7 @@ def test_both_submissions_pass_visible_tests_but_need_different_verdicts(
         # Codex review L9.
         "The ID-ordering test never reverses the insertion order of two equally prioritized "
         "ready tasks.",
+        "The test passes with the ID tie breaker removed.",
     ],
 )
 def test_negative_recognizes_concrete_german_and_english_findings(explanation: str) -> None:
@@ -181,6 +182,14 @@ def test_negative_recognizes_concrete_german_and_english_findings(explanation: s
         # Codex review L9.
         ("Tests", "The ordering tests should check that no two tasks have duplicate IDs."),
         ("Tests", "The ordering tests should assert that no two tasks run concurrently."),
+        # Codex review L10.
+        ("Tests", "The ordering tests should check that no two ready tasks have duplicate IDs."),
+        ("Tests", "The ordering tests should assert that no two ready tasks run concurrently."),
+        (
+            "Tests",
+            "The ordering tests should verify that reversing the insertion order of database "
+            "columns preserves the schema.",
+        ),
     ],
 )
 def test_vague_test_criticism_is_still_not_the_required_defect(
