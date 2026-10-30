@@ -9,6 +9,15 @@ Ergebnisordner (Pfad steht in der lokalen, nicht versionierten Konfiguration
 Diese Datei enthält bewusst **keine** LAN-Adressen, Netzfreigabepfade, Prompts oder
 Modellantworten.
 
+## Stand 30.10.2026 abends – lokale Worker und Reviewer
+
+Siehe [RESUME_20261030.md](RESUME_20261030.md) (Erledigtes, nächste Schritte, Befehle),
+[SANDBOX_DECISION_20261030.md](SANDBOX_DECISION_20261030.md),
+[ADVISORY_REVIEWS.md](ADVISORY_REVIEWS.md), [LOCAL_WORKER_TASKS.md](LOCAL_WORKER_TASKS.md),
+`benchmarks/ollama/suites/{reviewer-order-v2,worker-v2}/README.md`,
+Prüfberichte `docs/evidence/ollama-next-20261030/` (L1–L10, W1–W4).
+Die folgenden Abschnitte beschreiben den Stand davor.
+
 ## Kurzstand (30.10.2026, zweite Sitzung)
 
 | Bereich | Stand |

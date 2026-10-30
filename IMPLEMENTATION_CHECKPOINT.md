@@ -1,3 +1,25 @@
+# Aktueller Arbeitsstand: lokale Worker und Reviewer (30.10.2026, 17:30)
+
+Branch `feat/ollama-local-workers-reviewers-20261030` (lokal) auf `ee0f7c2`, enthält den
+Codex-Branch `codex/sandbox-reviewer-v2-20261030` (Merge `3af122e`). `main` unverändert.
+Wiederaufnahme ohne erneute Analyse: `docs/ollama/RESUME_20261030.md`.
+
+- **Sandbox:** Codex CLI 0.166.0 startet AIDOs Profil weiterhin nicht. Vergleich und
+  Empfehlung (Windows Sandbox) in `docs/ollama/SANDBOX_DECISION_20261030.md` – Nutzerentscheidung
+  offen; nichts installiert, keine gespeicherte Worker-Antwort ausgeführt.
+- **Beratende lokale Mehrfach-Reviews** (`src/aido/engine/advisory*.py`, GUI, API): Codex L1/L2,
+  alle Produktbefunde behoben. Tests: `tests/test_advisory_reviews.py`, `tests/test_advisory_api.py`.
+- **R-E2 v2** (`benchmarks/ollama/suites/reviewer-order-v2`): Aufgabe von Codex, unabhängig
+  geprüft; Bewertung in L1–L10 verschärft, L11 ausstehend (Codex-Limit). Messung (4 Aufrufe)
+  noch nicht erfolgt.
+- **Worker-Stufe 2** (`benchmarks/ollama/suites/worker-v2`, 18 Aufgaben, Ziel/Detail): W1–W4,
+  Befunde behoben, W5 ausstehend.
+- Tests (Host Windows 11, Python 3.13.16, Worktree `aot7`, keine AIDO-Instanz): `3dfa19a`
+  A 755 passed/30 skipped, B 214 passed; Ruff/Format/diff-check an `4eea56e`+ grün; `src/`
+  seit `3dfa19a` unverändert. Kein Sandbox-Lauf von A.
+
+---
+
 # Separater Codex-Auftrag: Sandbox und Reviewer-v2 (30.10.2026)
 
 Eigener Branch `codex/sandbox-reviewer-v2-20261030`, Worktree `.worktrees/codex-sbv2`,
