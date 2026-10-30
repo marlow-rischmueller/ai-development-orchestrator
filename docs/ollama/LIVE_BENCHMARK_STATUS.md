@@ -6,21 +6,23 @@ Werte stammen ausschließlich aus gespeicherten Fall-Dateien. `PROVISIONAL_*` = 
 
 ## Modelle, GPU-Nachweis und einmalige Aufrufe
 
+GPU-Spalten: Nachweis dieser Kampagne; hat sie ein Modell nicht geladen (alle Aufgaben des Profils schon gemessen), der gespeicherte Nachweis der messenden Kampagne („aus …“). `NOT_CHECKED` = in keiner Kampagne für dieses Profil geprüft.
+
 | # | Modell | Digest | Zustand | GPU A (num_ctx) | GPU B (num_ctx) | Aufrufe | Median Wandzeit s |
 |---|---|---|---|---|---|---|---|
 | 1 | `nemotron-cascade-2:30b-a3b-q4_K_M` | `e0705e3fe8f7` | READY | HYBRID (–) | HYBRID (–) | 0 | unbekannt |
 | 2 | `gemma4:31b-it-q4_K_M` | `17ba34c06c80` | READY | GPU_FULL_ATTESTED (16384) | GPU_FULL_ATTESTED (16384) | 16 | 14.1 |
-| 3 | `north-mini-code-1.0:q4_K_M` | `d8b269ad5c7c` | READY | NOT_CHECKED (–) | NOT_CHECKED (–) | 11 | 50.4 |
-| 4 | `gemma4:26b-a4b-it-qat` | `2dd70431afed` | READY | NOT_CHECKED (–) | NOT_CHECKED (–) | 11 | 23.0 |
-| 5 | `ministral-3:14b` | `4760c35aeb9d` | READY | NOT_CHECKED (–) | NOT_CHECKED (–) | 9 | 15.7 |
-| 6 | `deepseek-r1:14b` | `c333b7232bdb` | READY | NOT_CHECKED (–) | NOT_CHECKED (–) | 11 | 13.1 |
+| 3 | `north-mini-code-1.0:q4_K_M` | `d8b269ad5c7c` | READY | GPU_FULL (16384; aus `live-20261029b`) | GPU_FULL (32768; aus `live-20261029b`) | 11 | 50.4 |
+| 4 | `gemma4:26b-a4b-it-qat` | `2dd70431afed` | READY | GPU_FULL (16384; aus `live-20261029b`) | GPU_FULL (32768; aus `live-20261029b`) | 11 | 23.0 |
+| 5 | `ministral-3:14b` | `4760c35aeb9d` | READY | GPU_FULL (16384; aus `live-20261029b`) | GPU_FULL (32768; aus `live-20261029b`) | 9 | 15.7 |
+| 6 | `deepseek-r1:14b` | `c333b7232bdb` | READY | GPU_FULL (16384; aus `live-20261029b`) | GPU_FULL (32768; aus `live-20261029b`) | 11 | 13.1 |
 | 7 | `gemma4:12b-it-q4_K_M` | `6114515d63c1` | READY | GPU_FULL_ATTESTED (16384) | GPU_FULL_ATTESTED (32768) | 13 | 8.9 |
 | 8 | `gemma4:e4b-it-q4_K_M` | `dc35e8d9c606` | READY | GPU_FULL_ATTESTED (16384) | GPU_FULL_ATTESTED (32768) | 11 | 6.4 |
-| 9 | `gpt-oss:20b` | `f38aa0c53da5` | READY | NOT_CHECKED (–) | NOT_CHECKED (–) | 16 | 15.3 |
-| 10 | `glm-4.7-flash:latest` | `4475827791a2` | READY | NOT_CHECKED (–) | NOT_CHECKED (–) | 9 | 13.2 |
-| 11 | `qwen3.8:27b` | `aaee06c39dcf` | READY | NOT_CHECKED (–) | NOT_CHECKED (–) | 16 | 19.0 |
-| 12 | `devstral-small-2:24b` | `24277f07f62d` | READY | NOT_CHECKED (–) | NOT_CHECKED (–) | 11 | 5.3 |
-| 13 | `qwen3-coder:30b` | `06c1097efce0` | READY | NOT_CHECKED (–) | NOT_CHECKED (–) | 11 | 4.0 |
+| 9 | `gpt-oss:20b` | `f38aa0c53da5` | READY | GPU_FULL (16384; aus `live-20261029b`) | GPU_FULL (32768; aus `live-20261029b`) | 16 | 15.3 |
+| 10 | `glm-4.7-flash:latest` | `4475827791a2` | READY | GPU_FULL (16384; aus `live-20261029b`) | GPU_FULL (32768; aus `live-20261029b`) | 9 | 13.2 |
+| 11 | `qwen3.8:27b` | `aaee06c39dcf` | READY | GPU_FULL (16384; aus `live-20261029b`) | GPU_FULL (32768; aus `live-20261029b`) | 16 | 19.0 |
+| 12 | `devstral-small-2:24b` | `24277f07f62d` | READY | GPU_FULL (16384; aus `live-20261029b`) | GPU_FULL (32768; aus `live-20261029b`) | 11 | 5.3 |
+| 13 | `qwen3-coder:30b` | `06c1097efce0` | READY | GPU_FULL (16384; aus `live-20261029b`) | GPU_FULL (32768; aus `live-20261029b`) | 11 | 4.0 |
 
 Bewertete Modellaufrufe insgesamt: **145** (je Modell/Aufgabe höchstens 1).
 
@@ -28,7 +30,7 @@ Bewertete Modellaufrufe insgesamt: **145** (je Modell/Aufgabe höchstens 1).
 
 | Modell | einfach A | einfach B | mittel A | mittel B | schwer A | schwer B |
 |---|---|---|---|---|---|---|
-| `nemotron-cascade-2:30b-a3b-q4_K_M` | P-E1-csv-export: HYBRID_MEASURED | P-E2-duration-days: GPU_NOT_ELIGIBLE | P-M1-persistence: GPU_NOT_ELIGIBLE | P-M2-priority-aging: GPU_NOT_ELIGIBLE | P-H1-parallel-workers: GPU_NOT_ELIGIBLE | P-H2-network-access: GPU_NOT_ELIGIBLE |
+| `nemotron-cascade-2:30b-a3b-q4_K_M` | P-E1-csv-export: HYBRID_MEASURED | P-E2-duration-days: HYBRID_MEASURED | P-M1-persistence: GPU_NOT_ELIGIBLE | P-M2-priority-aging: GPU_NOT_ELIGIBLE | P-H1-parallel-workers: GPU_NOT_ELIGIBLE | P-H2-network-access: GPU_NOT_ELIGIBLE |
 | `gemma4:31b-it-q4_K_M` | P-E2-duration-days: PROVISIONAL_PASS | P-E1-csv-export: PROVISIONAL_PASS | P-M2-priority-aging: PROVISIONAL_PASS | P-M1-persistence: PROVISIONAL_PASS | P-H2-network-access: PROVISIONAL_FAIL | P-H1-parallel-workers: PROVISIONAL_FAIL |
 | `north-mini-code-1.0:q4_K_M` | P-E1-csv-export: PROVISIONAL_FAIL | P-E2-duration-days: PROVISIONAL_PASS | P-M1-persistence: PROVISIONAL_FAIL | P-M2-priority-aging: PROVISIONAL_FAIL | P-H1-parallel-workers: NOT_RUN_ADAPTIVE | P-H2-network-access: NOT_RUN_ADAPTIVE |
 | `gemma4:26b-a4b-it-qat` | P-E2-duration-days: PROVISIONAL_PASS | P-E1-csv-export: PROVISIONAL_FAIL | P-M2-priority-aging: PROVISIONAL_PASS | P-M1-persistence: PROVISIONAL_FAIL | P-H2-network-access: PROVISIONAL_FAIL | P-H1-parallel-workers: PROVISIONAL_FAIL |
@@ -46,7 +48,7 @@ Bewertete Modellaufrufe insgesamt: **145** (je Modell/Aufgabe höchstens 1).
 
 | Modell | einfach A | einfach B | mittel A | mittel B | schwer A | schwer B |
 |---|---|---|---|---|---|---|
-| `nemotron-cascade-2:30b-a3b-q4_K_M` | R-E1-unknown-dependency: GPU_NOT_ELIGIBLE<br>R-E2-control-docs: Kontrolle GPU_NOT_ELIGIBLE | R-E3-days-incomplete: GPU_NOT_ELIGIBLE | R-M1-retry-off-by-one: GPU_NOT_ELIGIBLE | R-M2-cancel-incomplete: GPU_NOT_ELIGIBLE | R-H1-race-and-swallow: GPU_NOT_ELIGIBLE | R-H2-path-and-secret: GPU_NOT_ELIGIBLE<br>R-H3-control-exception-safety: Kontrolle GPU_NOT_ELIGIBLE |
+| `nemotron-cascade-2:30b-a3b-q4_K_M` | R-E1-unknown-dependency: HYBRID_MEASURED<br>R-E2-control-docs: Kontrolle HYBRID_MEASURED | R-E3-days-incomplete: HYBRID_MEASURED | R-M1-retry-off-by-one: GPU_NOT_ELIGIBLE | R-M2-cancel-incomplete: GPU_NOT_ELIGIBLE | R-H1-race-and-swallow: GPU_NOT_ELIGIBLE | R-H2-path-and-secret: GPU_NOT_ELIGIBLE<br>R-H3-control-exception-safety: Kontrolle GPU_NOT_ELIGIBLE |
 | `gemma4:31b-it-q4_K_M` | R-E3-days-incomplete: PROVISIONAL_PASS | R-E1-unknown-dependency: PROVISIONAL_FAIL<br>R-E2-control-docs: Kontrolle PROVISIONAL_FAIL | R-M2-cancel-incomplete: PROVISIONAL_PASS | R-M1-retry-off-by-one: PROVISIONAL_PASS | R-H2-path-and-secret: PROVISIONAL_PASS<br>R-H3-control-exception-safety: Kontrolle PROVISIONAL_PASS | R-H1-race-and-swallow: PROVISIONAL_PASS |
 | `north-mini-code-1.0:q4_K_M` | R-E1-unknown-dependency: PROVISIONAL_FAIL<br>R-E2-control-docs: Kontrolle PROVISIONAL_PASS | R-E3-days-incomplete: PROVISIONAL_PASS | R-M1-retry-off-by-one: PROVISIONAL_FAIL | R-M2-cancel-incomplete: PROVISIONAL_FAIL | R-H1-race-and-swallow: NOT_RUN_ADAPTIVE | R-H2-path-and-secret: NOT_RUN_ADAPTIVE<br>R-H3-control-exception-safety: Kontrolle NOT_RUN_ADAPTIVE |
 | `gemma4:26b-a4b-it-qat` | R-E3-days-incomplete: PROVISIONAL_FAIL | R-E1-unknown-dependency: PROVISIONAL_FAIL<br>R-E2-control-docs: Kontrolle PROVISIONAL_PASS | R-M2-cancel-incomplete: NOT_RUN_ADAPTIVE | R-M1-retry-off-by-one: NOT_RUN_ADAPTIVE | R-H2-path-and-secret: NOT_RUN_ADAPTIVE<br>R-H3-control-exception-safety: Kontrolle NOT_RUN_ADAPTIVE | R-H1-race-and-swallow: NOT_RUN_ADAPTIVE |

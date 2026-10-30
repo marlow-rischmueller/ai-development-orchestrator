@@ -9,7 +9,7 @@ Ergebnisordner (Pfad steht in der lokalen, nicht versionierten Konfiguration
 Diese Datei enthält bewusst **keine** LAN-Adressen, Netzfreigabepfade, Prompts oder
 Modellantworten.
 
-## Kurzstand (30.10.2026, nachts)
+## Kurzstand (30.10.2026, zweite Sitzung)
 
 | Bereich | Stand |
 |---|---|
@@ -19,7 +19,9 @@ Modellantworten.
 | GUI/CLI | Anbieterwahl „Ollama (lokal)“ mit Profilen, Statuskarte (Server, Modelle, GPU laut Server, Eignung), Projektschalter; `aido ollama status`, `aido ollama import-assessments` (unter der Update-Koordination) |
 | Benchmark-Harness | Protokoll 2.0 ([BENCHMARK_PROTOCOL.md](BENCHMARK_PROTOCOL.md)): Einmal-Regel (Ledger), A/B disjunkt, GPU-Gate vor jedem Aufruf, adaptive Stufen; blind/handoff/export; `AKTUELLER_STAND.md` |
 | Live-Benchmark | `live-20261029b` (105 Aufrufe) + **`live-20261030a`** (gemma4-Nachmessung, 40 Aufrufe) = **145** einmalige bewertete GPU-Aufrufe; Übersicht [LIVE_BENCHMARK_STATUS.md](LIVE_BENCHMARK_STATUS.md) |
-| Hybrid-Kurztest | Profil H (eigene Kampagnen, nie mit A/B vermischt); `hybrid-20261030a`: 1 Aufruf (nemotron, P-E1) – [HYBRID_SHORT_TEST.md](HYBRID_SHORT_TEST.md) |
+| Hybrid-Kurztest | Profil H (eigene Kampagnen, nie mit A/B vermischt), Harness unabhängig freigegeben (Codex H2 `b28846d`); `hybrid-20261030a` 1 + `hybrid-20261030b` 4 Aufrufe (nemotron, alle einfachen Planer-/Reviewer-Aufgaben) – [HYBRID_SHORT_TEST.md](HYBRID_SHORT_TEST.md) |
+| Messungen gesamt | **150** einmalige Aufrufe (145 GPU + 5 Hybrid), Ledger ↔ Falldateien geprüft: 0 Befunde |
+| Blinde Bewertung | Runde `blind-20261030` vorbereitet (150 Pakete, 14 Blöcke, Kalibrierung), Bewertungsrunden-Code unabhängig freigegeben (Codex H6 `a4ef12f`); **noch keine Bewertung** |
 | Unabhängiger Codex-Review | Runden 1–14 jeweils CHANGES_REQUESTED, alle Befunde bearbeitet (Tabelle in `docs/evidence/ollama-impl-20261029/README.md`); ab Runde 9 betrafen sie **nur noch** das Entfernen von Zugangsdaten vor dem Senden (sonst kein Blocker). **Nutzerentscheidung 29.10.2026 (Option b):** der Zugangsdatenschutz gilt als dokumentierte Best-Effort-Sicherung, weitere Runden sind eingestellt (Runde 15 auf `e2f08c0` abgebrochen, kein Bericht). **Keine formale unabhängige Freigabe.** |
 | Sandbox | **BLOCKED** (Codex CLI 0.165.0): Worker-Testausführung/-Bewertung offen |
 
@@ -38,7 +40,7 @@ Modellantworten.
 |---|---|
 | Entwicklungsbranch | `feat/ollama-integration-20261029` (nur lokal, nicht gepusht) |
 | Basis | `prep/ollama-phase2-20261029` @ `8b1fdf5` (enthält Qualitätsphase 1) |
-| Letzter Code-Stand | `4674c97` (Harness: Profil H); Produktcode unter `src/` unverändert seit `e2f08c0` |
+| Letzter Code-Stand | `a4ef12f` (Harness: Profil H + Bewertungsrunden); Produktcode unter `src/` unverändert seit `e2f08c0` |
 | main | unverändert, keine Änderung ohne Freigabe |
 
 ## Tests (Host Windows 11, Python 3.13.16, keine AIDO-Instanz; A auf dem Host ist kein Sandbox-Nachweis)
@@ -57,13 +59,16 @@ Modellantworten.
 | `5e11314` (eigener Worktree) | 652 passed, 30 skipped | 213 passed |
 | `03c0700` (eigener Worktree) | 653 passed, 30 skipped | 213 passed |
 | `e2f08c0` (eigener Worktree) | 654 passed, 30 skipped | 213 passed |
-| `4674c97` (Profil H, Worktree `aot7`, aus Bash) | **658 passed, 30 skipped** | **213 passed** |
+| `4674c97` (Profil H, Worktree `aot7`, aus Bash) | 658 passed, 30 skipped | 213 passed |
+| `a3cdd31` (Worktree `aot7`, aus Bash) | 663 passed, 30 skipped | 213 passed |
+| `240ebef` (Worktree `aot7`, aus Bash) | 666 passed, 30 skipped | 213 passed |
+| `a4ef12f` (Code-Endstand, Worktree `aot7`, aus Bash) | **667 passed, 30 skipped** | **213 passed** |
 
 Hinweis 30.10.2026: aus der PowerShell-Werkzeugsitzung (Konsolen-Codepage 65001) schlägt
 `tests/test_cli.py::test_python_module_entry_point` fehl (Kindprozess-Ausgabe als cp1252
 dekodiert) – identisch auf `e2f08c0`, also Umgebungseffekt, keine Regression; aus Bash grün.
 
-**Wiederaufnahme:** Harness-Stand `4674c97` (Profil H; nicht unabhängig reviewt), Produktcode `e2f08c0`; A/B darauf siehe Tabelle. Keine laufende Review-Runde. Nächste Schritte hängen an Nutzerangaben (unten). Eine spätere neue Review-Runde wäre mit `review-request-15.md` im Worktree `C:\Users\Darts\aorv` (auf `e2f08c0`) möglich.
+**Wiederaufnahme:** Code-Endstand `a4ef12f` (Harness: Profil H und Bewertungsrunden, beide unabhängig freigegeben), Produktcode `e2f08c0`; A/B darauf siehe Tabelle. Keine laufende Review-Runde, kein laufender Läufer.
 
 Ollama-Tests auf `de7056d` (`tests/test_ollama_*.py`): Provider 47 passed/1 skipped (Symlink-Recht fehlt), Kampagne/Benchmark/Web grün. Ruff, Format, `git diff --check` sauber.
 
@@ -129,21 +134,67 @@ Ollama-Tests auf `de7056d` (`tests/test_ollama_*.py`): Provider 47 passed/1 skip
   (Einmal-Regel) und `/api/ps` liefert für gemma4 keinen auswertbaren GPU-Anteil.
 - Blindpaket (1) und Starttexte im Kampagnenordner; Bericht: [HYBRID_SHORT_TEST.md](HYBRID_SHORT_TEST.md).
 
+## Unabhängige Codex-Reviews 30.10.2026 (`docs/evidence/ollama-hybrid-20261030/`)
+
+`codex exec --sandbox read-only` im getrennten Worktree `C:\Users\Darts\aorv`; Auftrag und
+Bericht je Runde als `review-request-H<n>.md` / `codex-review-H<n>-<sha>.md`.
+
+| Runde | Stand | Ergebnis | Behandlung |
+|---|---|---|---|
+| H1 | `4674c97` Profil H | CHANGES_REQUESTED: Gate akzeptiert unbekannte Modelldateigröße; Hybridbericht nutzt jüngste statt eigener Vorbereitung (2 × medium) | `b28846d` |
+| H2 | `b28846d` | **APPROVED** (beide FIXED, keine neuen) – Freigabe für die vier Hybridaufrufe | – |
+| H3 | `d2d33e6` Bewertungsrunden | CHANGES_REQUESTED: 3 high (Kampagnen-IDs in `round.json`, Codex-Rohausgaben/Fortschritt für Claude sichtbar, Spool-Überschreiben), 4 medium, 1 low | `a3cdd31` |
+| H4 | `a3cdd31` | CHANGES_REQUESTED: 6 von 8 FIXED; offen: Zeilen-Fallback im Parser, gleichzeitige Übernahmen; neu: Spool-Wiederherstellung für `evaluation-rounds/` (3 × medium) | `240ebef` |
+| H5 | `240ebef` | CHANGES_REQUESTED: H4-Befunde FIXED; neu: gleichzeitiges `collect` (medium) | `a4ef12f` |
+| H6 | `a4ef12f` | **APPROVED** (FIXED, keine neuen Befunde) | – |
+
+## Hybrid-Nachtest `hybrid-20261030b` (Nutzerfreigabe 30.10.2026, genau vier Aufgaben)
+
+- Ledger vorher geprüft: für nemotron nur `P-E1-csv-export`; die vier Aufgaben frei.
+  `init --hybrid` mit Harness `b28846d` (Worktree `C:\Users\Darts\aohy`, Digest
+  `9963d35c0f43`); Start 23:53:14 UTC (29.10.), Ende 23:54:58 UTC, Exit 0; Läufer-PID 13812.
+- Vorbereitung: Laden 16k 81,3 s, `/api/ps` nur nemotron (`e0705e3fe8f7…`), Kontext 16384,
+  91 % GPU; Warm-up 0,5 s; vor/nach jedem Aufruf `HYBRID`.
+- Ergebnisse: P-E2 bestanden (6,7 s, 106,8 tok/s), R-E1 und R-E3 nicht bestanden (Freigabe
+  trotz Pflichtfehler; 2,1 s), R-E2 (Kontrolle) bestanden (2,4 s). Details und vorsichtiger
+  GPU-Vergleich: [HYBRID_SHORT_TEST.md](HYBRID_SHORT_TEST.md). Keine weiteren Hybridtests.
+
+## Rohdaten-Zustand (30.10.2026)
+
+- 150 Ledger-Einträge (`live-20261029b` 105, `live-20261030a` 40, `hybrid-20261030a` 1,
+  `hybrid-20261030b` 4); je Eintrag `claim`, `request.md/json`, `metrics`, `verdict` und bei
+  Antworten `response.md`, `raw-response.json`, `objective.json` vorhanden; Digest, Aufgabe,
+  Profil und Hybrid-Kennzeichen stimmen mit dem Ledger überein; lokale Ledger-Spiegel
+  vollständig; Spool `pending.jsonl` leer → **0 Befunde**.
+- Status: 116 objektiv bewertet + 5 abgeschnitten (GPU) bzw. 5 bewertet (Hybrid);
+  **24 Worker-Antworten `PENDING_SANDBOX`** (18 + 6), nicht erneut angefragt.
+- GPU-Status-Übersicht: `NOT_CHECKED` bei Modellen, die `live-20261030a` nicht geladen hat,
+  war eine Anzeigefrage – der Bericht zeigt jetzt den gespeicherten Nachweis der messenden
+  Kampagne („aus `live-20261029b`“); historische Nachweise unverändert.
+
+## Blinde Bewertung – Runde `blind-20261030` (vorbereitet, nicht durchgeführt)
+
+- `evalround init --campaigns live-20261030a,hybrid-20261030a,hybrid-20261030b,live-20261029b`
+  (Code `a4ef12f`): 150 Pakete (Planer 62, Reviewer 64, Worker 24), bytegleiche Kopien der
+  Blindpakete; 105 doppelte Pakete aus `live-20261029b` übersprungen; keine Modellnamen gefunden.
+- Ordner `evaluation-rounds/blind-20261030/` im Ergebnisordner: `packages/`, `kalibrierung/`
+  (K-1…K-4, Referenzlösungen), `RUBRIK.md`, `BEWERTERAUFTRAG.md`, `BLOCKS.md` (P01–P06,
+  R01–R06, W01–W02, je ≤ 12), `claude/` und `codex/` mit Startdatei, `bewertungen/`,
+  `FORTSCHRITT.md`. Zuordnung und Codex-Rohausgaben in `private/evaluation-rounds/blind-20261030/`.
+- Die früheren Startdateien in den Kampagnenordnern sind in `UEBERHOLT_REVIEW_START_*.md`
+  umbenannt (daneben `BEWERTUNG_HIER_NICHT.md`), um Doppelbewertungen zu vermeiden.
+- Übergaben: [REVIEW_HANDOFF_CLAUDE.md](REVIEW_HANDOFF_CLAUDE.md),
+  [REVIEW_HANDOFF_CODEX.md](REVIEW_HANDOFF_CODEX.md).
+
 ## Offene Nutzerangaben
 
-1. **Weitere Hybridtests nemotron** (empfohlen: übrige einfache Aufgaben P-E2, R-E1–R-E3 in H;
-   je Aufgabe Sekunden bis wenige Minuten plus einmalig ~1,5 min Laden) – nur nach erneuter Freigabe.
+1. Blinde Bewertungen in neuen Sitzungen starten (Claude und Codex getrennt, siehe Übergaben).
 2. **Sandbox**: Entscheidung, wie nachweisbare Isolation für Worker-Tests hergestellt wird
    (z. B. andere Codex-Version; jede Variante braucht erneut `verify_sandbox`).
-3. Blinde Bewertungen in neuen Claude-/Codex-Sitzungen (Starttexte in den Kampagnenordnern
-   `live-20261029b`, `live-20261030a`, `hybrid-20261030a`).
-4. Unabhängiger Review der Harness-Änderung `4674c97` (Profil H) steht aus.
 
 ## Nächster ausführbarer Schritt
 
-1. Nach Nutzerentscheidung: weitere Hybridaufgaben für nemotron (neue Kampagne `hybrid-…` mit
-   `--hybrid --models nemotron-cascade-2:30b-a3b-q4_K_M --tasks <ungemessene Aufgaben>`).
-2. Blinde Bewertungen (Starttexte), danach `campaign export` (nur GPU-Kampagnen) →
-   `aido ollama import-assessments`.
-3. Status/Export älterer GPU-Kampagnen ab jetzt nur mit Harness ≥ `4674c97` erzeugen (kennt
-   `HYBRID_MEASURED`).
+1. Neue Claude-Sitzung: `claude/REVIEW_START_CLAUDE.md` der Runde (Kalibrierung, dann Blöcke).
+2. Codex je Block laut `codex/REVIEW_START_CODEX.md`, danach `evalround ingest`.
+3. Nach beiden: `evalround collect --id blind-20261030`, dann `campaign export --id
+   live-20261030a` → `aido ollama import-assessments` (Hybrid-Kampagnen werden nie exportiert).
