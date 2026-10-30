@@ -13,8 +13,8 @@ Abschnitt).
   `%LOCALAPPDATA%\AIDO-WSB-Pilot\tools` (Python 3.13.16, pytest 9.1.1). Live-Pilot noch
   **nicht** gelaufen.
 - **Sicherheitsreviews Sandbox (Codex, frisch je Runde):** WSB1 (6 high/4 medium) → WSB2 →
-  WSB3 → WSB4 → WSB5 (2 high, Unterbrechungs-Randfälle) → behoben in `bcdb728`; WSB6 siehe
-  `docs/evidence/wsb-pilot-20261030/`.
+  WSB3 → WSB4 → WSB5 (2 high, Unterbrechungs-Randfälle) → behoben in `bcdb728`; **WSB6
+  APPROVED** (`bcdb728`, nur synthetischer Pilot; reale Systemprüfungen ausstehend).
 - **Reviewer-Bewertung:** Stichwortprüfung = Vorfilter; Strukturtor `structural_ok` + beide
   validierten blinden Inhaltsbewertungen (≥ 70, Abweichung < 25) entscheiden. Codex
   L11–L14 behoben, **L15 APPROVED** (`64bde50`): L1-Umfang freigegeben; die 4-Aufruf-Messung
