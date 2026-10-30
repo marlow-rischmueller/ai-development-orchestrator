@@ -21,7 +21,8 @@ Modellantworten.
 | Live-Benchmark | `live-20261029b` (105 Aufrufe) + **`live-20261030a`** (gemma4-Nachmessung, 40 Aufrufe) = **145** einmalige bewertete GPU-Aufrufe; Übersicht [LIVE_BENCHMARK_STATUS.md](LIVE_BENCHMARK_STATUS.md) |
 | Hybrid-Kurztest | Profil H (eigene Kampagnen, nie mit A/B vermischt), Harness unabhängig freigegeben (Codex H2 `b28846d`); `hybrid-20261030a` 1 + `hybrid-20261030b` 4 Aufrufe (nemotron, alle einfachen Planer-/Reviewer-Aufgaben) – [HYBRID_SHORT_TEST.md](HYBRID_SHORT_TEST.md) |
 | Messungen gesamt | **150** einmalige Aufrufe (145 GPU + 5 Hybrid), Ledger ↔ Falldateien geprüft: 0 Befunde |
-| Blinde Bewertung | Runde `blind-20261030` vorbereitet (150 Pakete, 14 Blöcke, Kalibrierung), Bewertungsrunden-Code unabhängig freigegeben (Codex H6 `a4ef12f`); **noch keine Bewertung** |
+| Blinde Bewertung | Runde `blind-20261030` **abgeschlossen**: Claude 154/154 und Codex 154/154 gültig (Codex mit 6 genehmigten Korrekturen), `evalround collect` 300 kopiert / 0 Konflikte; Gesamtauswertung im Ergebnisordner `auswertung-20261030/` (siehe Abschnitt unten) |
+| AIDO-Export | `campaign export --id live-20261030a` 130 gültige Einträge (0 Worker-PASS/FAIL, 0 Hybrid, keine bindenden Reviews möglich); **nicht** in die Nutzerdaten importiert (Freigabe offen) |
 | Unabhängiger Codex-Review | Runden 1–14 jeweils CHANGES_REQUESTED, alle Befunde bearbeitet (Tabelle in `docs/evidence/ollama-impl-20261029/README.md`); ab Runde 9 betrafen sie **nur noch** das Entfernen von Zugangsdaten vor dem Senden (sonst kein Blocker). **Nutzerentscheidung 29.10.2026 (Option b):** der Zugangsdatenschutz gilt als dokumentierte Best-Effort-Sicherung, weitere Runden sind eingestellt (Runde 15 auf `e2f08c0` abgebrochen, kein Bericht). **Keine formale unabhängige Freigabe.** |
 | Sandbox | **BLOCKED** (Codex CLI 0.165.0): Worker-Testausführung/-Bewertung offen |
 
@@ -172,7 +173,7 @@ Bericht je Runde als `review-request-H<n>.md` / `codex-review-H<n>-<sha>.md`.
   war eine Anzeigefrage – der Bericht zeigt jetzt den gespeicherten Nachweis der messenden
   Kampagne („aus `live-20261029b`“); historische Nachweise unverändert.
 
-## Blinde Bewertung – Runde `blind-20261030` (vorbereitet, nicht durchgeführt)
+## Blinde Bewertung – Runde `blind-20261030` (Vorbereitung; historisch, Ergebnis siehe unten)
 
 - `evalround init --campaigns live-20261030a,hybrid-20261030a,hybrid-20261030b,live-20261029b`
   (Code `a4ef12f`): 150 Pakete (Planer 62, Reviewer 64, Worker 24), bytegleiche Kopien der
@@ -186,15 +187,41 @@ Bericht je Runde als `review-request-H<n>.md` / `codex-review-H<n>-<sha>.md`.
 - Übergaben: [REVIEW_HANDOFF_CLAUDE.md](REVIEW_HANDOFF_CLAUDE.md),
   [REVIEW_HANDOFF_CODEX.md](REVIEW_HANDOFF_CODEX.md).
 
+## Auswertung `blind-20261030` (30.10.2026, abgeschlossen)
+
+Code unverändert `c257f77`; keine Modellaufrufe, keine neuen Bewertungen, keine Änderung von
+Originaldateien. Belege und Bericht im Ergebnisordner unter `auswertung-20261030/` und als
+ZIP `AIDO_Ollama_Gesamtauswertung_20261030.zip` (Rohantworten nicht enthalten).
+
+- **Claude-Import:** Claude schreibt laut `CLAUDE_WRITE` direkt nach `claude/bewertungen/`;
+  `evalround ingest --evaluator claude` mit allen 154 Datensätzen → 154 `already_present`,
+  0 abgelehnt; `evalround status` vollständig; SHA-256 vor/nach unverändert (nur
+  `claude/FORTSCHRITT.md` neu erzeugt, Vorversion gesichert). Belege in
+  `evaluation-rounds/blind-20261030/claude/import-20261030T122526Z/`. Rundung: 30 ,5-Fälle
+  ties-to-even wie das Werkzeug; keine Korrektur nötig.
+- **Codex:** Abschlussaudit nachgeprüft (Original-Hashes, Endstand, Ingest-Quelle); die sechs
+  Korrekturen nicht erneut übernommen.
+- **`evalround collect`:** 300 kopiert, 0 Konflikte, 300/300 bytegleich.
+- **Befunde (Einzelmessungen, n = 1):** Abweichungen Claude/Codex ≥ 25: 15, davon 12 durch die
+  Kontrollaufgabe `R-E2-control-docs` (= Kalibrierfall K-1): ihr Test prüft das verlangte
+  Id-Kriterium nicht, die erwartete Freigabe ist strittig (Suite-Korrektur offen). Kein Modell
+  erreicht das Protokollkriterium „geeignet“; „eingeschränkt geeignet“ nur
+  `gemma4:31b-it-q4_K_M` Reviewer schwer und `qwen3.8:27b` Reviewer mittel. Planer schwach
+  (4 von 60 streng bestanden), Worker ungeprüft.
+- **Export:** 130 Einträge (PASS 19, FAIL 75, NEEDS_HUMAN_REVIEW 14, PROVISIONAL 22), von
+  `assessments.validate` akzeptiert, Probe-Import nur in temporärem `AIDO_HOME`.
+
 ## Offene Nutzerangaben
 
-1. Blinde Bewertungen in neuen Sitzungen starten (Claude und Codex getrennt, siehe Übergaben).
-2. **Sandbox**: Entscheidung, wie nachweisbare Isolation für Worker-Tests hergestellt wird
+1. **Sandbox**: Entscheidung, wie nachweisbare Isolation für Worker-Tests hergestellt wird
    (z. B. andere Codex-Version; jede Variante braucht erneut `verify_sandbox`).
+2. **Import der Eignungsnachweise** in die Nutzerdaten (`aido ollama import-assessments`)
+   – braucht ausdrückliche Freigabe; vorher die 14 `NEEDS_HUMAN_REVIEW`-Zellen sichten.
+3. **Suite-Korrektur `R-E2-control-docs`** (neue Suite-Version, Neumessung der Kontrolle).
+4. Freigabe/Integration der Ollama-Integration (nur mit ausdrücklicher Freigabe nach `main`).
 
 ## Nächster ausführbarer Schritt
 
-1. Neue Claude-Sitzung: `claude/REVIEW_START_CLAUDE.md` der Runde (Kalibrierung, dann Blöcke).
-2. Codex je Block laut `codex/REVIEW_START_CODEX.md`, danach `evalround ingest`.
-3. Nach beiden: `evalround collect --id blind-20261030`, dann `campaign export --id
-   live-20261030a` → `aido ollama import-assessments` (Hybrid-Kampagnen werden nie exportiert).
+Nach Nutzerfreigabe: `aido ollama import-assessments
+<Ergebnisordner>\auswertung-20261030\aido-export\assessments-live-20261030a.json`
+(alle AIDO-Instanzen beendet). Sonst Sandbox-Entscheidung, dann Worker-Prüfung.

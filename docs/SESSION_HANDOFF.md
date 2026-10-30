@@ -1,4 +1,20 @@
-# Aktuelle Übergabe: Ollama-Integration (29.10.2026, abends)
+# Aktuelle Übergabe: Ollama-Bewertungsrunde ausgewertet (30.10.2026)
+
+- Branch `feat/ollama-integration-20261029`, Code unverändert `c257f77` (nur Doku-Commit
+  danach); `main` unverändert; nichts gepusht.
+- Blinde Bewertungsrunde `blind-20261030` vollständig: Claude 154/154 offiziell übernommen
+  (ingest → `already_present`, keine Datei geändert), Codex 154/154 (6 Korrekturen, Audit
+  nachgeprüft), `evalround collect` 300/0 Konflikte.
+- Gesamtauswertung aller 13 Modelle und ZIP im Ergebnisordner (`auswertung-20261030/`,
+  `AIDO_Ollama_Gesamtauswertung_20261030.zip`); Zusammenfassung in
+  `docs/ollama/IMPLEMENTATION_STATUS.md` („Auswertung `blind-20261030`“).
+- AIDO-Export vorbereitet (130 gültige Einträge), **nicht** in die Nutzerdaten importiert.
+- Offen (Nutzer): Import-Freigabe, Sandbox für Worker, Suite-Korrektur `R-E2-control-docs`,
+  Freigabe der Integration.
+
+---
+
+# Übergabe: Ollama-Integration (29.10.2026, abends) – historisch
 
 **Zuerst lesen:** lokaler Auftrag `docs/AIDO_Ollama_Claude_Auftrag_LAN_2026-10-29.md` (nicht in
 Git), dann `docs/ollama/IMPLEMENTATION_STATUS.md` (Abschnitte „Kurzstand“ und
