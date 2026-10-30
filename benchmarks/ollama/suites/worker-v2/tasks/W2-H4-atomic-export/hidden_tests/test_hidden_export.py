@@ -56,6 +56,10 @@ def test_a_failure_while_writing_leaves_the_old_file_untouched(tmp_path, store, 
             self._handle.flush()
             raise OSError("disk full")
 
+        def writelines(self, lines):
+            for line in lines:
+                self.write(line)
+
         def __getattr__(self, name):
             return getattr(self._handle, name)
 

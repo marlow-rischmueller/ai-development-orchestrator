@@ -74,7 +74,7 @@ def test_the_selection_happens_in_the_database(store, monkeypatch):
     code, body = list_events(store, since=1, kind="status:", limit=1)
     assert code == 200 and len(body["events"]) == 1
     plain = [re.sub(r'["`\[\]]', "", s).lower() for s in statements]
-    reads = [s for s in plain if re.search(r"from\s+events\b", s)]
+    reads = [s for s in plain if re.search(r"from\s+(\w+\.)?events\b", s)]
     assert reads, "events were not read through Store._connect()"
     assert all(re.search(r"\bwhere\b", s) and re.search(r"\blimit\b", s) for s in reads), reads
 
