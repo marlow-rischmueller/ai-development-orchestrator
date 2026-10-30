@@ -14,7 +14,7 @@ Wiederaufnahme ohne erneute Analyse: `docs/ollama/RESUME_20261030.md`.
   noch nicht erfolgt.
 - **Worker-Stufe 2** (`benchmarks/ollama/suites/worker-v2`, 18 Aufgaben, Ziel/Detail): W1–W4,
   Befunde behoben, W5 ausstehend.
-- Tests (Host Windows 11, Python 3.13.16, Worktree `aot7`, keine AIDO-Instanz): `3dfa19a`
+- Tests (Host Windows 11, Python 3.13.16, Worktree `aot7`, keine AIDO-Instanz): `4eea56e` A 794 passed/30 skipped; `3dfa19a`
   A 755 passed/30 skipped, B 214 passed; Ruff/Format/diff-check an `4eea56e`+ grün; `src/`
   seit `3dfa19a` unverändert. Kein Sandbox-Lauf von A.
 
