@@ -13,7 +13,9 @@ from __future__ import annotations
 import statistics
 from typing import Any
 
+from aidobench import SUITE_VERSION
 from aidobench.campaign import (
+    FOCUSED_PROFILE,
     HYBRID_PROFILE,
     OTHER_MODE,
     PROFILES,
@@ -41,6 +43,8 @@ def task_label(runner: Runner, model: dict[str, Any], task_id: str, profile: str
         return _label(case)
     if runner.hybrid:  # selected tasks only, no stage rule
         return "HYBRID_NOT_ELIGIBLE" if runner.ineligible(model, profile) else "NOT_RUN_YET"
+    if runner.focused:
+        return "GPU_NOT_ELIGIBLE" if runner.ineligible(model, profile) else "NOT_RUN_YET"
     if runner.ineligible(model, profile):
         return "GPU_NOT_ELIGIBLE"
     task = runner.tasks[task_id]
@@ -135,13 +139,14 @@ def _number(value: Any, digits: int = 1) -> str:
 
 
 def hybrid_rows(runner: Runner) -> list[dict[str, Any]]:
-    """One row per model x selected task of a hybrid campaign, values from stored files."""
+    """One row per model x selected task of a hybrid or focused campaign (stored files)."""
+    profile = HYBRID_PROFILE if runner.hybrid else FOCUSED_PROFILE
     rows = []
     for model in runner.plan["models"]:
         if model.get("state") != "READY":
             rows.append({"model": model["tag"], "state": model.get("state")})
             continue
-        current = runner.gpu_state(model, HYBRID_PROFILE) or {}
+        current = runner.gpu_state(model, profile) or {}
         for task_id in sorted(runner.tasks):
             case = runner.case_state(model, task_id)
             metrics: dict[str, Any] = {}
@@ -171,7 +176,7 @@ def hybrid_rows(runner: Runner) -> list[dict[str, Any]]:
                     "digest": (model.get("digest") or "")[:12],
                     "state": model.get("state"),
                     "task": task_id,
-                    "label": task_label(runner, model, task_id, HYBRID_PROFILE),
+                    "label": task_label(runner, model, task_id, profile),
                     "gpu_status": status,
                     "gpu_share": metrics.get("gpu_share"),
                     "num_ctx": ctx,
@@ -229,9 +234,45 @@ def hybrid_markdown(runner: Runner, *, public: bool) -> str:
     return "\n".join(lines) + "\n"
 
 
+def focused_markdown(runner: Runner, *, public: bool) -> str:
+    plan = runner.plan
+    lines = [
+        "# Fokussierte Messung – getrennt versionierte Suite",
+        "",
+        f"Kampagne `{plan['campaign']}` · Suite `{plan['suite_id']}` {plan['suite_version']} "
+        f"(`{plan['suite_digest'][:12]}`) · Protokoll {plan['protocol_version']} · Harness "
+        f"`{plan['harness_digest'][:12]}` · Plan erstellt {plan['created_at']}",
+        "",
+        "Nur die ausgewählten Modelle und Aufgaben, alle im Vergleichsprofil A mit GPU-Nachweis "
+        "und Warm-up. Neue Aufgaben-Ids: getrennt von den historischen Messungen der Suite "
+        f"{SUITE_VERSION}, keine Wiederholung gemessener Aufgaben. `PROVISIONAL_*` = nur "
+        "objektive Prüfung (Einzelmessung); Bewertung durch Claude/Codex folgt getrennt.",
+        "",
+        "| Modell | Digest | Aufgabe | Ergebnis | GPU-Status | num_ctx | Laden s | Warm-up s | "
+        "Wandzeit s | Prompt-Token | Ausgabe-Token | Token/s | Ende |",
+        "|---|---|---|---|---|---|---|---|---|---|---|---|---|",
+    ]
+    for row in hybrid_rows(runner):
+        if "task" not in row:
+            lines.append(f"| `{row['model']}` | – | – | {row['state']} |" + " – |" * 9)
+            continue
+        lines.append(
+            f"| `{row['model']}` | `{row['digest']}` | {row['task']} | {row['label']} | "
+            f"{row['gpu_status']} | {row['num_ctx'] or '–'} | {_number(row['load_seconds'])} | "
+            f"{_number(row['warmup_seconds'])} | {_number(row['wall_seconds'])} | "
+            f"{row['prompt_tokens'] or 'unbekannt'} | {row['output_tokens'] or 'unbekannt'} | "
+            f"{_number(row['tps'])} | {row['done_reason'] or '–'} |"
+        )
+    if not public:
+        lines += ["", "## Ablage", "", f"Ergebnisordner: `{runner.store.root}`"]
+    return "\n".join(lines) + "\n"
+
+
 def markdown(runner: Runner, *, public: bool) -> str:
     if runner.hybrid:
         return hybrid_markdown(runner, public=public)
+    if runner.focused:
+        return focused_markdown(runner, public=public)
     rows = matrix(runner)
     plan = runner.plan
     lines = [

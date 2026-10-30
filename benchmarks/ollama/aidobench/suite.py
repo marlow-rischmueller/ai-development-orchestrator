@@ -5,6 +5,7 @@ from __future__ import annotations
 import difflib
 import hashlib
 import json
+import re
 import shutil
 from dataclasses import dataclass
 from pathlib import Path
@@ -13,6 +14,10 @@ from typing import Any
 BENCH_ROOT = Path(__file__).resolve().parents[1]
 TASKS_DIR = BENCH_ROOT / "tasks"
 FIXTURES_DIR = BENCH_ROOT / "fixtures"
+# Separately versioned task sets (e.g. corrected tasks under new ids). Never part of the
+# 20-task suite above, its digest or its campaigns; used only by focused campaigns.
+SUITES_DIR = BENCH_ROOT / "suites"
+_SUITE_ID = re.compile(r"[a-z0-9][a-z0-9.-]{0,63}")
 ROLES = ("planner", "worker", "reviewer")
 DIFFICULTIES = ("easy", "medium", "hard")
 KINDS = ("task", "control")
@@ -155,5 +160,35 @@ def suite_digest(root: Path = BENCH_ROOT) -> str:
         for path in sorted(base.rglob("*")):
             if path.is_file() and "__pycache__" not in path.parts:
                 digest.update(path.relative_to(root).as_posix().encode())
+                digest.update(path.read_bytes().replace(b"\r\n", b"\n"))
+    return digest.hexdigest()
+
+
+def extra_suite(suite_id: str) -> tuple[Path, dict[str, Any]]:
+    """(tasks folder, manifest) of a separately versioned suite under ``suites/``."""
+    if not _SUITE_ID.fullmatch(suite_id):
+        raise ValueError(f"invalid suite id {suite_id!r}")
+    root = SUITES_DIR / suite_id
+    manifest_path = root / "manifest.json"
+    if not manifest_path.is_file() or not (root / "tasks").is_dir():
+        raise ValueError(f"unknown suite {suite_id!r}")
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    if manifest.get("suite_id") != suite_id:
+        raise ValueError(f"suite {suite_id!r}: manifest names {manifest.get('suite_id')!r}")
+    return root / "tasks", manifest
+
+
+def extra_suite_digest(suite_id: str) -> str:
+    """SHA-256 over the suite's manifest, tasks and every fixture they use (LF-normalized)."""
+    tasks_dir, _ = extra_suite(suite_id)
+    tasks = load_tasks(tasks_dir)
+    digest = hashlib.sha256()
+    bases = [tasks_dir.parent / "manifest.json", tasks_dir]
+    bases += sorted({t.fixture for t in tasks})
+    for base in bases:
+        paths = [base] if base.is_file() else sorted(base.rglob("*"))
+        for path in paths:
+            if path.is_file() and "__pycache__" not in path.parts:
+                digest.update(path.relative_to(BENCH_ROOT).as_posix().encode())
                 digest.update(path.read_bytes().replace(b"\r\n", b"\n"))
     return digest.hexdigest()

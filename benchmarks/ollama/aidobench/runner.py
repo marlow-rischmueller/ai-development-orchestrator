@@ -442,10 +442,17 @@ def cmd_campaign(args: argparse.Namespace) -> int:
             print(f"campaign {args.id} exists; its plan is frozen", file=sys.stderr)
             return 1
         hybrid_tasks = None
+        focused_tasks = None
+        selected = [t for t in (args.tasks or "").split(",") if t]
+        if args.hybrid and args.suite:
+            print("--hybrid and --suite exclude each other", file=sys.stderr)
+            return 2
         if args.hybrid:
-            hybrid_tasks = [t for t in (args.tasks or "").split(",") if t]
+            hybrid_tasks = selected
+        elif args.suite:
+            focused_tasks = selected
         elif args.tasks:
-            print("--tasks is only valid with --hybrid", file=sys.stderr)
+            print("--tasks is only valid with --hybrid or --suite", file=sys.stderr)
             return 2
         try:
             plan, environment = build_plan(
@@ -456,16 +463,18 @@ def cmd_campaign(args: argparse.Namespace) -> int:
                 hardware_note=args.hardware_note or config.get("hardware_note", ""),
                 git_commit=_git_commit(),
                 hybrid_tasks=hybrid_tasks,
+                focused_suite=args.suite,
+                focused_tasks=focused_tasks,
             )
         except ValueError as exc:
             print(f"refusing: {exc}", file=sys.stderr)
             return 2
-        if hybrid_tasks is not None:  # the one-shot rule: nothing already measured
+        if hybrid_tasks is not None or focused_tasks is not None:  # the one-shot rule
             used = [
                 f"{m['tag']}/{t}"
                 for m in plan["models"]
                 if m.get("state") == "READY"
-                for t in plan["hybrid_tasks"]
+                for t in plan["hybrid_tasks" if hybrid_tasks is not None else "focused_tasks"]
                 if store.claim_of(m["digest"], t) is not None
             ]
             if used:
@@ -602,7 +611,11 @@ def main(argv: list[str] | None = None) -> int:
         action="store_true",
         help="init: separate hybrid (CPU+GPU) short test in profile H - explicit approval only",
     )
-    p.add_argument("--tasks", help="hybrid init: comma-separated task ids")
+    p.add_argument("--tasks", help="hybrid/focused init: comma-separated task ids")
+    p.add_argument(
+        "--suite",
+        help="init: focused GPU campaign (profile A) over suites/<id> - explicit approval only",
+    )
     p.add_argument("--hardware-note")
     p.add_argument("--max-wait-minutes", type=float, default=360)
     p.add_argument("--public", help="write the data-poor status (no paths) to this file")

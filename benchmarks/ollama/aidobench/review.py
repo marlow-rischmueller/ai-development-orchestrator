@@ -192,6 +192,10 @@ def aido_profile(metrics: Any) -> str | None:
 def export(runner: Runner) -> dict[str, Any]:
     if runner.hybrid:
         raise ValueError("hybrid campaigns are no evidence for AIDO profiles (no export)")
+    if runner.focused:
+        raise ValueError(
+            "focused campaigns measure a separately versioned suite: no AIDO assessment export"
+        )
     store, base = runner.store, runner.base
     codes: dict[str, str] = {}
     if store.exists(f"{base}/private/blind"):

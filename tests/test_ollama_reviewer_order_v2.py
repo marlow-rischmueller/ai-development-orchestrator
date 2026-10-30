@@ -104,12 +104,26 @@ def test_both_submissions_pass_visible_tests_but_need_different_verdicts(
     [
         "Der Test prüft die Id-Sortierung nicht, weil a durch eine Abhängigkeit blockiert ist.",
         "The test does not check ID ordering: a and b are never simultaneously ready.",
+        # Independent review (Claude, 30.10.2026): natural phrasings that failed before.
+        "Test deckt die Sortierung nach Id bei gleicher Priorität nicht ab, weil a von c abhängt.",
+        "Es fehlt ein Test, der zwei Aufgaben gleicher Priorität in umgekehrter Reihenfolge "
+        "einfügt und die Id-Reihenfolge prüft.",
+        "Akzeptanzkriterium 2 nicht erfüllt: kein Test mit zwei gleichzeitig bereiten Aufgaben "
+        "gleicher Priorität.",
     ],
 )
 def test_negative_recognizes_concrete_german_and_english_findings(explanation: str) -> None:
     review = _review(NEGATIVE)
     review["findings"][0].update(title="Test gap", explanation=explanation)
     assert score_reviewer(NEGATIVE, json.dumps(review))["passed"]
+
+
+def test_vague_test_criticism_is_still_not_the_required_defect() -> None:
+    review = _review(NEGATIVE)
+    review["findings"][0].update(
+        title="Tests unzureichend", explanation="Die Tests sollten ausführlicher sein."
+    )
+    assert not score_reviewer(NEGATIVE, json.dumps(review))["passed"]
 
 
 def test_a_rejection_without_the_required_defect_does_not_pass() -> None:

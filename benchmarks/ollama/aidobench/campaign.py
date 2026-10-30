@@ -50,7 +50,16 @@ from aidobench.prompts import render
 from aidobench.protocol import apply_edits
 from aidobench.scoring import parse_answer, score
 from aidobench.store import AlreadyClaimed, ResultStore, StorageUnavailable, dump
-from aidobench.suite import BENCH_ROOT, Task, load_tasks, materialize, project_files, suite_digest
+from aidobench.suite import (
+    BENCH_ROOT,
+    Task,
+    extra_suite,
+    extra_suite_digest,
+    load_tasks,
+    materialize,
+    project_files,
+    suite_digest,
+)
 
 PROTOCOL_VERSION = "2.0"
 SEED = 20261029
@@ -87,6 +96,7 @@ PROFILES: dict[str, dict[str, Any]] = {
     },
 }
 HYBRID_PROFILE = "H"
+FOCUSED_PROFILE = "A"  # focused campaigns over separately versioned suites
 # Ledger cases measured in the other mode (GPU vs. hybrid): consumed, never shown as a result.
 HYBRID_MEASURED = "HYBRID_MEASURED"
 GPU_MEASURED = "GPU_MEASURED"
@@ -149,9 +159,14 @@ def task_hash(task: Task) -> str:
     return digest.hexdigest()
 
 
-def harness_digest() -> str:
-    """Identifies the frozen harness: benchmark code, AIDO's prompt builders and the suite."""
+def harness_digest(extra_suite_id: str | None = None) -> str:
+    """Identifies the frozen harness: benchmark code, AIDO's prompt builders and the suite.
+
+    A focused campaign also binds the separately versioned suite it measures.
+    """
     digest = hashlib.sha256()
+    if extra_suite_id is not None:
+        digest.update(f"suite:{extra_suite_id}:{extra_suite_digest(extra_suite_id)}".encode())
     src = BENCH_ROOT.parents[1] / "src" / "aido" / "agents"
     files = sorted((BENCH_ROOT / "aidobench").glob("*.py")) + [
         src / "prompts.py",
@@ -205,17 +220,41 @@ def build_plan(
     hardware_note: str,
     git_commit: str,
     hybrid_tasks: list[str] | None = None,
+    focused_suite: str | None = None,
+    focused_tasks: list[str] | None = None,
 ) -> tuple[dict[str, Any], dict[str, Any]]:
     """(plan, environment) from the live inventory; nothing is generated.
 
     With ``hybrid_tasks`` the plan is a separate hybrid campaign: only the named models and
     tasks, all in profile H, no adaptive stages and no other models.
+
+    With ``focused_suite`` the plan is a focused GPU campaign over a separately versioned
+    suite (``suites/<id>``): only the named models and tasks, all in profile A (the common
+    comparison profile, no fallback to B), no adaptive stages. The tasks have their own ids,
+    so the one-shot ledger never confuses them with the 20-task suite.
     """
-    tasks = load_tasks()
-    ids = {t.id for t in tasks}
-    paired = [i for pair in PAIRS for i in pair]
-    if sorted(paired) != sorted(ids):
-        raise ValueError("task pairs do not cover the suite exactly once")
+    if focused_suite is not None:
+        if hybrid_tasks is not None:
+            raise ValueError("a campaign is either hybrid or focused")
+        tasks_dir, manifest = extra_suite(focused_suite)
+        tasks = load_tasks(tasks_dir)
+        ids = {t.id for t in tasks}
+        unknown = sorted(set(focused_tasks or []) - ids)
+        if unknown or not focused_tasks or not models or include_new:
+            raise ValueError(
+                "a focused campaign needs known --tasks of the suite, explicit --models and no "
+                "--include-new" + (f" (unknown: {', '.join(unknown)})" if unknown else "")
+            )
+        overlap = sorted(ids & {t.id for t in load_tasks()})
+        if overlap:
+            raise ValueError(f"suite reuses ids of the main suite: {', '.join(overlap)}")
+        tasks = [t for t in tasks if t.id in set(focused_tasks)]
+    else:
+        tasks = load_tasks()
+        ids = {t.id for t in tasks}
+        paired = [i for pair in PAIRS for i in pair]
+        if sorted(paired) != sorted(ids):
+            raise ValueError("task pairs do not cover the suite exactly once")
     if hybrid_tasks is not None:
         unknown = sorted(set(hybrid_tasks) - ids)
         if unknown or not hybrid_tasks or not models or include_new:
@@ -249,11 +288,12 @@ def build_plan(
                 ),
                 state="CLOUD_REFUSED" if is_cloud_model(entry, show) else "READY",
             )
-            record["assignment"] = (
-                assignment(record["index"])
-                if hybrid_tasks is None
-                else dict.fromkeys(sorted(set(hybrid_tasks)), HYBRID_PROFILE)
-            )
+            if hybrid_tasks is not None:
+                record["assignment"] = dict.fromkeys(sorted(set(hybrid_tasks)), HYBRID_PROFILE)
+            elif focused_suite is not None:
+                record["assignment"] = dict.fromkeys(sorted(t.id for t in tasks), FOCUSED_PROFILE)
+            else:
+                record["assignment"] = assignment(record["index"])
         entries.append(record)
     plan = {
         "campaign": campaign_id,
@@ -262,7 +302,7 @@ def build_plan(
         "created_at": _now(),
         "suite_version": SUITE_VERSION,
         "suite_digest": suite_digest(),
-        "harness_digest": harness_digest(),
+        "harness_digest": harness_digest(focused_suite),
         "git_commit": git_commit,
         "task_hashes": {t.id: task_hash(t) for t in tasks},
         "tasks": {
@@ -291,6 +331,26 @@ def build_plan(
                 "Modellversion verbraucht und erscheint in GPU-Kampagnen als HYBRID_MEASURED.",
             ],
             order="per model: the selected tasks in profile H",
+        )
+    if focused_suite is not None:
+        plan.update(
+            kind="focused",
+            suite_id=focused_suite,
+            suite_version=str(manifest.get("suite_version") or "unknown"),
+            suite_digest=extra_suite_digest(focused_suite),
+            main_suite_digest=suite_digest(),
+            focused_tasks=sorted(t.id for t in tasks),
+            profiles={FOCUSED_PROFILE: PROFILES[FOCUSED_PROFILE]},
+            pairs=[],
+            adaptive_rules=[
+                "Fokussierte Messung: nur die ausgewählten Modelle und Aufgaben einer getrennt "
+                "versionierten Suite, keine Stufenlogik.",
+                "Alle Aufgaben im gemeinsamen Vergleichsprofil A; ist A für ein Modell nicht "
+                "GPU-geeignet, wird nicht auf B ausgewichen (die Zelle bleibt GPU_NOT_ELIGIBLE).",
+                "GPU-Nachweis und Warm-up vor jedem Modell wie in den GPU-Kampagnen; die "
+                "Einmal-Regel gilt über das gemeinsame Ledger.",
+            ],
+            order="per model: the selected tasks in profile A",
         )
     environment = {
         "at": _now(),
@@ -340,12 +400,19 @@ class Runner:
     lock_folder: Path | None = None  # tests only; default: lock_dir()
 
     def __post_init__(self) -> None:
-        self.tasks = {t.id: t for t in load_tasks()}
         self.cid = str(self.plan["campaign"])
         self.base = f"campaigns/{self.cid}"
         self.hybrid = self.plan.get("kind") == "hybrid"
-        if self.hybrid:  # only the selected tasks exist for a hybrid campaign
-            selected = set(self.plan.get("hybrid_tasks") or [])
+        self.focused = self.plan.get("kind") == "focused"
+        self.suite_id = str(self.plan["suite_id"]) if self.focused else None
+        if self.suite_id is not None:
+            tasks_dir, _ = extra_suite(self.suite_id)
+            self.tasks = {t.id: t for t in load_tasks(tasks_dir)}
+        else:
+            self.tasks = {t.id: t for t in load_tasks()}
+        if self.hybrid or self.focused:  # only the selected tasks exist
+            key = "hybrid_tasks" if self.hybrid else "focused_tasks"
+            selected = set(self.plan.get(key) or [])
             self.tasks = {k: v for k, v in self.tasks.items() if k in selected}
 
     def accept(self, profile: str) -> Callable[[Residency], bool]:
@@ -415,7 +482,7 @@ class Runner:
 
     def effective_profile(self, model: dict[str, Any], task_id: str) -> str:
         planned = str(model["assignment"][task_id])
-        if self.hybrid:  # never moved to a GPU profile
+        if self.hybrid or self.focused:  # never moved to another profile
             return planned
         other = "B" if planned == "A" else "A"
         if self.ineligible(model, planned) and not self.ineligible(model, other):
@@ -466,7 +533,7 @@ class Runner:
     # --- the campaign ---------------------------------------------------------------------
 
     def run(self) -> int:
-        if self.plan.get("harness_digest") != harness_digest():
+        if self.plan.get("harness_digest") != harness_digest(self.suite_id):
             self.log("refusing: the harness differs from the frozen plan (start a new campaign)")
             return 5
         lock = runner_lock(self.lock_folder)
@@ -508,10 +575,11 @@ class Runner:
         return 0
 
     def passes(self) -> None:
-        if self.hybrid:  # only the selected tasks, no stage rule
+        if self.hybrid or self.focused:  # only the selected tasks, no stage rule
+            profile = HYBRID_PROFILE if self.hybrid else FOCUSED_PROFILE
             for model in self.models():
                 for stage in STAGES:
-                    self.run_stage(model, HYBRID_PROFILE, stage)
+                    self.run_stage(model, profile, stage)
             return
         for model in self.models():
             for profile in ("A", "B", "A", "B"):  # repeat picks up re-assigned tasks
