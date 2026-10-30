@@ -58,7 +58,7 @@ def set_clock(monkeypatch, value):
     import taskhub.scheduler as scheduler
 
     monkeypatch.setattr(time_module, "time", lambda: value)
-    if callable(getattr(scheduler, "time", None)):  # from time import time
+    if callable(getattr(scheduler, "time", None)):  # tolerated: from time import time
         monkeypatch.setattr(scheduler, "time", lambda: value)
 
 

@@ -14,7 +14,8 @@ werden teilweise importiert.
 
 1. Atomares Schreiben: in eine temporäre Datei **im selben Ordner** schreiben (eindeutiger
    Name), `flush()` + `os.fsync()`, dann `os.replace(temp, path)`. Bei jeder Ausnahme die
-   temporäre Datei löschen und die Ausnahme weiterreichen.
+   temporäre Datei löschen und die Ausnahme weiterreichen. Geschrieben wird mit `open` bzw.
+   `Path.open` (die Tests simulieren dort einen vollen Datenträger).
 2. Format: `{"format": "taskhub-export", "version": 1, "sha256": …, "tasks": [...]}`; je
    Aufgabe ein eigenes Dict mit `id`, `title`, `priority`, `status`, `depends_on`,
    `attempts`, `last_error` (`task_out` aus der API enthält `last_error` nicht – nicht

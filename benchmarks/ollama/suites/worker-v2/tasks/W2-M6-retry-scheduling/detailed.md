@@ -30,7 +30,9 @@ nach einer Wartezeit und nur begrenzt oft.
 - Erste Wiederholung wartet `backoff(1)` = 1 s, zweite `backoff(2)` = 2 s.
 - Eine andere Aufgabe darf während der Wartezeit gestartet werden.
 - `fail` auf eine nicht laufende Aufgabe ändert nichts.
-- Testbarkeit: `time.time()` innerhalb von `next_ready` aufrufen (nicht beim Import merken).
+- Testbarkeit: `import time` und `time.time()` innerhalb von `next_ready` aufrufen (keine
+  Umbenennung per `from time import time as …`, nichts beim Import merken) – die Tests
+  ersetzen `time.time`.
 
 ## Akzeptanzkriterien
 

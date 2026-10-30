@@ -92,37 +92,69 @@ from pathlib import Path
 sys.path.insert(0, sys.argv[1])
 from taskhub.lease import LeaseStore
 store = LeaseStore(sys.argv[2])
-go = Path(sys.argv[3])
+go, ready = Path(sys.argv[3]), Path(sys.argv[5])
+ready.write_text("ready")
+deadline = time.monotonic() + 60
 while not go.exists():
-    time.sleep(0.005)
+    if time.monotonic() > deadline:
+        sys.exit(3)
+    time.sleep(0.002)
 print("TOKEN", store.acquire("job", sys.argv[4], ttl=60, now=1000))
 """
 
 
-def test_separate_processes_have_exactly_one_winner(tmp_path):
+def run_children(tmp_path, count, args_for):
+    """Start ``count`` child processes, release them together once every one is ready.
+
+    ``args_for(n, go, ready)`` returns ``[code, *arguments]``; the child receives the
+    project root as ``sys.argv[1]``. Every started child is reaped, also on failure.
+    """
     import subprocess
     import sys
+    import time
     from pathlib import Path
 
     root = Path(__file__).resolve().parents[1]
-    db, go = tmp_path / "l.db", tmp_path / "go"
-    LeaseStore(db)
-    procs = [
-        subprocess.Popen(
-            [sys.executable, "-c", CHILD, str(root), str(db), str(go), f"p{n}"],
-            stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
-        )
-        for n in range(6)
-    ]
-    go.write_text("go")
+    go = tmp_path / "go"
+    readies = [tmp_path / f"ready-{n}" for n in range(count)]
+    procs = []
     outputs = []
-    for proc in procs:
-        try:
-            out, err = proc.communicate(timeout=120)
-        except subprocess.TimeoutExpired:
-            proc.kill()
-            out, err = proc.communicate()
-        outputs.append((proc.returncode, out, err))
+    try:
+        for n in range(count):
+            code, *arguments = args_for(n, go, readies[n])
+            procs.append(
+                subprocess.Popen(
+                    [sys.executable, "-c", code, str(root), *arguments],
+                    stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+                )
+            )
+        deadline = time.monotonic() + 60
+        while not all(r.exists() for r in readies):
+            if time.monotonic() > deadline or any(p.poll() is not None for p in procs):
+                break
+            time.sleep(0.01)
+        assert all(r.exists() for r in readies), "not every child process got ready"
+        go.write_text("go")
+        for proc in procs:
+            out, err = proc.communicate(timeout=180)
+            outputs.append((proc.returncode, out, err))
+    finally:
+        for proc in procs[len(outputs):]:
+            if proc.poll() is None:
+                proc.kill()
+            try:
+                proc.communicate(timeout=30)
+            except (ValueError, subprocess.TimeoutExpired):
+                pass
+    return outputs
+
+
+def test_separate_processes_have_exactly_one_winner(tmp_path):
+    db = tmp_path / "l.db"
+    LeaseStore(db)
+    outputs = run_children(
+        tmp_path, 6, lambda n, go, ready: [CHILD, str(db), str(go), f"p{n}", str(ready)]
+    )
     assert all(code == 0 for code, _, _ in outputs), outputs
     tokens = [line.split()[1] for _, out, _ in outputs for line in out.splitlines()
               if line.startswith("TOKEN")]

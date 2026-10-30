@@ -14,5 +14,6 @@ abholen können, ohne jedes Mal alle Ereignisse zu laden.
 3. `kind` filtert exakt; endet `kind` auf `:`, gilt es als Präfix (`"status:"` liefert alle
    Statuswechsel).
 4. Ungültige Parameter (`since` keine ganze Zahl ≥ 0, `limit` nicht 1–500, `kind` leer oder
-   länger als 40 Zeichen) → 400. Die Auswahl erfolgt in der Datenbank, nicht durch Laden aller
-   Ereignisse.
+   länger als 40 Zeichen) → 400. Die Auswahl erfolgt in der Datenbank (begrenzte Abfrage),
+   nicht durch Laden aller Ereignisse; Datenbankzugriffe laufen wie bisher über
+   `Store._connect()`.

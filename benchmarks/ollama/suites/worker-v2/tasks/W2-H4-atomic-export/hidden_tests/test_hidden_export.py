@@ -38,22 +38,43 @@ def test_roundtrip_keeps_every_field(tmp_path, store):
 
 
 def test_a_failure_while_writing_leaves_the_old_file_untouched(tmp_path, store, monkeypatch):
+    import builtins
+    import io
+
     path = tmp_path / "out.json"
     path.write_text("OLD CONTENT", "utf-8")
-    original = json.JSONEncoder.iterencode
+    original_open = io.open
 
-    def failing(self, o, *args, **kwargs):
-        chunks = original(self, o, *args, **kwargs)
-        if isinstance(o, dict) and "tasks" in o:  # the document itself, not the checksum
-            def partial():
-                for number, chunk in enumerate(chunks):
-                    if number == 5:
-                        raise OSError("disk full")
-                    yield chunk
-            return partial()
-        return chunks
+    class DiskFull:
+        """A writable file that accepts half of the first write, then fails."""
 
-    monkeypatch.setattr(json.JSONEncoder, "iterencode", failing)
+        def __init__(self, handle):
+            self._handle = handle
+
+        def write(self, data):
+            self._handle.write(data[: max(1, len(data) // 2)])
+            self._handle.flush()
+            raise OSError("disk full")
+
+        def __getattr__(self, name):
+            return getattr(self._handle, name)
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            self._handle.close()
+            return False
+
+    def failing_open(file, mode="r", *args, **kwargs):
+        handle = original_open(file, mode, *args, **kwargs)
+        name = str(file)
+        if any(m in mode for m in "wax+") and not name.endswith((".db", "-journal")):
+            return DiskFull(handle)
+        return handle
+
+    monkeypatch.setattr(io, "open", failing_open)
+    monkeypatch.setattr(builtins, "open", failing_open)
     with pytest.raises(OSError):
         export_json(store, path)
     monkeypatch.undo()

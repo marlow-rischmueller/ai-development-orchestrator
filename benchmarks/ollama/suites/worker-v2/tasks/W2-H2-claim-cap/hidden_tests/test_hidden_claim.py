@@ -111,11 +111,15 @@ sys.path.insert(0, sys.argv[1])
 from taskhub.scheduler import claim_next
 from taskhub.store import Store
 store = Store(sys.argv[2])
-go = Path(sys.argv[3])
+go, ready = Path(sys.argv[3]), Path(sys.argv[6])
 cap = None if sys.argv[4] == "-" else int(sys.argv[4])
 once = sys.argv[5] == "once"
+ready.write_text("ready")
+deadline = time.monotonic() + 60
 while not go.exists():
-    time.sleep(0.005)
+    if time.monotonic() > deadline:
+        sys.exit(3)
+    time.sleep(0.002)
 while True:
     task = claim_next(store, max_running=cap)
     print("CLAIM", task.id if task else "-")
@@ -124,31 +128,63 @@ while True:
 """
 
 
-def claims_from_processes(tmp_path, count, cap, mode):
+def run_children(tmp_path, count, args_for):
+    """Start ``count`` child processes, release them together once every one is ready.
+
+    ``args_for(n, go, ready)`` returns ``[code, *arguments]``; the child receives the
+    project root as ``sys.argv[1]``. Every started child is reaped, also on failure.
+    """
     import subprocess
     import sys
+    import time
     from pathlib import Path
 
     root = Path(__file__).resolve().parents[1]
     go = tmp_path / "go"
-    procs = [
-        subprocess.Popen(
-            [sys.executable, "-c", CHILD, str(root), str(tmp_path / "t.db"), str(go),
-             "-" if cap is None else str(cap), mode],
-            stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
-        )
-        for _ in range(count)
-    ]
-    go.write_text("go")
-    claimed = []
-    for proc in procs:
-        try:
+    readies = [tmp_path / f"ready-{n}" for n in range(count)]
+    procs = []
+    outputs = []
+    try:
+        for n in range(count):
+            code, *arguments = args_for(n, go, readies[n])
+            procs.append(
+                subprocess.Popen(
+                    [sys.executable, "-c", code, str(root), *arguments],
+                    stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+                )
+            )
+        deadline = time.monotonic() + 60
+        while not all(r.exists() for r in readies):
+            if time.monotonic() > deadline or any(p.poll() is not None for p in procs):
+                break
+            time.sleep(0.01)
+        assert all(r.exists() for r in readies), "not every child process got ready"
+        go.write_text("go")
+        for proc in procs:
             out, err = proc.communicate(timeout=180)
-        except subprocess.TimeoutExpired:
-            proc.kill()
-            out, err = proc.communicate()
-        assert proc.returncode == 0, err
-        claimed += [line.split()[1] for line in out.splitlines() if line.startswith("CLAIM")]
+            outputs.append((proc.returncode, out, err))
+    finally:
+        for proc in procs[len(outputs):]:
+            if proc.poll() is None:
+                proc.kill()
+            try:
+                proc.communicate(timeout=30)
+            except (ValueError, subprocess.TimeoutExpired):
+                pass
+    return outputs
+
+
+def claims_from_processes(tmp_path, count, cap, mode):
+    db = tmp_path / "t.db"
+    outputs = run_children(
+        tmp_path,
+        count,
+        lambda n, go, ready: [CHILD, str(db), str(go), "-" if cap is None else str(cap), mode,
+                              str(ready)],
+    )
+    assert all(code == 0 for code, _, _ in outputs), outputs
+    claimed = [line.split()[1] for _, out, _ in outputs for line in out.splitlines()
+               if line.startswith("CLAIM")]
     return [c for c in claimed if c != "-"]
 
 
