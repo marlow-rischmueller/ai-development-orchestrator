@@ -125,6 +125,9 @@ def test_negative_recognizes_concrete_german_and_english_findings(explanation: s
         # Codex review L1: generic ordering terms must not count as the concrete defect.
         ("Testabdeckung", "The tests should cover both ordering and failures more thoroughly."),
         ("Tests", "Beide Sortierfälle sollten gründlicher getestet werden."),
+        # Codex review L2: generic dependency wording is no concrete defect either.
+        ("Test coverage", "The tests should cover ordering and dependencies more thoroughly."),
+        ("Tests", "Reihenfolge und Abhängigkeiten sollten besser getestet werden."),
     ],
 )
 def test_vague_test_criticism_is_still_not_the_required_defect(
