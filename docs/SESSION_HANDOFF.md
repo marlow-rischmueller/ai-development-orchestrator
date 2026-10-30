@@ -1,3 +1,40 @@
+# Aktueller Arbeitsstand: Windows-Sandbox-Pilot und Reviews (30.10.2026, abends)
+
+Branch `feat/windows-sandbox-pilot-20261030` (lokal, nicht gepusht), abgezweigt von `f012ca7`.
+`main` unverändert; keine Pushes, keine Branch-Löschungen, keine Änderung an der stabilen
+Installation oder an Nutzerdaten. Wiederaufnahme: `docs/ollama/RESUME_20261030.md` (oberster
+Abschnitt).
+
+- **Ollama/RTX-PC:** in dieser Sitzung kein Modellaufruf, kein Zugriff auf 192.168.178.41
+  oder DevShare. Keine Hintergrundprozesse oder geplanten Aufgaben hinterlassen.
+- **Windows Sandbox:** auf diesem Rechner **nicht installiert** (Admin + Neustart nötig, vom
+  Nutzer freizugeben). Backend `src/aido/sandbox/wsb.py`, Gast `wsb_guest.py`, Pilot
+  `wsb_pilot.py`, Doku `docs/WINDOWS_SANDBOX_PILOT.md`. Offline-Werkzeuge unter
+  `%LOCALAPPDATA%\AIDO-WSB-Pilot\tools` (Python 3.13.16, pytest 9.1.1). Live-Pilot noch
+  **nicht** gelaufen.
+- **Sicherheitsreviews Sandbox (Codex, frisch je Runde):** WSB1 (6 high/4 medium) → WSB2 →
+  WSB3 → WSB4 → WSB5 (2 high, Unterbrechungs-Randfälle) → behoben in `bcdb728`; WSB6 siehe
+  `docs/evidence/wsb-pilot-20261030/`.
+- **Reviewer-Bewertung:** Stichwortprüfung = Vorfilter; Strukturtor `structural_ok` + beide
+  validierten blinden Inhaltsbewertungen (≥ 70, Abweichung < 25) entscheiden. Codex
+  L11–L14 behoben, **L15 APPROVED** (`64bde50`): L1-Umfang freigegeben; die 4-Aufruf-Messung
+  R-E2 v2 ist reviewseitig frei, braucht aber Nutzerfreigabe und ein RTX-Zeitfenster.
+- **Worker-Stufe 2:** W5/W6 behoben; W7 (`c3aa3a7`) 2 medium zur DB-Prüfung von W2-M5 →
+  bewusst nicht weiter nachgebessert, als bekannte Grenze dokumentiert
+  (`benchmarks/ollama/suites/worker-v2/README.md`). **Nutzerentscheidung offen.**
+- **Tests** (Host Windows 11, `.venv` Python 3.13.16, sauberer Worktree `C:\Users\Darts\aosa`,
+  Bash, keine AIDO-Instanz): A auf `c3aa3a7` 859 passed/32 skipped; A auf `64bde50`
+  883 passed/32 skipped; B auf `64bde50` 214 passed (keine AIDO-Instanz aktiv). `tests/test_wsb_sandbox.py` auf
+  `bcdb728` 73 passed/2 skipped (Symlink-Rechte fehlen). Ruff, Format (`src tests`),
+  `git diff --check f012ca7..HEAD` grün. Kein Sandbox-Lauf von A.
+  Hinweis: Im PowerShell-Hintergrundlauf scheiterte `test_cli.py::test_python_module_entry_point`
+  an der Konsolenkodierung (stdout `None`); per Bash und einzeln grün – Umgebungs-, kein
+  Codeproblem.
+- Die Worker-v2-Aufgabendateien sind teils nicht `ruff format`-konform (vorbestehend,
+  eingefrorene Fixtures, außerhalb `src tests`) – bewusst unverändert.
+
+---
+
 # Aktueller Arbeitsstand: lokale Worker und Reviewer (30.10.2026, 17:30)
 
 Branch `feat/ollama-local-workers-reviewers-20261030` (lokal) auf `ee0f7c2`, enthält den
