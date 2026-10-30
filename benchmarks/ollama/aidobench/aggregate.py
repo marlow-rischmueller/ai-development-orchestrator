@@ -72,7 +72,12 @@ def combine_run(run: dict[str, Any]) -> dict[str, Any]:
     # same holds for every security-relevant task. There the objective score alone never
     # makes a success: both blind content ratings must exist and agree (as in review.py).
     content_required = run["role"] == "reviewer" or bool(run.get("security_relevant"))
-    content_ok = not content_required or not (incomplete or diverging)
+    # Same acceptance as review.export: both ratings present, agreeing and each >= SUCCESS_Q,
+    # whatever the keyword result (review L14).
+    content_ok = not content_required or (
+        not (incomplete or diverging)
+        and min(ratings["claude"] or 0.0, ratings["codex"] or 0.0) >= SUCCESS_Q
+    )
     if not content_ok:
         flags.append("inhaltliche Bewertung erforderlich – zählt nicht als Erfolg")
     gate = bool(objective.get("passed"))

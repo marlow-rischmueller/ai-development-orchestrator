@@ -546,3 +546,13 @@ def test_invalid_severity_types_fail_the_gate_without_crashing(severity: Any) ->
     }
     scored = score_reviewer(task, json.dumps(_answer([finding])))
     assert scored["structural_ok"] is False
+
+
+def test_both_content_rejections_veto_a_keyword_hit() -> None:
+    from aidobench import aggregate
+
+    objective = score_reviewer(NEGATIVE, json.dumps(_answer([])))
+    objective = {**objective, "score": 100, "passed": True, "structural_ok": True}
+    run = {"role": "reviewer", "objective": objective, "claude": 40, "codex": 40}
+    assert not aggregate.combine_run(run)["success"]
+    assert aggregate.combine_run({**run, "claude": 80, "codex": 75})["success"]
