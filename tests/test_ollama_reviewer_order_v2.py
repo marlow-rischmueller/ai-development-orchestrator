@@ -132,6 +132,10 @@ def test_negative_recognizes_concrete_german_and_english_findings(explanation: s
         ("Tests", "The ordering tests are ineffective and should be improved."),
         ("Tests", "Die Tests zur Id-Reihenfolge sind unwirksam und sollten verbessert werden."),
         ("Tests", "The tests should cover ordering even without network access."),
+        # Codex review L4: standalone insertion/simultaneity words are no relation either.
+        ("Tests", "The tests should cover ordering and insertion more thoroughly."),
+        ("Tests", "The ordering tests should check insertion edge cases."),
+        ("Tests", "The ordering tests should run simultaneously for better coverage."),
     ],
 )
 def test_vague_test_criticism_is_still_not_the_required_defect(
