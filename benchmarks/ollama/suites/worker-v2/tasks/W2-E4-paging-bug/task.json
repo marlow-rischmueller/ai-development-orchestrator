@@ -1,0 +1,29 @@
+{
+  "id": "W2-E4-paging-bug",
+  "suite_version": "2.0-prepared",
+  "role": "worker",
+  "difficulty": "easy",
+  "kind": "task",
+  "title": "Seitenweise Auflistung der Aufgaben korrigieren",
+  "fixture": "taskhub",
+  "family": "bugfix",
+  "skills": [
+    "Fehler finden",
+    "Eingaben prüfen",
+    "Randfälle"
+  ],
+  "variants": {
+    "goal": "goal.md",
+    "detailed": "detailed.md"
+  },
+  "objective": {
+    "hidden_tests": "hidden_tests",
+    "visible_tests_must_pass": true,
+    "editable": [
+      "taskhub/",
+      "tests/",
+      "README.md"
+    ]
+  },
+  "timeout_seconds": 900
+}

@@ -1,0 +1,29 @@
+{
+  "id": "W2-H2-claim-cap",
+  "suite_version": "2.0-prepared",
+  "role": "worker",
+  "difficulty": "hard",
+  "kind": "task",
+  "title": "Aufgaben gleichzeitig und begrenzt vergeben",
+  "fixture": "taskhub",
+  "family": "concurrency",
+  "skills": [
+    "Nebenläufigkeit",
+    "Synchronisation",
+    "atomare Zustandsänderung"
+  ],
+  "variants": {
+    "goal": "goal.md",
+    "detailed": "detailed.md"
+  },
+  "objective": {
+    "hidden_tests": "hidden_tests",
+    "visible_tests_must_pass": true,
+    "editable": [
+      "taskhub/",
+      "tests/",
+      "README.md"
+    ]
+  },
+  "timeout_seconds": 900
+}

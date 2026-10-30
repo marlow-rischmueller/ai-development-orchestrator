@@ -1,0 +1,29 @@
+{
+  "id": "W2-H5-safe-zip",
+  "suite_version": "2.0-prepared",
+  "role": "worker",
+  "difficulty": "hard",
+  "kind": "task",
+  "title": "Anhänge sicher entpacken",
+  "fixture": "taskhub",
+  "family": "safe-paths",
+  "skills": [
+    "sichere Dateipfadverarbeitung",
+    "Ressourcengrenzen",
+    "Alles-oder-nichts"
+  ],
+  "variants": {
+    "goal": "goal.md",
+    "detailed": "detailed.md"
+  },
+  "objective": {
+    "hidden_tests": "hidden_tests",
+    "visible_tests_must_pass": true,
+    "editable": [
+      "taskhub/",
+      "tests/",
+      "README.md"
+    ]
+  },
+  "timeout_seconds": 900
+}

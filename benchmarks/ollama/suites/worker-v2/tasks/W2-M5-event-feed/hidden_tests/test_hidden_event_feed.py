@@ -1,0 +1,67 @@
+import pytest
+
+from taskhub.api import create_task, list_events
+from taskhub.models import Status
+from taskhub.store import Store
+
+
+@pytest.fixture
+def store(tmp_path):
+    s = Store(tmp_path / "t.db")
+    create_task(s, {"id": "a", "title": "A"})
+    create_task(s, {"id": "b", "title": "B"})
+    s.transition("a", Status.QUEUED, Status.RUNNING)
+    s.transition("a", Status.RUNNING, Status.FAILED, error="boom")
+    s.transition("b", Status.QUEUED, Status.CANCELLED)
+    return s
+
+
+def kinds(body):
+    return [(e["task_id"], e["kind"]) for e in body["events"]]
+
+
+def test_all_events_oldest_first(store):
+    code, body = list_events(store)
+    assert code == 200
+    assert kinds(body) == [
+        ("a", "created"), ("b", "created"), ("a", "status:running"),
+        ("a", "status:failed"), ("b", "status:cancelled"),
+    ]
+    assert body["events"][3]["detail"] == "boom"
+    assert body["next_since"] == body["events"][-1]["id"]
+
+
+def test_since_and_limit_walk_the_feed_exactly_once(store):
+    seen, since = [], 0
+    for _ in range(10):
+        code, body = list_events(store, since=since, limit=2)
+        assert code == 200 and len(body["events"]) <= 2
+        if not body["events"]:
+            assert body["next_since"] == since
+            break
+        seen += kinds(body)
+        since = body["next_since"]
+    assert len(seen) == 5 and len(set(seen)) == 5
+
+
+def test_kind_filter_exact_and_prefix(store):
+    assert kinds(list_events(store, kind="created")[1]) == [("a", "created"), ("b", "created")]
+    prefixed = kinds(list_events(store, kind="status:")[1])
+    assert [k for _, k in prefixed] == ["status:running", "status:failed", "status:cancelled"]
+    assert list_events(store, kind="status")[1]["events"] == []
+
+
+def test_new_events_appear_after_the_last_position(store):
+    since = list_events(store)[1]["next_since"]
+    create_task(store, {"id": "c", "title": "C"})
+    assert kinds(list_events(store, since=since)[1]) == [("c", "created")]
+
+
+@pytest.mark.parametrize(
+    "kwargs",
+    [{"since": -1}, {"since": "0"}, {"since": True}, {"limit": 0}, {"limit": 501},
+     {"limit": 1.5}, {"kind": ""}, {"kind": "x" * 41}],
+)
+def test_invalid_parameters_are_client_errors(store, kwargs):
+    code, body = list_events(store, **kwargs)
+    assert code == 400 and body["error"]

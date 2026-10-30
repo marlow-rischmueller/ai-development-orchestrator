@@ -1,0 +1,29 @@
+{
+  "id": "W2-H4-atomic-export",
+  "suite_version": "2.0-prepared",
+  "role": "worker",
+  "difficulty": "hard",
+  "kind": "task",
+  "title": "Atomarer, prüfbarer Export und Import",
+  "fixture": "taskhub",
+  "family": "data-integrity",
+  "skills": [
+    "Datenintegrität",
+    "atomares Schreiben",
+    "Transaktionen"
+  ],
+  "variants": {
+    "goal": "goal.md",
+    "detailed": "detailed.md"
+  },
+  "objective": {
+    "hidden_tests": "hidden_tests",
+    "visible_tests_must_pass": true,
+    "editable": [
+      "taskhub/",
+      "tests/",
+      "README.md"
+    ]
+  },
+  "timeout_seconds": 900
+}

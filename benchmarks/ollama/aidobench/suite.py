@@ -43,12 +43,30 @@ class Task:
         return str(self.spec.get("kind", "task"))
 
     @property
+    def variants(self) -> dict[str, str]:
+        """Statement files of tasks offered in several wordings (e.g. goal vs. detailed)."""
+        return dict(self.spec.get("variants") or {})
+
+    @property
     def statement(self) -> str:
+        """``task.md``; a task with variants has none and must name its variant."""
+        if self.variants and not (self.path / "task.md").is_file():
+            raise ValueError(f"{self.id}: choose a variant ({', '.join(self.variants)})")
         return (self.path / "task.md").read_text(encoding="utf-8")
+
+    def statement_for(self, variant: str | None) -> str:
+        if variant is None:
+            return self.statement
+        if variant not in self.variants:
+            raise ValueError(f"{self.id} has no variant {variant!r}")
+        return (self.path / self.variants[variant]).read_text(encoding="utf-8")
 
     @property
     def fixture(self) -> Path:
-        return FIXTURES_DIR / str(self.spec["fixture"])
+        """The suite's own fixture of that name if it has one, else the shared fixture."""
+        name = str(self.spec["fixture"])
+        local = self.path.parent.parent / "fixtures" / name
+        return local if local.is_dir() else FIXTURES_DIR / name
 
     def reference_json(self, key: str) -> dict[str, Any]:
         return json.loads((self.path / self.spec["objective"][key]).read_text(encoding="utf-8"))
@@ -74,7 +92,11 @@ def problems(task: Task) -> list[str]:
         found.append(f"unknown difficulty {spec.get('difficulty')!r}")
     if task.kind not in KINDS:
         found.append(f"unknown kind {task.kind!r}")
-    if not (task.path / "task.md").is_file():
+    if task.variants:
+        missing = [v for v, f in task.variants.items() if not (task.path / f).is_file()]
+        if missing:
+            found.append(f"variant statement(s) missing: {', '.join(missing)}")
+    elif not (task.path / "task.md").is_file():
         found.append("task.md is missing")
     if not task.fixture.is_dir():
         found.append(f"fixture {spec.get('fixture')!r} is missing")

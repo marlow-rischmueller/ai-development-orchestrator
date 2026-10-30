@@ -429,6 +429,27 @@ def _git_commit() -> str:
         return "unknown"
 
 
+def cmd_workerv2(args: argparse.Namespace) -> int:
+    """No model call and no model-written code: suite checks and the variant plan only."""
+    from aidobench import workerv2
+    from aidobench.execution import TrustedHostRunner
+
+    if args.action == "validate":
+        found = workerv2.validate()
+        print(_dump({"suite": workerv2.SUITE_ID, "tasks": len(workerv2.load()), "problems": found}))
+        return 1 if found else 0
+    if args.action == "plan":
+        models = [m for m in (args.models or "").split(",") if m]
+        if not models:
+            print("--models is required", file=sys.stderr)
+            return 2
+        print(_dump(workerv2.assignment(models)))
+        return 0
+    results = [workerv2.self_check(t, TrustedHostRunner()) for t in workerv2.load()]
+    print(_dump(results))
+    return 0 if all(r["ok"] for r in results) else 1
+
+
 def cmd_campaign(args: argparse.Namespace) -> int:
     from aidobench import report
     from aidobench.campaign import Runner, build_plan
@@ -626,6 +647,10 @@ def main(argv: list[str] | None = None) -> int:
     )
     p.add_argument("--confirm-model-calls", action="store_true")
     p.set_defaults(func=cmd_campaign)
+    p = sub.add_parser("workerv2", help="worker stage 2: validate, plan variants, self-check")
+    p.add_argument("action", choices=("validate", "plan", "self-check"))
+    p.add_argument("--models", help="plan: comma-separated model tags in plan order")
+    p.set_defaults(func=cmd_workerv2)
     p = sub.add_parser("evalround", help="blind evaluation round across campaigns")
     p.add_argument("action", choices=("init", "status", "ingest", "collect"))
     p.add_argument("--id", required=True)

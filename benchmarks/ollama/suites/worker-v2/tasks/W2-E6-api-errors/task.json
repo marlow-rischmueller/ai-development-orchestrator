@@ -1,0 +1,29 @@
+{
+  "id": "W2-E6-api-errors",
+  "suite_version": "2.0-prepared",
+  "role": "worker",
+  "difficulty": "easy",
+  "kind": "task",
+  "title": "Fehlerbehandlung der Aufgaben-API verbessern",
+  "fixture": "taskhub",
+  "family": "validation",
+  "skills": [
+    "Fehlerbehandlung",
+    "Eingaben prüfen",
+    "Statuscodes"
+  ],
+  "variants": {
+    "goal": "goal.md",
+    "detailed": "detailed.md"
+  },
+  "objective": {
+    "hidden_tests": "hidden_tests",
+    "visible_tests_must_pass": true,
+    "editable": [
+      "taskhub/",
+      "tests/",
+      "README.md"
+    ]
+  },
+  "timeout_seconds": 900
+}

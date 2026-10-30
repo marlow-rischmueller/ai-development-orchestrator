@@ -1,0 +1,29 @@
+{
+  "id": "W2-E1-config-env",
+  "suite_version": "2.0-prepared",
+  "role": "worker",
+  "difficulty": "easy",
+  "kind": "task",
+  "title": "Einstellungen über Umgebungsvariablen überschreiben",
+  "fixture": "taskhub",
+  "family": "extend-function",
+  "skills": [
+    "bestehende Funktion erweitern",
+    "Typumwandlung",
+    "Randfälle"
+  ],
+  "variants": {
+    "goal": "goal.md",
+    "detailed": "detailed.md"
+  },
+  "objective": {
+    "hidden_tests": "hidden_tests",
+    "visible_tests_must_pass": true,
+    "editable": [
+      "taskhub/",
+      "tests/",
+      "README.md"
+    ]
+  },
+  "timeout_seconds": 900
+}

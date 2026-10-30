@@ -1,0 +1,18 @@
+{
+  "suite_id": "worker-v2",
+  "suite_version": "2.0-prepared",
+  "status": "prepared_not_measured",
+  "role": "worker",
+  "fixture": "taskhub",
+  "variants": ["goal", "detailed"],
+  "profile": {
+    "id": "W",
+    "num_ctx": 32768,
+    "sampling": {"temperature": 0.2, "top_p": 0.9},
+    "num_predict": 16384,
+    "think": "off",
+    "note": "Like A, but 32k context: the whole taskhub project is part of every prompt."
+  },
+  "candidate_models": ["qwen3-coder:30b", "qwen3.8:27b"],
+  "note": "Worker stage 2. Each task has a goal-oriented and a detailed statement; a model sees every task once, in one variant (counterbalanced by family pairs). Model-written code runs only in a proven isolated environment (pending user decision)."
+}

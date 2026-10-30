@@ -1,0 +1,29 @@
+{
+  "id": "W2-M3-cursor-pagination",
+  "suite_version": "2.0-prepared",
+  "role": "worker",
+  "difficulty": "medium",
+  "kind": "task",
+  "title": "Stabile Seitennavigation mit Cursor",
+  "fixture": "taskhub",
+  "family": "query-api",
+  "skills": [
+    "API-Erweiterung",
+    "Persistenzabfrage",
+    "Eingaben prüfen"
+  ],
+  "variants": {
+    "goal": "goal.md",
+    "detailed": "detailed.md"
+  },
+  "objective": {
+    "hidden_tests": "hidden_tests",
+    "visible_tests_must_pass": true,
+    "editable": [
+      "taskhub/",
+      "tests/",
+      "README.md"
+    ]
+  },
+  "timeout_seconds": 900
+}

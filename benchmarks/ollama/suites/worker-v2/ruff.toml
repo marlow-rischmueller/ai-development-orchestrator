@@ -1,0 +1,6 @@
+extend = "../../../../pyproject.toml"
+
+[lint]
+# Synthetic task project, partly defective on purpose (like benchmarks/ollama/fixtures and
+# tasks, which the root configuration excludes).
+exclude = ["fixtures/**", "tasks/**"]
