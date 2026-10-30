@@ -1,0 +1,54 @@
+[
+  {
+    "selection": "aido_resolved",
+    "command": [
+      "C:\\Users\\Darts\\AppData\\Local\\Programs\\OpenAI\\Codex\\bin\\codex.EXE"
+    ],
+    "version": "codex-cli 0.166.0",
+    "argv": [
+      "C:\\Users\\Darts\\AppData\\Local\\Programs\\OpenAI\\Codex\\bin\\codex.EXE",
+      "sandbox",
+      "-c",
+      "permissions.aido_isolated_v1.filesystem={':minimal' = 'read', ':workspace_roots' = 'write', 'C:\\Users\\Darts\\Projects\\AIDO\\.venv\\Scripts' = 'read', 'C:\\Users\\Darts\\Projects\\AIDO\\.venv' = 'read', 'C:\\Users\\Darts\\AppData\\Local\\Programs\\Python\\Python313' = 'read', 'C:\\Users\\Darts\\Projects\\AIDO\\.worktrees\\codex-sbv2\\tmp\\sandbox-diagnosis\\workspace' = 'write'}",
+      "-c",
+      "permissions.aido_isolated_v1.network.enabled=false",
+      "-P",
+      "aido_isolated_v1",
+      "-C",
+      "C:\\Users\\Darts\\Projects\\AIDO\\.worktrees\\codex-sbv2\\tmp\\sandbox-diagnosis\\workspace",
+      "--",
+      "C:\\Users\\Darts\\Projects\\AIDO\\.venv\\Scripts\\python.exe",
+      "-c",
+      "print('AIDO_SAFE_LAUNCH_ONLY')"
+    ],
+    "exit_code": 1,
+    "stdout": "",
+    "stderr": "windows sandbox failed: elevated Windows sandbox requires effective `:root` read access\n"
+  },
+  {
+    "selection": "desktop",
+    "command": [
+      "C:\\Users\\Darts\\AppData\\Local\\Programs\\OpenAI\\Codex\\bin\\codex.exe"
+    ],
+    "version": "codex-cli 0.166.0",
+    "argv": [
+      "C:\\Users\\Darts\\AppData\\Local\\Programs\\OpenAI\\Codex\\bin\\codex.exe",
+      "sandbox",
+      "-c",
+      "permissions.aido_isolated_v1.filesystem={':minimal' = 'read', ':workspace_roots' = 'write', 'C:\\Users\\Darts\\Projects\\AIDO\\.venv\\Scripts' = 'read', 'C:\\Users\\Darts\\Projects\\AIDO\\.venv' = 'read', 'C:\\Users\\Darts\\AppData\\Local\\Programs\\Python\\Python313' = 'read', 'C:\\Users\\Darts\\Projects\\AIDO\\.worktrees\\codex-sbv2\\tmp\\sandbox-diagnosis\\workspace' = 'write'}",
+      "-c",
+      "permissions.aido_isolated_v1.network.enabled=false",
+      "-P",
+      "aido_isolated_v1",
+      "-C",
+      "C:\\Users\\Darts\\Projects\\AIDO\\.worktrees\\codex-sbv2\\tmp\\sandbox-diagnosis\\workspace",
+      "--",
+      "C:\\Users\\Darts\\Projects\\AIDO\\.venv\\Scripts\\python.exe",
+      "-c",
+      "print('AIDO_SAFE_LAUNCH_ONLY')"
+    ],
+    "exit_code": 1,
+    "stdout": "",
+    "stderr": "windows sandbox failed: elevated Windows sandbox requires effective `:root` read access\n"
+  }
+]
