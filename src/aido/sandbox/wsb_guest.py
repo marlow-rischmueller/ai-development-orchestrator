@@ -86,6 +86,8 @@ def _adapters() -> list[str]:
         text=True,
         timeout=60,
     )
+    if done.returncode != 0:
+        raise RuntimeError(f"query failed with {done.returncode}")
     return [line.strip() for line in done.stdout.splitlines() if line.strip()]
 
 
@@ -102,6 +104,8 @@ def _video() -> list[str]:
         text=True,
         timeout=60,
     )
+    if done.returncode != 0:
+        raise RuntimeError(f"query failed with {done.returncode}")
     return [line.strip() for line in done.stdout.splitlines() if line.strip()]
 
 

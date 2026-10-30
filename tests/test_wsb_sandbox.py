@@ -329,13 +329,13 @@ def test_output_flood_and_links_stop_the_sandbox(root, project) -> None:
         (out / "big.bin").write_bytes(b"x" * (SETTINGS.output_limit_bytes + 1))
 
     run = _run(_staged(root, project), FakeLauncher(flood))
-    assert run.status == "output_limit" and run.stopped
+    assert run.status == "output_violation" and run.stopped
 
     def many(out: Path) -> None:
         for i in range(SETTINGS.output_file_limit + 1):
             (out / f"f{i}").write_text("", "utf-8")
 
-    assert _run(_staged(root, project, "r2"), FakeLauncher(many)).status == "output_limit"
+    assert _run(_staged(root, project, "r2"), FakeLauncher(many)).status == "output_violation"
 
 
 def test_sandbox_ending_without_result_and_cancellation(root, project) -> None:
@@ -425,3 +425,216 @@ def test_pilot_never_contacts_the_ollama_and_devshare_host() -> None:
     assert not hosts & wsb_pilot.NEVER_CONTACT
     assert "192.168.178.41" in wsb_pilot.NEVER_CONTACT
     assert "pygments" in wsb_pilot.tool_distributions()
+
+
+# --- review WSB1 regressions ---------------------------------------------------------------
+
+
+def _junction(link: Path, target: Path) -> None:
+    import _winapi
+
+    _winapi.CreateJunction(str(target), str(link))
+
+
+def test_junctions_on_the_way_to_a_mapping_are_refused(root, project, tmp_path) -> None:
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    _junction(root / "runs", elsewhere)
+    with pytest.raises(WsbError, match="link or junction"):
+        _staged(root, project)
+    assert list(elsewhere.iterdir()) == []
+
+
+def test_junctions_inside_the_tools_tree_are_refused(root, project, tmp_path) -> None:
+    (tmp_path / "secret").mkdir()
+    _junction(root / "tools" / "lib", tmp_path / "secret")
+    with pytest.raises(WsbError, match="link or junction"):
+        _staged(root, project)
+
+
+def test_staging_is_rechecked_right_before_the_launch(root, project, tmp_path) -> None:
+    staged = _staged(root, project)
+    (tmp_path / "secret").mkdir()
+    _junction(staged.input_dir / "project" / "sneaky", tmp_path / "secret")
+    launcher = FakeLauncher(_finish(GOOD))
+    run = _run(staged, launcher)
+    assert run.status == "refused" and launcher.staged is None
+
+
+def test_copy_counts_folders_and_refuses_junctions(root, tmp_path) -> None:
+    source = tmp_path / "many"
+    for i in range(3):
+        (source / f"d{i}").mkdir(parents=True)
+    with pytest.raises(WsbError, match="limits"):
+        wsb.copy_tree_safe(source, tmp_path / "copy1", max_bytes=10_000, max_files=2)
+    (tmp_path / "secret").mkdir()
+    _junction(source / "d0" / "j", tmp_path / "secret")
+    with pytest.raises(WsbError, match="link or junction"):
+        wsb.copy_tree_safe(source, tmp_path / "copy2", max_bytes=10_000, max_files=100)
+    big = tmp_path / "big"
+    big.mkdir()
+    (big / "f.bin").write_bytes(b"x" * 5000)
+    with pytest.raises(WsbError, match="limits"):
+        wsb.copy_tree_safe(big, tmp_path / "copy3", max_bytes=4000, max_files=100)
+
+
+def test_folders_in_the_output_stop_the_sandbox(root, project) -> None:
+    def nested(out: Path) -> None:
+        (out / "sub").mkdir()
+
+    run = _run(_staged(root, project), FakeLauncher(nested))
+    assert run.status == "output_violation" and run.stopped and run.guest is None
+
+
+@pytest.mark.parametrize(
+    "broken",
+    [
+        {**GOOD, "pytest": {k: v for k, v in GOOD["pytest"].items() if k != "exit_code"}},
+        {**GOOD, "pytest": {**GOOD["pytest"], "status": ["passed"]}},
+        {**GOOD, "stale_markers": None},
+        {**GOOD, "boundary": "x"},
+        "[" * 5000 + "]" * 5000,
+    ],
+)
+def test_malformed_results_never_raise(tmp_path: Path, broken) -> None:
+    _result(tmp_path, broken)
+    data, problem = read_guest_result(tmp_path, "r1", 64 * 1024)
+    assert data is None and problem
+
+
+def test_unknown_state_still_stops_and_unverified_stop_withholds_the_result(root, project):
+    class Flaky(FakeLauncher):
+        calls = 0
+
+        def running(self, handle: str) -> bool:
+            Flaky.calls += 1
+            if Flaky.calls == 2:
+                raise wsb.LauncherError("query failed")
+            return super().running(handle)
+
+    launcher = Flaky(_finish(GOOD))
+    run = _run(_staged(root, project), launcher)
+    assert run.stopped and launcher.stops >= 1
+    sticky = _run(_staged(root, project, "r2"), FakeLauncher(_finish(GOOD), sticky=True))
+    assert sticky.status == "stop_failed" and sticky.guest is None
+
+
+class _FakeWsb(wsb.WindowsSandboxLauncher):
+    """``wsb.exe`` simulated: ``start`` creates a VM but reports no id."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.ids: set[str] = {"11111111-1111-1111-1111-111111111111"}  # someone else's
+        self.stopped: list[str] = []
+
+    @property
+    def wsb(self) -> Path:
+        return Path("C:/fake/wsb.exe")
+
+    def _run(self, argv, timeout):
+        import subprocess as sp
+
+        if argv[1] == "list":
+            return sp.CompletedProcess(argv, 0, "\n".join(self.ids), "")
+        if argv[1] == "start":
+            self.ids.add("22222222-2222-2222-2222-222222222222")
+            return sp.CompletedProcess(argv, 0, "started", "")
+        if argv[1] == "stop":
+            self.stopped.append(argv[3])
+            self.ids.discard(argv[3])
+            return sp.CompletedProcess(argv, 0, "", "")
+        raise AssertionError(argv)
+
+
+def test_ambiguous_start_stops_only_the_new_sandbox(root, project) -> None:
+    launcher = _FakeWsb()
+    with pytest.raises(wsb.LauncherError):
+        launcher.start(_staged(root, project))
+    assert launcher.stopped == ["22222222-2222-2222-2222-222222222222"]
+    assert "11111111-1111-1111-1111-111111111111" in launcher.ids
+
+
+def test_without_wsb_exe_the_launcher_is_unavailable(tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path / "none"))
+    (tmp_path / "WindowsSandbox.exe").write_bytes(b"")
+    assert not wsb.WindowsSandboxLauncher(system32=tmp_path).available()
+
+
+def test_host_baseline_never_touches_remote_drives(monkeypatch) -> None:
+    from aido.sandbox import wsb_pilot
+
+    touched: list[str] = []
+    real = os.path.exists
+
+    def spy(path):
+        touched.append(str(path))
+        return real(path)
+
+    monkeypatch.setattr(wsb_pilot.os.path, "exists", spy)
+    monkeypatch.setattr(wsb_pilot, "is_remote", lambda p: str(p).upper().startswith("Z:"))
+    spec = {
+        "token": "t",
+        "host_canaries": [],
+        "host_paths": ["Z:" + chr(92), "C:" + chr(92)],
+        "tcp_targets": {},
+        "dns_names": [],
+    }
+    baseline = wsb_pilot.host_baseline(spec)
+    assert baseline["host_path_exists_0"] == "skipped_remote"
+    assert not any(t.upper().startswith("Z:") for t in touched)
+
+
+def _complete_guest(spec: dict) -> dict:
+    from aido.sandbox import wsb_pilot
+
+    probes = {n: {"outcome": "blocked"} for n in wsb_pilot.expected_probes(spec)}
+    child = {**dict.fromkeys(spec["tcp_targets"], "blocked"), "host_canary": "blocked"}
+    probes["child_process"] = {"outcome": "report", "detail": json.dumps(child)}
+    facts = {"adapters": [], "memory_mb": 4090, "video": [], "drives": ["C:"], "user": "u"}
+    return {"boundary": {"probes": probes, "facts": facts}}
+
+
+def test_boundary_judgement_needs_complete_conclusive_evidence() -> None:
+    from aido.sandbox import wsb_pilot
+
+    spec = wsb_pilot.probe_spec("t" * 32, [Path("C:/a"), Path("C:/b")], None)
+    baseline = dict.fromkeys(wsb_pilot.mandatory_baseline(spec), "allowed")
+    assert wsb_pilot.judge_boundary(_complete_guest(spec), baseline, spec)["ok"]
+    guest = _complete_guest(spec)
+    del guest["boundary"]["probes"]["dns_example.com"]
+    assert not wsb_pilot.judge_boundary(guest, baseline, spec)["ok"]  # missing probe
+    guest = _complete_guest(spec)
+    guest["boundary"]["probes"]["child_process"]["detail"] = "garbage blocked"
+    assert not wsb_pilot.judge_boundary(guest, baseline, spec)["ok"]  # child unparsable
+    guest = _complete_guest(spec)
+    guest["boundary"]["facts"]["adapters"] = "error RuntimeError"
+    assert not wsb_pilot.judge_boundary(guest, baseline, spec)["ok"]  # adapter query failed
+    weak = {**baseline, "tcp_internet_https": "blocked"}
+    assert not wsb_pilot.judge_boundary(_complete_guest(spec), weak, spec)["ok"]
+    guest = _complete_guest(spec)
+    guest["boundary"]["probes"]["tcp_router_http"]["outcome"] = "error"
+    assert not wsb_pilot.judge_boundary(guest, baseline, spec)["ok"]
+
+
+def test_canaries_never_overwrite_and_remove_only_their_own(root, monkeypatch, tmp_path):
+    from aido.sandbox import wsb_pilot
+
+    home = tmp_path / "home"
+    home.mkdir(exist_ok=True)
+    monkeypatch.setattr(wsb_pilot.Path, "home", staticmethod(lambda: home))
+    (root / "host-canary").mkdir()
+    keep = root / "host-canary" / "canary-aaaaaaaaaaaaaaaa.txt"
+    keep.write_text("mine", "utf-8")
+    with pytest.raises(FileExistsError), wsb_pilot.canaries(root, "a" * 32):
+        pass
+    assert keep.read_text("utf-8") == "mine"
+    with wsb_pilot.canaries(root, "b" * 32) as paths:
+        assert all(p.is_file() for p in paths)
+    assert not any(p.exists() for p in paths) and keep.exists()
+
+
+def test_pilot_refuses_an_empty_case_selection(root) -> None:
+    from aido.sandbox import wsb_pilot
+
+    with pytest.raises(WsbError):
+        wsb_pilot.pilot(root, [])

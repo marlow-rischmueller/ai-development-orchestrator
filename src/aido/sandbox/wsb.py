@@ -4,8 +4,9 @@ One run = one fresh Windows Sandbox VM. The host stages a *copy* of the test pro
 small guest runner into a per-run input folder, maps it read-only together with a
 read-only offline Python/pytest folder, and maps one empty per-run output folder writable.
 The guest copies the project to its own disk, runs pytest with a timeout, writes a bounded
-``result.json`` and shuts down. The host waits with its own hard timeout, watches the size of
-the output folder, always stops the VM and reads only ``result.json`` - as untrusted data.
+``result.json`` and shuts down. The host waits with its own hard timeout, watches the output
+folder, always stops the VM it started and reads ``result.json`` - as untrusted data, and
+only after the VM is verified to be stopped.
 
 Hard rules enforced here (see docs/WINDOWS_SANDBOX_PILOT.md):
 
@@ -13,10 +14,15 @@ Hard rules enforced here (see docs/WINDOWS_SANDBOX_PILOT.md):
   protected client enabled, memory fixed (default 4 GB);
 - only folders strictly inside the dedicated pilot root are mapped; the root must be a
   local path outside the repository, AIDO's config/data directories, private profile
-  folders and network drives; no reparse points anywhere in mapped trees;
-- never start while another Windows Sandbox is running (only one can run, and a sandbox we
-  did not start is never stopped);
+  folders and network drives; no reparse point on the path to, or inside, a mapped folder
+  (checked when staging and again right before the launch);
+- only ``wsb.exe`` is used: it starts a sandbox with an id and stops exactly that id. Without
+  it, or while any sandbox runs, nothing is started; a sandbox we did not start is never
+  stopped (review WSB1);
 - the original project/benchmark data is never mapped, only a copy.
+
+Trust boundary: other processes of the same Windows user are trusted (they could change
+anything this user can). The guest and everything it writes are untrusted.
 
 Not wired into AIDO's runtime test selection yet; ``aido.sandbox.wsb_pilot`` drives it.
 """
@@ -26,7 +32,6 @@ from __future__ import annotations
 import json
 import os
 import re
-import shutil
 import stat
 import subprocess
 import time
@@ -52,6 +57,8 @@ SANDBOX_PROCESSES = (
     "WindowsSandboxRemoteSession.exe",
     "WindowsSandboxServer.exe",
 )
+DRIVE_FIXED = 3
+DRIVE_REMOTE = 4
 
 
 class WsbError(RuntimeError):
@@ -66,10 +73,10 @@ class WsbSettings:
     stop_timeout: float = 90.0
     poll_interval: float = 2.0
     output_limit_bytes: int = 16 * 1024 * 1024
-    output_file_limit: int = 200
+    output_file_limit: int = 20  # top-level regular files only; no folders allowed
     result_limit_bytes: int = 256 * 1024
     stage_limit_bytes: int = 64 * 1024 * 1024
-    stage_file_limit: int = 5000
+    stage_file_limit: int = 5000  # files and folders together
 
     def __post_init__(self) -> None:
         if not 2048 <= self.memory_mb <= 8192:
@@ -89,6 +96,22 @@ def _inside(child: Path, parent: Path) -> bool:
     return child == parent or parent in child.parents
 
 
+def drive_type(path: str | Path) -> int | None:
+    """``GetDriveTypeW`` of the path's drive (None off Windows or for UNC paths)."""
+    drive = PureWindowsPath(str(path)).drive
+    if os.name != "nt" or not drive or drive.startswith("\\\\"):
+        return None
+    import ctypes
+
+    return int(ctypes.windll.kernel32.GetDriveTypeW(drive + "\\"))
+
+
+def is_remote(path: str | Path) -> bool:
+    """UNC paths and mapped network drives: never touched by host-side probes."""
+    text = str(path)
+    return text.startswith(("\\\\", "//")) or drive_type(text) == DRIVE_REMOTE
+
+
 def private_roots(env: os._Environ[str] | dict[str, str] | None = None) -> list[Path]:
     """Folders that must neither contain nor be inside a mapped folder."""
     env = os.environ if env is None else env
@@ -99,6 +122,17 @@ def private_roots(env: os._Environ[str] | dict[str, str] | None = None) -> list[
     hidden = (".ssh", ".codex", ".claude", ".config", ".aws", ".azure", ".docker", ".git")
     roots = [home / n for n in names + hidden] + [roaming, local / "AIDO"]
     return [Path(os.path.abspath(r)) for r in roots]
+
+
+def check_chain(path: Path) -> None:
+    """No existing component from the drive root down to ``path`` is a link or junction."""
+    probe = Path(os.path.abspath(path))
+    while True:
+        if os.path.lexists(probe) and _is_reparse(probe):
+            raise WsbError(f"path contains a link or junction: {probe}")
+        if probe.parent == probe:
+            return
+        probe = probe.parent
 
 
 def check_pilot_root(
@@ -117,54 +151,104 @@ def check_pilot_root(
     drive = PureWindowsPath(resolved).drive
     if not drive or resolved == Path(drive + "\\"):
         raise WsbError("pilot root must be a folder below a drive root")
-    if os.name == "nt":
-        import ctypes
-
-        drive_type = ctypes.windll.kernel32.GetDriveTypeW(drive + "\\")
-        if drive_type != 3:  # DRIVE_FIXED; network, removable and RAM disks are refused
-            raise WsbError(f"pilot root must be on a local fixed drive, {drive} is not")
+    kind = drive_type(resolved)
+    if kind is not None and kind != DRIVE_FIXED:
+        raise WsbError(f"pilot root must be on a local fixed drive, {drive} is not")
     home = Path(os.path.abspath((env or os.environ).get("USERPROFILE") or Path.home()))
     for other in [*private_roots(env), *(Path(os.path.abspath(f)) for f in forbidden)]:
         if _inside(resolved, other) or _inside(other, resolved):
             raise WsbError(f"pilot root overlaps a protected folder: {other}")
     if _inside(home, resolved):
         raise WsbError("pilot root must not contain the user profile")
-    probe = resolved
-    while True:
-        if probe.exists() and _is_reparse(probe):
-            raise WsbError(f"pilot root path contains a link or junction: {probe}")
-        if probe.parent == probe:
-            break
-        probe = probe.parent
+    check_chain(resolved)
     return resolved
 
 
+def verify_tree(folder: Path, *, max_entries: int, max_bytes: int) -> tuple[int, int]:
+    """Every entry below ``folder`` is a plain folder or regular file, within the limits."""
+    check_chain(folder)
+    entries = total = 0
+    stack = [folder]
+    while stack:
+        with os.scandir(stack.pop()) as items:
+            for item in items:
+                entries += 1
+                info = item.stat(follow_symlinks=False)
+                attributes = getattr(info, "st_file_attributes", 0)
+                if stat.S_ISLNK(info.st_mode) or attributes & stat.FILE_ATTRIBUTE_REPARSE_POINT:
+                    raise WsbError(f"link or junction in a mapped folder: {item.path}")
+                if stat.S_ISDIR(info.st_mode):
+                    stack.append(Path(item.path))
+                elif stat.S_ISREG(info.st_mode):
+                    total += info.st_size
+                else:
+                    raise WsbError(f"not a regular file: {item.path}")
+                if entries > max_entries or total > max_bytes:
+                    raise WsbError(f"folder exceeds its limits: {folder}")
+    return entries, total
+
+
+def _copy_file_bounded(source: Path, target: Path, budget: int) -> int:
+    """Copy one regular file without following links; reads at most ``budget`` + 1 bytes."""
+    before = os.lstat(source)
+    attributes = getattr(before, "st_file_attributes", 0)
+    if not stat.S_ISREG(before.st_mode) or attributes & stat.FILE_ATTRIBUTE_REPARSE_POINT:
+        raise WsbError(f"not a regular file: {source}")
+    fd = os.open(source, os.O_RDONLY | getattr(os, "O_BINARY", 0))
+    try:
+        after = os.fstat(fd)
+        if (after.st_ino, after.st_dev) != (before.st_ino, before.st_dev):
+            raise WsbError(f"file replaced while copying: {source}")
+        data = b""
+        while len(data) <= budget:
+            chunk = os.read(fd, min(1024 * 1024, budget + 1 - len(data)))
+            if not chunk:
+                break
+            data += chunk
+    finally:
+        os.close(fd)
+    if len(data) > budget:
+        raise WsbError("project copy exceeds the staging limits")
+    with open(target, "xb") as handle:  # new file; never through an existing link
+        handle.write(data)
+    return len(data)
+
+
 def copy_tree_safe(source: Path, target: Path, *, max_bytes: int, max_files: int) -> int:
-    """Copy regular files and folders only; any link/junction/device aborts the copy."""
-    if _is_reparse(source) or not source.is_dir():
+    """Copy regular files and folders only; links, junctions and devices abort the copy.
+
+    Files are read through checked handles with a byte budget; folders count towards
+    ``max_files``. The finished copy is verified again (review WSB1)."""
+    check_chain(source)
+    if not source.is_dir():
         raise WsbError(f"source must be a plain folder: {source}")
     target.mkdir(parents=True, exist_ok=False)
-    total = files = 0
-    for current, dirs, names in os.walk(source, followlinks=False):
-        base = Path(current)
-        relative = base.relative_to(source)
-        for name in [*dirs, *names]:
-            if _is_reparse(base / name):
-                raise WsbError(f"link or junction refused: {relative / name}")
-        dirs[:] = [d for d in dirs if d not in ("__pycache__", ".pytest_cache")]
-        for name in dirs:
-            (target / relative / name).mkdir()
-        for name in names:
-            path = base / name
-            info = os.lstat(path)
-            if not stat.S_ISREG(info.st_mode):
-                raise WsbError(f"not a regular file: {relative / name}")
-            total += info.st_size
-            files += 1
-            if total > max_bytes or files > max_files:
-                raise WsbError("project copy exceeds the staging limits")
-            shutil.copyfile(path, target / relative / name, follow_symlinks=False)
-    return files
+    total = entries = 0
+    stack = [Path()]
+    while stack:
+        relative = stack.pop()
+        with os.scandir(source / relative) as items:
+            for item in items:
+                if item.name in ("__pycache__", ".pytest_cache"):
+                    continue
+                entries += 1
+                if entries > max_files:
+                    raise WsbError("project copy exceeds the staging limits")
+                info = item.stat(follow_symlinks=False)
+                attributes = getattr(info, "st_file_attributes", 0)
+                if stat.S_ISLNK(info.st_mode) or attributes & stat.FILE_ATTRIBUTE_REPARSE_POINT:
+                    raise WsbError(f"link or junction refused: {relative / item.name}")
+                if stat.S_ISDIR(info.st_mode):
+                    (target / relative / item.name).mkdir()
+                    stack.append(relative / item.name)
+                elif stat.S_ISREG(info.st_mode):
+                    total += _copy_file_bounded(
+                        Path(item.path), target / relative / item.name, max_bytes - total
+                    )
+                else:
+                    raise WsbError(f"not a regular file: {relative / item.name}")
+    verify_tree(target, max_entries=max_files, max_bytes=max_bytes)
+    return entries
 
 
 # --- configuration -------------------------------------------------------------------------
@@ -219,7 +303,10 @@ REQUIRED_SETTINGS = {
 
 
 def audit_config(xml_text: str, *, allowed_root: Path) -> list[str]:
-    """Independent re-check of a rendered configuration; returns the problems found."""
+    """Independent re-check of a rendered configuration; returns the problems found.
+
+    Containment is checked lexically and on disk: no existing component of a mapped path
+    may be a link or junction."""
     import xml.etree.ElementTree as ET  # noqa: N817 - own generated XML, no external input
 
     problems = []
@@ -228,12 +315,20 @@ def audit_config(xml_text: str, *, allowed_root: Path) -> list[str]:
         if (root.findtext(name) or "").strip() != value:
             problems.append(f"{name} is not {value}")
     writable = []
+    mapped_count = 0
     for mapped in root.iter("MappedFolder"):
+        mapped_count += 1
         host = Path(os.path.abspath(mapped.findtext("HostFolder") or ""))
         if not _inside(host, allowed_root) or host == allowed_root:
             problems.append(f"mapped folder outside the pilot root: {host}")
+        try:
+            check_chain(host)
+        except WsbError as exc:
+            problems.append(str(exc))
         if (mapped.findtext("ReadOnly") or "").strip().lower() != "true":
             writable.append(host)
+    if mapped_count != 3:
+        problems.append(f"expected three mapped folders, found {mapped_count}")
     if len(writable) != 1:
         problems.append(f"expected exactly one writable mapping, found {len(writable)}")
     return problems
@@ -245,11 +340,14 @@ def audit_config(xml_text: str, *, allowed_root: Path) -> list[str]:
 @dataclass(frozen=True)
 class StagedRun:
     run_id: str
+    root: Path
+    tools_dir: Path
     run_dir: Path
     input_dir: Path
     output_dir: Path
     config_path: Path
     config_xml: str
+    limits: tuple[int, int]  # entries, bytes of input and tools trees
 
 
 def stage_run(
@@ -267,16 +365,25 @@ def stage_run(
     root = check_pilot_root(root, forbidden=forbidden)
     if not RUN_ID.match(run_id):
         raise WsbError("run id must be lowercase letters, digits and dashes")
-    if not _inside(Path(os.path.abspath(tools_dir)), root) or _is_reparse(tools_dir):
+    tools_dir = Path(os.path.abspath(tools_dir))
+    if not _inside(tools_dir, root) or tools_dir == root or not tools_dir.is_dir():
         raise WsbError("tools folder must be a plain folder inside the pilot root")
+    limits = (settings.stage_file_limit * 4, settings.stage_limit_bytes * 4)
+    verify_tree(tools_dir, max_entries=limits[0], max_bytes=limits[1])
     for arg in pytest_args:
         if not PYTEST_ARGS.match(arg):
             raise WsbError(f"pytest argument refused: {arg!r}")
-    run_dir = root / "runs" / run_id
-    if run_dir.exists():
-        raise WsbError(f"run folder already exists: {run_dir}")
+    runs = root / "runs"
+    runs.mkdir(exist_ok=True)
+    check_chain(runs)
+    run_dir = runs / run_id
+    try:
+        run_dir.mkdir()
+    except FileExistsError as exc:
+        raise WsbError(f"run folder already exists: {run_dir}") from exc
+    check_chain(run_dir)
     input_dir, output_dir = run_dir / "in", run_dir / "out"
-    run_dir.mkdir(parents=True)
+    input_dir.mkdir()
     output_dir.mkdir()
     copy_tree_safe(
         project,
@@ -284,14 +391,17 @@ def stage_run(
         max_bytes=settings.stage_limit_bytes,
         max_files=settings.stage_file_limit,
     )
-    shutil.copyfile(Path(__file__).with_name(GUEST_RUNNER), input_dir / GUEST_RUNNER)
+    runner = Path(__file__).with_name(GUEST_RUNNER)
+    _copy_file_bounded(runner, input_dir / GUEST_RUNNER, 1024 * 1024)
     job = {
         "run_id": run_id,
         "pytest_args": list(pytest_args),
         "timeout_seconds": settings.test_timeout,
         "probes": probes,
     }
-    (input_dir / "job.json").write_text(json.dumps(job, indent=2), encoding="utf-8")
+    with open(input_dir / "job.json", "x", encoding="utf-8") as handle:
+        handle.write(json.dumps(job, indent=2))
+    verify_tree(input_dir, max_entries=limits[0], max_bytes=limits[1])
     xml_text = render_config(
         input_dir=input_dir, tools_dir=tools_dir, output_dir=output_dir, settings=settings
     )
@@ -299,48 +409,130 @@ def stage_run(
     if problems:
         raise WsbError("generated configuration failed its audit: " + "; ".join(problems))
     config_path = run_dir / "sandbox.wsb"
-    config_path.write_text(xml_text, encoding="utf-8")
-    return StagedRun(run_id, run_dir, input_dir, output_dir, config_path, xml_text)
+    with open(config_path, "x", encoding="utf-8") as handle:
+        handle.write(xml_text)
+    return StagedRun(
+        run_id, root, tools_dir, run_dir, input_dir, output_dir, config_path, xml_text, limits
+    )
+
+
+def recheck_staged(staged: StagedRun) -> None:
+    """Right before the launch: chains, trees and the configuration audit once more."""
+    problems = audit_config(staged.config_xml, allowed_root=staged.root)
+    if problems:
+        raise WsbError("configuration audit failed before launch: " + "; ".join(problems))
+    for tree in (staged.input_dir, staged.tools_dir):
+        verify_tree(tree, max_entries=staged.limits[0], max_bytes=staged.limits[1])
+    with os.scandir(staged.output_dir) as items:
+        if any(True for _ in items):
+            raise WsbError("output folder is not empty before the launch")
 
 
 # --- untrusted output ----------------------------------------------------------------------
 
 
-def output_usage(output_dir: Path) -> tuple[int, int, bool]:
-    """(bytes, files, link_found) of the writable folder, without following anything."""
+@dataclass(frozen=True)
+class OutputState:
+    bytes: int
+    files: int
+    violation: str  # '' = fine
+
+
+def output_usage(output_dir: Path, *, max_files: int) -> OutputState:
+    """Look at the writable folder without recursion or following anything.
+
+    Only regular files at the top level are allowed; any folder, link or junction is a
+    violation, and counting stops after ``max_files`` + 1 entries (review WSB1)."""
+    if _is_reparse(output_dir):
+        return OutputState(0, 0, "output folder became a link")
     total = files = 0
-    link = False
-    stack = [output_dir]
-    while stack:
-        with os.scandir(stack.pop()) as entries:
-            for entry in entries:
-                files += 1
-                if entry.is_symlink() or _is_reparse(Path(entry.path)):
-                    link = True
-                    continue
-                if entry.is_dir(follow_symlinks=False):
-                    stack.append(Path(entry.path))
-                else:
-                    total += entry.stat(follow_symlinks=False).st_size
-    return total, files, link
+    with os.scandir(output_dir) as items:
+        for item in items:
+            files += 1
+            if files > max_files:
+                return OutputState(total, files, f"more than {max_files} entries")
+            info = item.stat(follow_symlinks=False)
+            attributes = getattr(info, "st_file_attributes", 0)
+            if stat.S_ISLNK(info.st_mode) or attributes & stat.FILE_ATTRIBUTE_REPARSE_POINT:
+                return OutputState(total, files, "link or junction in the output")
+            if not stat.S_ISREG(info.st_mode):
+                return OutputState(total, files, "folder or special file in the output")
+            total += info.st_size
+    return OutputState(total, files, "")
 
 
 def _bounded_str(value: Any, limit: int) -> bool:
     return isinstance(value, str) and len(value) <= limit
 
 
+def _depth(value: Any, limit: int = 12) -> int:
+    """Nesting depth, stopping early once ``limit`` is exceeded."""
+    if limit < 0:
+        return 1
+    if isinstance(value, dict):
+        return 1 + max((_depth(v, limit - 1) for v in value.values()), default=0)
+    if isinstance(value, list):
+        return 1 + max((_depth(v, limit - 1) for v in value), default=0)
+    return 0
+
+
+def _clean_result(data: Any, run_id: str) -> tuple[dict | None, str]:
+    if not isinstance(data, dict) or data.get("schema") != 1 or data.get("run_id") != run_id:
+        return None, "result schema or run id mismatch"
+    if _depth(data) > 10:
+        return None, "result nested too deeply"
+    markers = data.get("stale_markers", [])
+    if not isinstance(markers, list) or not all(_bounded_str(m, 260) for m in markers[:10]):
+        return None, "stale markers malformed"
+    if "guest_error" in data:
+        if not _bounded_str(data["guest_error"], 8000):
+            return None, "guest error malformed"
+        return {"guest_error": data["guest_error"], "pytest": None, "stale_markers": []}, ""
+    part = data.get("pytest")
+    keys = ("status", "exit_code", "timed_out", "seconds", "output_tail")
+    if not isinstance(part, dict) or not all(k in part for k in keys):
+        return None, "pytest result malformed"
+    status, exit_code, seconds = part["status"], part["exit_code"], part["seconds"]
+    if (
+        not isinstance(status, str)
+        or status not in STATUSES
+        or not (exit_code is None or type(exit_code) is int)
+        or type(part["timed_out"]) is not bool
+        or type(seconds) not in (int, float)
+        or not _bounded_str(part["output_tail"], 8000)
+    ):
+        return None, "pytest result malformed"
+    clean: dict[str, Any] = {
+        "pytest": {k: part[k] for k in keys},
+        "stale_markers": list(markers[:10]),
+    }
+    boundary = data.get("boundary")
+    if boundary is not None:
+        if not isinstance(boundary, dict) or len(json.dumps(boundary)) > 64 * 1024:
+            return None, "boundary report malformed"
+        clean["boundary"] = boundary
+    return clean, ""
+
+
 def read_guest_result(output_dir: Path, run_id: str, limit: int) -> tuple[dict | None, str]:
-    """Read ``result.json`` as untrusted data. Returns (result, problem); problem is ''."""
+    """Read ``result.json`` as untrusted data. Returns (result, problem); problem is ''.
+
+    Every malformed input becomes a problem string, never an exception (review WSB1)."""
     path = output_dir / RESULT_FILE
     try:
         before = os.lstat(path)
     except FileNotFoundError:
         return None, "no result file"
+    except OSError as exc:
+        return None, f"result not readable: {type(exc).__name__}"
     if _is_reparse(path) or not stat.S_ISREG(before.st_mode):
         return None, "result is not a regular file"
     if before.st_size > limit:
         return None, "result file too large"
-    fd = os.open(path, os.O_RDONLY | getattr(os, "O_BINARY", 0))
+    try:
+        fd = os.open(path, os.O_RDONLY | getattr(os, "O_BINARY", 0))
+    except OSError as exc:
+        return None, f"result not readable: {type(exc).__name__}"
     try:
         after = os.fstat(fd)
         if (after.st_ino, after.st_dev) != (before.st_ino, before.st_dev):
@@ -352,41 +544,16 @@ def read_guest_result(output_dir: Path, run_id: str, limit: int) -> tuple[dict |
         return None, "result file too large"
     try:
         data = json.loads(raw.decode("utf-8"))
-    except (UnicodeDecodeError, ValueError):
-        return None, "result is not valid JSON"
-    if not isinstance(data, dict) or data.get("schema") != 1 or data.get("run_id") != run_id:
-        return None, "result schema or run id mismatch"
-    if "guest_error" in data:
-        if not _bounded_str(data["guest_error"], 8000):
-            return None, "guest error malformed"
-        return {"guest_error": data["guest_error"], "pytest": None}, ""
-    pytest_part = data.get("pytest")
-    if (
-        not isinstance(pytest_part, dict)
-        or pytest_part.get("status") not in STATUSES
-        or not (pytest_part.get("exit_code") is None or type(pytest_part["exit_code"]) is int)
-        or type(pytest_part.get("timed_out")) is not bool
-        or not isinstance(pytest_part.get("seconds"), int | float)
-        or not _bounded_str(pytest_part.get("output_tail"), 8000)
-    ):
-        return None, "pytest result malformed"
-    clean: dict[str, Any] = {
-        "pytest": {
-            k: pytest_part[k]
-            for k in ("status", "exit_code", "timed_out", "seconds", "output_tail")
-        },
-        "stale_markers": [m for m in data.get("stale_markers", []) if _bounded_str(m, 260)][:10],
-    }
-    boundary = data.get("boundary")
-    if boundary is not None:
-        text = json.dumps(boundary)
-        if not isinstance(boundary, dict) or len(text) > 64 * 1024:
-            return None, "boundary report malformed"
-        clean["boundary"] = boundary
-    return clean, ""
+        return _clean_result(data, run_id)
+    except (UnicodeDecodeError, ValueError, TypeError, KeyError, RecursionError):
+        return None, "result is not valid"
 
 
 # --- launching -----------------------------------------------------------------------------
+
+
+class LauncherError(RuntimeError):
+    """A query or command of the launcher failed; the state is unknown."""
 
 
 class Launcher(Protocol):
@@ -401,23 +568,13 @@ def _system32() -> Path:
     return Path(os.environ.get("SYSTEMROOT", r"C:\Windows")) / "System32"
 
 
-def _tasklist() -> str:
-    done = subprocess.run(  # noqa: S603 - fixed system executable
-        [str(_system32() / "tasklist.exe"), "/FO", "CSV", "/NH"],
-        capture_output=True,
-        text=True,
-        timeout=60,
-        check=False,
-    )
-    return done.stdout
-
-
 class WindowsSandboxLauncher:
-    """Uses ``wsb.exe`` (start/list/stop by id) when present, else ``WindowsSandbox.exe``.
+    """``wsb.exe`` only: start returns an id, stop takes exactly that id.
 
-    Without ``wsb.exe`` the started VM is identified as "the only running sandbox"; that is
-    sound only because we refuse to start while any sandbox runs.
-    """
+    Ownership: the ids listed before the start are recorded; if the start fails or its
+    output carries no id, every *new* id is ours and is stopped. Without ``wsb.exe`` the
+    launcher is unavailable - there is no fallback that could stop someone else's sandbox
+    (review WSB1)."""
 
     def __init__(self, system32: Path | None = None) -> None:
         self.system32 = system32 or _system32()
@@ -435,51 +592,61 @@ class WindowsSandboxLauncher:
         return self.system32 / "WindowsSandbox.exe"
 
     def available(self) -> bool:
-        return self.wsb is not None or self.exe.is_file()
+        return self.wsb is not None
 
-    def _wsb(self, *args: str, timeout: float = 120) -> subprocess.CompletedProcess[str]:
+    def _run(self, argv: list[str], timeout: float) -> subprocess.CompletedProcess[str]:
+        try:
+            return subprocess.run(  # noqa: S603 - fixed executables, argument list
+                argv, capture_output=True, text=True, timeout=timeout, check=False
+            )
+        except (OSError, subprocess.SubprocessError) as exc:
+            raise LauncherError(f"{Path(argv[0]).name} failed: {type(exc).__name__}") from exc
+
+    def _ids(self) -> set[str]:
         if self.wsb is None:
-            raise WsbError("wsb.exe is not available")
-        return subprocess.run(  # noqa: S603 - fixed executable, argument list
-            [str(self.wsb), *args], capture_output=True, text=True, timeout=timeout, check=False
-        )
+            raise LauncherError("wsb.exe is not available")
+        done = self._run([str(self.wsb), "list"], 120)
+        if done.returncode != 0:
+            raise LauncherError(f"wsb list failed ({done.returncode})")
+        return {i.lower() for i in GUID.findall(done.stdout)}
 
-    def _ids(self) -> list[str]:
-        if self.wsb is None:
-            return []
-        return GUID.findall(self._wsb("list").stdout)
-
-    def any_running(self) -> bool:
-        listing = _tasklist().lower()
-        return bool(self._ids()) or any(f'"{p.lower()}"' in listing for p in SANDBOX_PROCESSES)
-
-    def start(self, staged: StagedRun) -> str:
-        if self.wsb is not None:
-            done = self._wsb("start", "--config", staged.config_xml, timeout=300)
-            ids = GUID.findall(done.stdout + done.stderr)
-            if done.returncode != 0 or not ids:
-                raise WsbError(f"wsb start failed ({done.returncode}): {done.stderr[-400:]}")
-            return ids[0]
-        subprocess.Popen([str(self.exe), str(staged.config_path)])  # noqa: S603 - fixed exe
-        return "exe"
-
-    def running(self, handle: str) -> bool:
-        if handle != "exe":
-            return handle.lower() in (i.lower() for i in self._ids())
-        listing = _tasklist().lower()
+    def _processes(self) -> bool:
+        done = self._run([str(self.system32 / "tasklist.exe"), "/FO", "CSV", "/NH"], 60)
+        if done.returncode != 0 or not done.stdout.strip():
+            raise LauncherError("tasklist failed")
+        listing = done.stdout.lower()
         return any(f'"{p.lower()}"' in listing for p in SANDBOX_PROCESSES)
 
+    def any_running(self) -> bool:
+        # Also sandboxes opened by hand (process check), not only those wsb.exe lists.
+        return bool(self._ids()) or self._processes()
+
+    def start(self, staged: StagedRun) -> str:
+        before = self._ids()
+        failure = ""
+        try:
+            done = self._run([str(self.wsb), "start", "--config", staged.config_xml], 300)
+            ids = [i.lower() for i in GUID.findall(done.stdout + done.stderr)]
+            if done.returncode == 0 and len(ids) == 1 and ids[0] not in before:
+                return ids[0]
+            failure = f"wsb start returned {done.returncode} with {len(ids)} ids"
+        except LauncherError as exc:
+            failure = str(exc)
+        # Unclear outcome: whatever appeared since our snapshot is ours - stop it.
+        try:
+            for new in self._ids() - before:
+                self._run([str(self.wsb), "stop", "--id", new], 120)
+        except LauncherError as exc:
+            failure += f"; cleanup query failed: {exc}"
+        raise LauncherError(failure)
+
+    def running(self, handle: str) -> bool:
+        return handle.lower() in self._ids()
+
     def stop(self, handle: str) -> None:
-        if handle != "exe":
-            self._wsb("stop", "--id", handle)
-            return
-        for name in SANDBOX_PROCESSES:
-            subprocess.run(  # noqa: S603 - fixed system executable
-                [str(self.system32 / "taskkill.exe"), "/F", "/T", "/IM", name],
-                capture_output=True,
-                timeout=60,
-                check=False,
-            )
+        if self.wsb is None:
+            raise LauncherError("wsb.exe is not available")
+        self._run([str(self.wsb), "stop", "--id", handle], 120)
 
 
 # --- one run -------------------------------------------------------------------------------
@@ -488,8 +655,8 @@ class WindowsSandboxLauncher:
 @dataclass
 class SandboxRun:
     run_id: str
-    status: str  # completed, host_timeout, output_limit, link_in_output, invalid_result,
-    #             launch_error, busy, unavailable, cancelled
+    status: str  # completed, host_timeout, output_violation, invalid_result, launch_error,
+    #             busy, unavailable, cancelled, stop_failed, refused
     guest: dict | None = None
     problem: str = ""
     seconds: float = 0.0
@@ -524,6 +691,15 @@ def _free_mb() -> int | None:
     return int(status.ullAvailPhys // (1024 * 1024))
 
 
+def _running(launcher: Launcher, handle: str, run: SandboxRun) -> bool | None:
+    """True/False, or None when the query failed (state unknown)."""
+    try:
+        return launcher.running(handle)
+    except (LauncherError, OSError, subprocess.SubprocessError) as exc:
+        run.events.append(f"status query failed: {type(exc).__name__}")
+        return None
+
+
 def run_staged(
     staged: StagedRun,
     *,
@@ -534,13 +710,23 @@ def run_staged(
     cancelled: Callable[[], bool] = lambda: False,
     free_mb: Callable[[], int | None] = _free_mb,
 ) -> SandboxRun:
-    """Start, watch, always stop, then read the result as untrusted data."""
+    """Start, watch, always stop what we started, then read the result as untrusted data."""
     run = SandboxRun(staged.run_id, "launch_error")
     if not launcher.available():
-        run.status, run.problem = "unavailable", "Windows Sandbox is not installed"
+        run.status, run.problem = "unavailable", "wsb.exe (Windows Sandbox) is not installed"
         return run
-    if launcher.any_running():
+    try:
+        busy = launcher.any_running()
+    except (LauncherError, OSError, subprocess.SubprocessError) as exc:
+        run.status, run.problem = "busy", f"sandbox state unknown ({exc}); nothing started"
+        return run
+    if busy:
         run.status, run.problem = "busy", "another Windows Sandbox is running; not touched"
+        return run
+    try:
+        recheck_staged(staged)
+    except (WsbError, OSError) as exc:
+        run.status, run.problem = "refused", str(exc)[:400]
         return run
     started = clock()
     deadline = started + settings.test_timeout + settings.start_timeout
@@ -552,13 +738,13 @@ def run_staged(
             free = free_mb()
             if free is not None:
                 run.host_min_free_mb = min(free, run.host_min_free_mb or free)
-            size, files, link = output_usage(staged.output_dir)
-            run.output_bytes, run.output_files = size, files
-            if link:
-                run.status, run.problem = "link_in_output", "guest created a link in the output"
+            state = output_usage(staged.output_dir, max_files=settings.output_file_limit)
+            run.output_bytes, run.output_files = state.bytes, state.files
+            if state.violation:
+                run.status, run.problem = "output_violation", state.violation
                 break
-            if size > settings.output_limit_bytes or files > settings.output_file_limit:
-                run.status, run.problem = "output_limit", f"{size} bytes / {files} files"
+            if state.bytes > settings.output_limit_bytes:
+                run.status, run.problem = "output_violation", f"{state.bytes} bytes"
                 break
             if (staged.output_dir / DONE_FILE).exists():
                 run.status = "completed"
@@ -569,16 +755,20 @@ def run_staged(
             if clock() >= deadline:
                 run.status, run.problem = "host_timeout", "no result before the host deadline"
                 break
-            if not launcher.running(handle):
+            if _running(launcher, handle, run) is False:
                 run.status, run.problem = "invalid_result", "sandbox ended without a result"
                 break
             sleep(settings.poll_interval)
-    except (WsbError, OSError, subprocess.SubprocessError) as exc:
+    except (WsbError, LauncherError, OSError, subprocess.SubprocessError) as exc:
         run.status, run.problem = "launch_error", str(exc)[:400]
     finally:
         if handle is not None:
             run.stopped = _stop(launcher, handle, settings, clock, sleep, run)
         run.seconds = round(clock() - started, 1)
+    if handle is not None and not run.stopped:
+        run.events.append("WARNING: sandbox did not stop within the stop timeout")
+        run.status, run.problem = "stop_failed", "sandbox still running; result not read"
+        return run
     if run.status == "completed":
         guest, problem = read_guest_result(
             staged.output_dir, staged.run_id, settings.result_limit_bytes
@@ -587,8 +777,6 @@ def run_staged(
             run.status, run.problem = "invalid_result", problem
         else:
             run.guest = guest
-    if not run.stopped and handle is not None:
-        run.events.append("WARNING: sandbox did not stop within the stop timeout")
     return run
 
 
@@ -600,18 +788,19 @@ def _stop(
     sleep: Callable[[float], None],
     run: SandboxRun,
 ) -> bool:
+    """Stop our sandbox; True only after a successful query reports it gone."""
     end = clock() + settings.stop_timeout
     # Give a guest that is shutting itself down a short moment, then stop it in any case.
     grace = clock() + min(20.0, settings.stop_timeout / 3)
-    while clock() < grace and launcher.running(handle):
+    while clock() < grace and _running(launcher, handle, run) is True:
         sleep(settings.poll_interval)
     while clock() < end:
-        if not launcher.running(handle):
+        if _running(launcher, handle, run) is False:
             run.events.append("stopped")
             return True
         try:
             launcher.stop(handle)
-        except (OSError, subprocess.SubprocessError) as exc:
+        except (LauncherError, OSError, subprocess.SubprocessError) as exc:
             run.events.append(f"stop error {type(exc).__name__}")
         sleep(settings.poll_interval)
-    return not launcher.running(handle)
+    return _running(launcher, handle, run) is False

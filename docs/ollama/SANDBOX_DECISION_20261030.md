@@ -1,7 +1,14 @@
 # Sichere Worker-Testausführung – Entscheidungsvorlage (30.10.2026)
 
-**Status: Vorschlag, wartet auf Ihre Entscheidung.** Es wurde nichts installiert, keine
-Windows-Einstellung geändert und keine der 24 gespeicherten Worker-Antworten ausgeführt.
+**Status (30.10.2026, abends): Entscheidung getroffen – Windows Sandbox als Pilot (a),
+4 GB RAM, nur synthetische Testprojekte.** Umsetzung und Stand:
+[WINDOWS_SANDBOX_PILOT.md](../WINDOWS_SANDBOX_PILOT.md). Das Windows-Feature ist noch nicht
+aktiviert (Freigabe/Neustart durch den Nutzer offen); die 24 gespeicherten Worker-Antworten
+und die neuen Worker-Messungen bleiben ohne gesonderte Freigabe unausgeführt.
+
+*Ursprünglicher Status:* Vorschlag, wartet auf Ihre Entscheidung. Es wurde nichts
+installiert, keine Windows-Einstellung geändert und keine der 24 gespeicherten
+Worker-Antworten ausgeführt.
 
 Grundlage: eigene Diagnose (Claude) und die unabhängige Untersuchung von Codex
 (`codex/sandbox-reviewer-v2-20261030`, [Bericht](../SANDBOX_INVESTIGATION_2026-10-30.md)).

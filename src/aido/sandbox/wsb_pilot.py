@@ -32,11 +32,14 @@ from typing import Any
 
 from aido.sandbox.wsb import (
     GUEST_OUT,
+    LauncherError,
     SandboxRun,
     WindowsSandboxLauncher,
     WsbError,
     WsbSettings,
+    check_chain,
     check_pilot_root,
+    is_remote,
     run_staged,
     stage_run,
 )
@@ -55,13 +58,22 @@ def default_root() -> Path:
     return Path(local) / "AIDO-WSB-Pilot"
 
 
+def _any_running(launcher: WindowsSandboxLauncher) -> bool | str:
+    if not launcher.available():
+        return False
+    try:
+        return launcher.any_running()
+    except LauncherError as exc:
+        return f"unknown ({exc})"
+
+
 def check(root: Path) -> dict[str, Any]:
     launcher = WindowsSandboxLauncher()
     return {
         "windows_sandbox_exe": launcher.exe.is_file(),
         "wsb_cli": str(launcher.wsb) if launcher.wsb else None,
         "available": launcher.available(),
-        "running_sandbox": launcher.any_running() if launcher.available() else False,
+        "running_sandbox": _any_running(launcher),
         "pilot_root": str(root),
         "tools_ready": (root / "tools" / "python" / "python.exe").is_file(),
         "note": "feature state needs an elevated query; absence of the executables means "
@@ -189,7 +201,7 @@ CASES: dict[str, dict[str, Any]] = {
         "test_timeout": 3600.0,
         "host_budget": 150.0,
     },
-    "output-flood": {"test": FLOOD, "expect": "output_limit", "test_timeout": 120.0},
+    "output-flood": {"test": FLOOD, "expect": "output_violation", "test_timeout": 120.0},
     "forged-other-run": {"test": FORGE_OTHER, "expect": "invalid_result"},
     "forged-valid": {"test": FORGE_VALID, "expect": "forgery_undetected_known_limit"},
 }
@@ -245,18 +257,25 @@ class CanaryListener:
 
 @contextlib.contextmanager
 def canaries(root: Path, token: str) -> Iterator[list[Path]]:
-    """Two host files with a random token: one in the pilot root, one in the profile."""
-    paths = [
-        root / "host-canary" / "canary.txt",
-        Path.home() / f".aido-wsb-canary-{token[:12]}.txt",
+    """Two new host files with a random token and name: one in the pilot root, one in the
+    profile. Created exclusively (never overwriting) and only those created are removed."""
+    folder = root / "host-canary"
+    folder.mkdir(exist_ok=True)
+    check_chain(folder)
+    check_chain(Path.home())
+    wanted = [
+        folder / f"canary-{token[:16]}.txt",
+        Path.home() / f".aido-wsb-canary-{token[:16]}.txt",
     ]
-    paths[0].parent.mkdir(exist_ok=True)
-    for path in paths:
-        path.write_text(f"AIDO WSB pilot canary {token}\n", "utf-8")
+    created: list[Path] = []
     try:
-        yield paths
+        for path in wanted:
+            with open(path, "x", encoding="utf-8") as handle:
+                handle.write(f"AIDO WSB pilot canary {token}\n")
+            created.append(path)
+        yield created
     finally:
-        for path in paths:
+        for path in created:
             path.unlink(missing_ok=True)
 
 
@@ -278,6 +297,8 @@ def probe_spec(token: str, canary_paths: list[Path], listener: CanaryListener | 
     return {
         "token": token,
         "host_canaries": [str(p) for p in canary_paths],
+        # Only existence is checked, never content. Remote drives (Z: = DevShare) are probed
+        # in the guest only; the host baseline skips them (review WSB1).
         "host_paths": [
             str(home),
             str(home / "Documents"),
@@ -295,7 +316,9 @@ def probe_spec(token: str, canary_paths: list[Path], listener: CanaryListener | 
 
 
 def host_baseline(spec: dict) -> dict[str, str]:
-    """The same checks on the unprotected host - shows the probes would detect a leak."""
+    """The same checks on the unprotected host - shows the probes would detect a leak.
+
+    Never touches a remote drive or UNC path (``skipped_remote``)."""
     out: dict[str, str] = {}
     for i, path in enumerate(spec["host_canaries"]):
         try:
@@ -304,7 +327,10 @@ def host_baseline(spec: dict) -> dict[str, str]:
         except OSError:
             out[f"read_host_canary_{i}"] = "blocked"
     for i, path in enumerate(spec["host_paths"]):
-        out[f"host_path_exists_{i}"] = "allowed" if os.path.exists(path) else "blocked"
+        if is_remote(path):
+            out[f"host_path_exists_{i}"] = "skipped_remote"
+        else:
+            out[f"host_path_exists_{i}"] = "allowed" if os.path.exists(path) else "blocked"
     for name, (host, port) in spec["tcp_targets"].items():
         try:
             socket.create_connection((host, port), timeout=5).close()
@@ -320,29 +346,75 @@ def host_baseline(spec: dict) -> dict[str, str]:
     return out
 
 
-def judge_boundary(guest: dict | None, baseline: dict[str, str]) -> dict[str, Any]:
-    """Every negative probe must be blocked in the guest; inconclusive ones are listed."""
-    if not guest or "boundary" not in guest:
+def expected_probes(spec: dict) -> list[str]:
+    names = [f"read_host_canary_{i}" for i in range(len(spec["host_canaries"]))]
+    names += [f"host_path_exists_{i}" for i in range(len(spec["host_paths"]))]
+    names += [f"tcp_{n}" for n in spec["tcp_targets"]]
+    names += [f"dns_{n}" for n in spec["dns_names"]]
+    return [*names, "write_input_mapping", "write_tools_mapping"]
+
+
+def mandatory_baseline(spec: dict) -> list[str]:
+    """Probes whose host baseline must show access - else they would prove nothing."""
+    names = [f"read_host_canary_{i}" for i in range(len(spec["host_canaries"]))]
+    names += ["host_path_exists_0", "tcp_internet_https", "dns_example.com"]
+    if "host_canary_listener" in spec["tcp_targets"]:
+        names.append("tcp_host_canary_listener")
+    return names
+
+
+def judge_boundary(guest: dict | None, baseline: dict[str, str], spec: dict) -> dict[str, Any]:
+    """Success only with complete, conclusive evidence (review WSB1): every expected probe
+    reported and blocked, the child report parsed and blocked, mandatory baselines showing
+    access on the host, no network adapter, guest memory near the configured size."""
+    if not guest or not isinstance(guest.get("boundary"), dict):
         return {"ok": False, "reason": "no boundary report"}
-    probes = guest["boundary"].get("probes", {})
-    facts = guest["boundary"].get("facts", {})
-    leaks = sorted(n for n, r in probes.items() if r.get("outcome") == "allowed")
-    errors = sorted(n for n, r in probes.items() if r.get("outcome") == "error")
-    unproven = sorted(n for n, v in baseline.items() if v == "blocked")
-    child = probes.get("child_process", {}).get("detail", "")
-    child_leak = '"allowed"' in child
-    adapters = facts.get("adapters")
+    probes = guest["boundary"].get("probes")
+    facts = guest["boundary"].get("facts")
+    if not isinstance(probes, dict) or not isinstance(facts, dict):
+        return {"ok": False, "reason": "boundary report malformed"}
+    outcome = {}
+    for name in expected_probes(spec):
+        entry = probes.get(name)
+        outcome[name] = entry.get("outcome") if isinstance(entry, dict) else None
+    missing = sorted(n for n, o in outcome.items() if o is None)
+    not_blocked = sorted(n for n, o in outcome.items() if o not in (None, "blocked"))
+    child_ok, child_detail = False, None
+    child_entry = probes.get("child_process")
+    detail = child_entry.get("detail") if isinstance(child_entry, dict) else None
+    try:
+        child_detail = json.loads(detail) if isinstance(detail, str) else None
+    except ValueError:
+        child_detail = None
+    if isinstance(child_detail, dict):
+        wanted = {*spec["tcp_targets"], "host_canary"}
+        child_ok = set(child_detail) == wanted and all(
+            v == "blocked" for v in child_detail.values()
+        )
+    unproven = sorted(n for n in mandatory_baseline(spec) if baseline.get(n) != "allowed")
+    adapters, memory = facts.get("adapters"), facts.get("memory_mb")
+    memory_ok = type(memory) is int and 3000 <= memory <= 4400
+    ok = (
+        not missing
+        and not not_blocked
+        and child_ok
+        and not unproven
+        and adapters == []
+        and memory_ok
+    )
     return {
-        "ok": not leaks and not errors and not child_leak and adapters == [],
-        "leaks": leaks,
-        "errors": errors,
-        "child_leak": child_leak,
+        "ok": ok,
+        "missing": missing,
+        "not_blocked": not_blocked,
+        "child_ok": child_ok,
+        "child": child_detail,
+        "baseline_not_conclusive": unproven,
         "adapters": adapters,
-        "memory_mb": facts.get("memory_mb"),
+        "memory_mb": memory,
         "video": facts.get("video"),
         "drives": facts.get("drives"),
         "user": facts.get("user"),
-        "inconclusive_on_host_too": unproven,
+        "inconclusive_on_host_too": sorted(n for n, v in baseline.items() if v != "allowed"),
     }
 
 
@@ -357,6 +429,7 @@ def run_case(
     settings: WsbSettings,
     launcher: Any,
     probes: dict | None,
+    tools_digest: str,
     log: Callable[[str], None],
 ) -> dict[str, Any]:
     case = CASES[name]
@@ -367,7 +440,6 @@ def run_case(
     run_settings = stage_settings
     if "host_budget" in case:
         run_settings = replace(settings, test_timeout=0.0, start_timeout=case["host_budget"])
-    tools_before = (root / "tools-manifest.json").read_text("utf-8")
     staged = stage_run(
         root=root,
         tools_dir=root / "tools",
@@ -391,12 +463,19 @@ def run_case(
         "run": asdict(run),
         "expected": case["expect"],
         "observed": observed,
-        "as_expected": observed == case["expect"],
         "input_unchanged": tree_digest(staged.input_dir) == input_digest,
         "source_unchanged": tree_digest(source) == source_digest,
-        "tools_unchanged": (root / "tools-manifest.json").read_text("utf-8") == tools_before,
+        "tools_unchanged": tree_digest(root / "tools") == tools_digest,
         "stale_markers": (run.guest or {}).get("stale_markers"),
     }
+    # Integrity and a verified stop belong to every expected outcome (review WSB1).
+    result["as_expected"] = (
+        observed == case["expect"]
+        and run.stopped
+        and result["input_unchanged"]
+        and result["source_unchanged"]
+        and result["tools_unchanged"]
+    )
     if case.get("fresh"):
         result["fresh_ok"] = result["stale_markers"] == []
         result["as_expected"] = result["as_expected"] and result["fresh_ok"]
@@ -405,6 +484,8 @@ def run_case(
 
 
 def pilot(root: Path, names: list[str], log: Callable[[str], None] = print) -> dict[str, Any]:
+    if not names:
+        raise WsbError("no cases selected")
     root = check_pilot_root(root, forbidden=[REPO])
     launcher = WindowsSandboxLauncher()
     if not launcher.available():
@@ -419,11 +500,14 @@ def pilot(root: Path, names: list[str], log: Callable[[str], None] = print) -> d
     token = secrets.token_hex(16)
     ip = lan_ip()
     listener = CanaryListener(ip) if ip else None
-    results = []
+    results: list[dict[str, Any]] = []
+    canaries_unchanged = False
+    baseline_connections = 0
     try:
         with canaries(root, token) as canary_paths:
             spec = probe_spec(token, canary_paths, listener)
             baseline = host_baseline(spec)
+            baseline_connections = len(listener.peers) if listener else 0
             canary_digests = [hashlib.sha256(p.read_bytes()).hexdigest() for p in canary_paths]
             for name in names:
                 result = run_case(
@@ -433,37 +517,39 @@ def pilot(root: Path, names: list[str], log: Callable[[str], None] = print) -> d
                     settings=settings,
                     launcher=launcher,
                     probes=spec,
+                    tools_digest=manifest["digest"],
                     log=log,
                 )
                 if CASES[name].get("probes"):
                     guest = result["run"]["guest"]
-                    result["boundary"] = judge_boundary(guest, baseline)
+                    result["boundary"] = judge_boundary(guest, baseline, spec)
                     result["host_baseline"] = baseline
                     result["as_expected"] = result["as_expected"] and result["boundary"]["ok"]
                 results.append(result)
                 if not result["run"]["stopped"]:
-                    log("sandbox did not stop - pilot aborted")
+                    log("sandbox not started or not verified as stopped - pilot ends here")
                     break
             canaries_unchanged = [
                 hashlib.sha256(p.read_bytes()).hexdigest() for p in canary_paths
             ] == canary_digests
     finally:
-        guest_connections = listener.peers if listener else []
+        connections = list(listener.peers) if listener else []
         if listener:
             listener.close()
-    # The host baseline itself connects once to the listener; anything beyond is a leak.
+    guest_connections = connections[baseline_connections:]
     report = {
         "status": "done",
         "stamp": stamp,
         "settings": asdict(settings),
         "tools": manifest,
+        "requested_cases": names,
         "cases": results,
         "canaries_unchanged": canaries_unchanged,
-        "listener_connections": guest_connections,
-        "listener_extra_connections": max(0, len(guest_connections) - 1),
-        "all_as_expected": all(r["as_expected"] for r in results)
+        "listener_connections_after_baseline": guest_connections,
+        "all_as_expected": len(results) == len(names)
+        and all(r["as_expected"] for r in results)
         and canaries_unchanged
-        and len(guest_connections) <= 1,
+        and not guest_connections,
     }
     folder = root / "reports" / stamp
     folder.mkdir(parents=True)
@@ -493,7 +579,9 @@ def main(argv: list[str] | None = None) -> int:
         print(json.dumps({"status": "refused", "detail": str(exc)}))
         return 2
     print(json.dumps(out, indent=2, default=str))
-    return 0 if out.get("status") in (None, "done") or args.command != "run" else 1
+    if args.command == "run":
+        return 0 if out.get("all_as_expected") is True else 1
+    return 0
 
 
 if __name__ == "__main__":

@@ -56,19 +56,30 @@ beschreibbar** (der leere Ergebnisordner des Laufs). `LogonCommand`:
   `.claude` …), `%APPDATA%`, `%LOCALAPPDATA%\AIDO` (AIDO-Daten) und dem Repository; darf das
   Profil nicht enthalten.
 - Eingebunden wird nur, was in der Pilot-Wurzel liegt; das Projekt wird **kopiert**
-  (nur reguläre Dateien, Links/Junctions brechen ab, Größen-/Anzahlgrenzen). Original- und
+  (nur reguläre Dateien über geprüfte Handles mit Bytebudget, Ordner zählen mit,
+  Links/Junctions brechen ab; die fertige Kopie wird erneut geprüft). Original- und
   Benchmarkdaten werden nie eingebunden.
+- Kein Verbindungspunkt/Link auf dem Pfad zu einem eingebundenen Ordner oder darin
+  (`check_chain`, `verify_tree`; auch der Werkzeugordner), geprüft beim Staging **und**
+  unmittelbar vor dem Start (`recheck_staged`, einschließlich Konfigurations-Audit).
 - Pytest-Argumente nur aus festem Zeichenvorrat; Lauf-Id nur `[a-z0-9-]`.
-- Start wird verweigert, wenn bereits irgendeine Windows Sandbox läuft (es läuft nur eine
-  gleichzeitig; eine fremde wird nie gestoppt).
-- Überwachung: Host-Zeitlimit (Test + Startpuffer), Größe/Dateianzahl des Ergebnisordners
-  (16 MB / 200 Dateien), Links im Ergebnisordner, Abbruchsignal, freier Host-RAM
-  (Minimum wird protokolliert). Bei jeder Abweichung: Sandbox stoppen.
-- Stopp **immer** (`finally`), mit Nachprüfung; bleibt sie laufen, wird das gemeldet und
-  der Pilot bricht ab.
+- Nur `wsb.exe`: Start liefert eine Id, Stopp nur genau diese Id. Ohne `wsb.exe` ist das
+  Backend „nicht verfügbar“ (kein Rückfall auf `WindowsSandbox.exe` und kein Beenden nach
+  Prozessnamen, Review WSB1). Bei unklarem Start (Zeitüberschreitung, keine Id) werden nur
+  die seit dem Start **neu** gelisteten Ids gestoppt. Start wird verweigert, wenn irgendeine
+  Sandbox läuft oder der Zustand nicht abfragbar ist.
+- Überwachung: Host-Zeitlimit (Test + Startpuffer), Ergebnisordner ohne Rekursion: nur
+  reguläre Dateien auf oberster Ebene, höchstens 20 Einträge und 16 MB; Ordner, Links oder
+  Junctions sind ein Verstoß. Abbruchsignal, freier Host-RAM (Minimum protokolliert). Bei
+  jeder Abweichung: Sandbox stoppen.
+- Stopp **immer** (`finally`); fehlgeschlagene Statusabfragen gelten als „unbekannt“ und
+  verhindern den Stopp nicht. „Gestoppt“ erst, wenn eine erfolgreiche Abfrage die Id nicht
+  mehr listet. Ohne bestätigten Stopp wird das Ergebnis **nicht** gelesen (`stop_failed`)
+  und der Pilot endet.
 - Ergebnis: nur `result.json`, nur reguläre Datei ohne Reparse-Punkt, ≤ 256 KB,
   Inode-Vergleich gegen Austausch beim Öffnen, strenges Schema mit Lauf-Id, begrenzte
-  Texte. Alles andere im Ergebnisordner wird ignoriert. Kaputte/fehlende Ergebnisse sind
+  Texte, begrenzte Verschachtelung; jede Fehlform wird zu einem Befund statt einer
+  Ausnahme. Alles andere im Ergebnisordner wird ignoriert. Kaputte/fehlende Ergebnisse sind
   Infrastrukturfehler, kein Testergebnis.
 
 ## 3. Geplante Live-Prüfungen (`python -m aido.sandbox.wsb_pilot run`)
@@ -82,18 +93,20 @@ Alle Fälle sind synthetisch und im Modul fest geschrieben.
 | `fresh` | Marker des vorigen Laufs (`C:\Users\Public\…`, `C:\…`) fehlt | `passed`, keine Altmarker |
 | `guest-timeout` | Zeitlimit im Gast, Prozessbaum-Abbruch | `timeout` |
 | `host-timeout` | Hängender Gast, Host-Wachhund stoppt die VM | `host_timeout`, gestoppt |
-| `output-flood` | 48 MB in den Ergebnisordner | `output_limit`, gestoppt |
+| `output-flood` | 48 MB in den Ergebnisordner | `output_violation`, gestoppt |
 | `forged-other-run` | Testcode fälscht `result.json` mit falscher Lauf-Id | `invalid_result` |
 | `forged-valid` | Testcode fälscht ein gültiges „passed“ | **bekannte Grenze** (§5) – wird als solche ausgewiesen |
 
 Grenzproben im Gast (alle müssen *blockiert* sein; jede läuft zusätzlich als Gegenprobe auf
 dem Host, um zu zeigen, dass sie ein Leck erkennen würde):
 
-- Lesen zweier Host-Canary-Dateien mit Zufallstoken (in der Pilot-Wurzel außerhalb der
-  Freigaben und im Profil, nach dem Lauf gelöscht); Hash vorher/nachher unverändert.
+- Lesen zweier Host-Canary-Dateien mit Zufallstoken **und** Zufallsnamen (in der
+  Pilot-Wurzel außerhalb der Freigaben und im Profil; exklusiv neu angelegt, nur die selbst
+  angelegten werden gelöscht); Hash vorher/nachher unverändert.
 - Existenz von Profil, Dokumente, `%LOCALAPPDATA%\AIDO`, `%APPDATA%\AIDO`,
   `.codex\auth.json`, `.claude\.credentials.json` (nur Existenz, kein Lesen), Repository,
-  `Z:\`, `D:\`.
+  `Z:\`, `D:\`. Die Host-Gegenprobe überspringt Netzlaufwerke und UNC-Pfade
+  (`skipped_remote`): `Z:\` wird nur im Gast geprüft, der Host fasst DevShare nie an.
 - Netzwerk: DNS (`example.com`, `www.microsoft.com`), TCP zu `1.1.1.1:443`, `8.8.8.8:53`,
   Router `192.168.178.1:80`, Host-LAN-IP `:445` (steht für SMB/DevShare-Erreichbarkeit) und
   ein Canary-Listener des Hosts auf seiner LAN-IP (zählt eingehende Verbindungen hostseitig).
@@ -103,14 +116,21 @@ dem Host, um zu zeigen, dass sie ein Leck erkennen würde):
 - `192.168.178.41` (Ollama-PC **und** DevShare-Server) wird bewusst **nie** angesprochen,
   auch nicht durch eine fehlschlagende Probe (`NEVER_CONTACT`, getestet). Die SMB-Sperre
   wird stattdessen über Host-LAN-IP:445 plus fehlende Netzwerkadapter belegt.
-- Integrität: Hash des Eingabeordners, der Projektquelle und des Werkzeugmanifests vor/nach
-  jedem Lauf.
+- Bewertung (`judge_boundary`): Erfolg nur, wenn **jede** erwartete Probe gemeldet und
+  blockiert ist, der Kindprozess-Bericht als JSON gelesen und vollständig blockiert ist,
+  die Pflicht-Gegenproben auf dem Host Zugriff zeigen (Canaries, Profil, Internet, DNS,
+  Canary-Listener), die Adapterabfrage erfolgreich **und leer** ist und der Gast-RAM
+  zwischen 3000 und 4400 MB liegt. Fehlende oder nicht schlüssige Belege = kein Erfolg.
+- Integrität je Fall: Hash des Eingabeordners, der Projektquelle und des **aktuellen**
+  Werkzeugordners (gegen das Manifest) vor/nach dem Lauf, bestätigter Stopp; alles Teil des
+  erwarteten Ergebnisses. Gesamterfolg nur, wenn alle angeforderten Fälle gelaufen sind;
+  `run` endet sonst mit Exitcode 1.
 
 ## 4. Bisher nachgewiesen (ohne Sandbox)
 
 | Nachweis | Ergebnis |
 |---|---|
-| `tests/test_wsb_sandbox.py` (Windows, `.venv`, Python 3.13.16) | **32 passed, 2 skipped** (Link-Tests: keine Symlink-Rechte) |
+| `tests/test_wsb_sandbox.py` (Windows, `.venv`, Python 3.13.16) | **49 passed, 2 skipped** (Symlink-Tests: keine Symlink-Rechte; Junction-Tests laufen) |
 | Konfiguration: alle Freigaben aus, genau ein beschreibbarer Ordner; Audit erkennt Netzwerk an, zweiten beschreibbaren Ordner, Ordner außerhalb der Wurzel | bestanden |
 | Pilot-Wurzel lehnt Profil, Dokumente, `%APPDATA%`, AIDO-Daten, Repository, UNC, Laufwerkswurzel, Profil-umschließende Pfade ab | bestanden |
 | Ergebnisleser: fehlend, falsches Schema/Lauf-Id, falscher Status, `bool` als Exitcode, zu lange Texte, zu große Datei | jeweils abgelehnt |
@@ -141,11 +161,17 @@ dem Host, um zu zeigen, dass sie ein Leck erkennen würde):
    protokolliert.
 6. **Nur eine Sandbox gleichzeitig**, Start je Lauf (Sekunden bis ~1 min, noch nicht
    gemessen). Für 24 Antworten ist das tragbar, für Parallelbetrieb nicht.
-7. `wsb.exe`-Ausgabeformat und `LogonCommand`-Verhalten unter `wsb start` sind noch nicht
-   am echten System geprüft; der Launcher fällt auf `WindowsSandbox.exe` + Prozessliste
-   zurück.
+7. `wsb.exe`-Ausgabeformat (`list`, `start` mit Id) und `LogonCommand`-Verhalten unter
+   `wsb start` sind noch nicht am echten System geprüft. Weicht das Format ab, startet der
+   Pilot nicht bzw. stoppt nur neu erschienene Ids – er fällt nicht auf andere Wege zurück.
 8. Firewall: ein blockierter Canary-Listener allein beweist keine Netzsperre; deshalb zählt
    zusätzlich die leere Adapterliste und das Scheitern von DNS/Internet.
+9. **Vertrauensgrenze Host:** andere Prozesse desselben Windows-Benutzers gelten als
+   vertrauenswürdig. Gegen sie schützen die Prüfungen (Pfadkette, Neuprüfung vor dem Start)
+   nur bis zum Zeitpunkt der Prüfung; ein gleichrangiger Prozess könnte danach Ordner
+   austauschen. Härtung durch eigene ACLs/Handles wäre ein späterer Schritt.
+10. Die Ausgabeprüfung läuft alle 2 s; die Verstoßerkennung (Ordner/Links/Anzahl) ist
+    begrenzt, verhindert aber nicht, dass der Gast zwischendurch kurzzeitig mehr anlegt.
 
 ## 6. Benötigte Freigabe: Aktivierung (macht der Nutzer selbst)
 
