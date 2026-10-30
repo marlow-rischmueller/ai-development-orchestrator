@@ -864,3 +864,65 @@ def test_guest_fact_queries_need_an_explicit_success_record(stdout, code, names)
             wsb_guest._structured(done)
     else:
         assert wsb_guest._structured(done) == names
+
+
+# --- review WSB4 regressions ---------------------------------------------------------------
+
+GUID_A = "22222222-2222-2222-2222-222222222222"
+
+
+@pytest.mark.parametrize("listing", ["{" + GUID_A, GUID_A + "}", "{{" + GUID_A + "}}"])
+def test_unmatched_or_doubled_braces_are_unknown(listing: str) -> None:
+    with pytest.raises(wsb.LauncherError):
+        _ScriptedWsb(list_text=listing).ids()
+    assert _ScriptedWsb(list_text="{" + GUID_A + "}").ids() == {GUID_A}
+
+
+def test_an_interrupt_during_the_grace_period_still_stops_the_sandbox(root, project) -> None:
+    launcher = FakeLauncher(_finish(GOOD))
+    clock = Clock()
+    interrupted = {"done": False, "seen": 0}
+
+    def sleep(seconds: float) -> None:
+        # 1st sleep after the result: still in the watch loop; 2nd: in the grace period.
+        if launcher.staged is not None and (launcher.staged.output_dir / "done").exists():
+            interrupted["seen"] += 1
+            if interrupted["seen"] == 2:
+                interrupted["done"] = True
+                raise KeyboardInterrupt
+        clock.sleep(seconds)
+
+    with pytest.raises(KeyboardInterrupt):
+        wsb.run_staged(
+            _staged(root, project),
+            launcher=launcher,
+            settings=SETTINGS,
+            clock=clock,
+            sleep=sleep,
+            free_mb=lambda: 8000,
+        )
+    assert interrupted["done"] and launcher.stops >= 1 and not launcher.alive
+
+
+def test_an_unconfirmed_start_id_is_stopped_even_when_lists_fail(root, project) -> None:
+    launcher = _ScriptedWsb()
+    original = launcher._run
+
+    def start_then_blind(argv, timeout):
+        done = original(argv, timeout)
+        if argv[1] == "start":
+            launcher.fail_lists = 10_000  # confirmation and every later query fail
+        return done
+
+    launcher._run = start_then_blind  # type: ignore[method-assign]
+    clock = Clock()
+    run = wsb.run_staged(
+        _staged(root, project),
+        launcher=launcher,
+        settings=SETTINGS,
+        clock=clock,
+        sleep=clock.sleep,
+        free_mb=lambda: 8000,
+    )
+    assert run.status == "stop_failed" and not run.stopped
+    assert GUID_A in launcher.stops and not launcher.vms

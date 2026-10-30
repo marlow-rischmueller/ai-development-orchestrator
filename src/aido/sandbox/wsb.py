@@ -50,7 +50,9 @@ RESULT_FILE = "result.json"
 DONE_FILE = "done"
 RUN_ID = re.compile(r"^[a-z0-9][a-z0-9-]{1,62}$")
 GUID = re.compile(r"[0-9a-fA-F]{8}-(?:[0-9a-fA-F]{4}-){3}[0-9a-fA-F]{12}")
-GUID_LINE = re.compile(r"\s*\{?([0-9a-fA-F]{8}-(?:[0-9a-fA-F]{4}-){3}[0-9a-fA-F]{12})\}?\s*")
+GUID_LINE = re.compile(
+    r"\s*(?:\{([0-9a-fA-F]{8}-(?:[0-9a-fA-F]{4}-){3}[0-9a-fA-F]{12})\}|([0-9a-fA-F]{8}-(?:[0-9a-fA-F]{4}-){3}[0-9a-fA-F]{12}))\s*"
+)
 STATUSES = frozenset({"passed", "failed", "timeout", "error"})
 PYTEST_ARGS = re.compile(r"^[A-Za-z0-9_.:=/\\-]{1,200}$")
 SANDBOX_PROCESSES = (
@@ -562,9 +564,10 @@ class StartUnclear(LauncherError):
     """``start`` may have created a sandbox without a usable id; ``before`` is the id
     snapshot taken right before it, so every id appearing later is ours (review WSB2)."""
 
-    def __init__(self, message: str, before: set[str]) -> None:
+    def __init__(self, message: str, before: set[str], returned: set[str] | None = None) -> None:
         super().__init__(message)
         self.before = before
+        self.returned = set(returned or ())  # ids ``wsb start`` reported (ours), review WSB4
 
 
 class Launcher(Protocol):
@@ -637,7 +640,7 @@ class WindowsSandboxLauncher:
             match = GUID_LINE.fullmatch(line)
             if match is None:
                 raise LauncherError("unrecognised wsb list output")
-            found.add(match.group(1).lower())
+            found.add((match.group(1) or match.group(2)).lower())
         return found
 
     def _processes(self) -> bool:
@@ -659,14 +662,18 @@ class WindowsSandboxLauncher:
             raise StartUnclear(str(exc), before) from exc
         ids = {i.lower() for i in GUID.findall(done.stdout + done.stderr)}
         if done.returncode != 0 or len(ids) != 1 or ids & before:
-            raise StartUnclear(f"wsb start returned {done.returncode} with {len(ids)} ids", before)
+            raise StartUnclear(
+                f"wsb start returned {done.returncode} with {len(ids)} ids",
+                before,
+                ids - before,
+            )
         handle = ids.pop()
         try:
             listed = handle in self.ids()
         except LauncherError as exc:
-            raise StartUnclear(f"start not confirmed: {exc}", before) from exc
+            raise StartUnclear(f"start not confirmed: {exc}", before, {handle}) from exc
         if not listed:
-            raise StartUnclear("started id is not listed", before)
+            raise StartUnclear("started id is not listed", before, {handle})
         return handle
 
     def running(self, handle: str) -> bool:
@@ -814,6 +821,7 @@ def run_staged(
     started = clock()
     deadline = started + settings.test_timeout + settings.start_timeout
     handle: str | None = None
+    known: set[str] = set()
     attempted = False
     try:
         attempted = True  # from here on, cleanup reconciles whatever may have started
@@ -846,13 +854,18 @@ def run_staged(
             sleep(settings.poll_interval)
     except Exception as exc:  # noqa: BLE001 - any start/watch failure: reported, then cleanup
         run.status, run.problem = "launch_error", f"{type(exc).__name__}: {exc}"[:400]
+        if isinstance(exc, StartUnclear):
+            known |= exc.returned
     finally:
         # Also on KeyboardInterrupt: stop whatever appeared since the snapshot, then verify.
+        # An interrupt during this bounded cleanup is deferred until it is done (WSB4).
         if attempted:
             if handle is not None:
-                _grace(launcher, handle, settings, clock, sleep, run)
-            known = {handle} if handle is not None else set()
-            run.stopped = _reconcile(launcher, before, settings, clock, sleep, run, known)
+                known.add(handle)
+            pending = _cleanup(launcher, before, known, handle, settings, clock, sleep, run)
+            run.seconds = round(clock() - started, 1)
+            if pending is not None:
+                raise pending
         run.seconds = round(clock() - started, 1)
     if attempted and not run.stopped:
         run.events.append("WARNING: sandbox not verified as stopped (or ownership unknown)")
@@ -867,6 +880,36 @@ def run_staged(
         else:
             run.guest = guest
     return run
+
+
+def _cleanup(
+    launcher: Launcher,
+    before: set[str],
+    known: set[str],
+    handle: str | None,
+    settings: WsbSettings,
+    clock: Callable[[], float],
+    sleep: Callable[[float], None],
+    run: SandboxRun,
+) -> BaseException | None:
+    """Grace period, then reconciliation; interrupts are recorded and returned, not raised,
+    so that termination is always attempted and verified first (bounded: three tries)."""
+    pending: BaseException | None = None
+    if handle is not None:
+        try:
+            _grace(launcher, handle, settings, clock, sleep, run)
+        except BaseException as exc:  # noqa: BLE001 - deferred until the sandbox is stopped
+            pending = exc
+            run.events.append(f"interrupted during grace: {type(exc).__name__}")
+    run.stopped = False
+    for _ in range(3):
+        try:
+            run.stopped = _reconcile(launcher, before, settings, clock, sleep, run, known)
+            break
+        except BaseException as exc:  # noqa: BLE001 - deferred until the sandbox is stopped
+            pending = pending or exc
+            run.events.append(f"interrupted during cleanup: {type(exc).__name__}")
+    return pending
 
 
 def _grace(
