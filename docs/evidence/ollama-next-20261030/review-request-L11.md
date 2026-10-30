@@ -31,3 +31,29 @@ Context for weighting residual keyword cases: the objective check of this defect
 three independent gates (objective + blind Claude + blind Codex evaluation); a disagreement
 ≥ 25 points becomes `NEEDS_HUMAN_REVIEW`, and the stored raw answers can be re-scored with a
 later scorer version. Judge the severity of any remaining phrasing gap accordingly.
+
+## Addendum (30.10.2026, 19:45) – scope extended by commit `6ef5d64`
+
+The user decided not to keep extending keyword lists for new phrasings. Commit `6ef5d64`
+makes the keyword/regex matching a pre-filter only: in `benchmarks/ollama/aidobench/
+aggregate.py::combine_run`, reviewer runs and every security-relevant run count as a success
+only if both blind content ratings (Claude, Codex) exist and differ by < 25 points
+(`review.py` already required this for PASS). The split of objective and content criteria is
+documented in `docs/ollama/RUBRICS.md` (last section) and `docs/ollama/BENCHMARK.md` §6.
+
+Additionally verify:
+
+4. That no path remains in which keyword matching alone yields a reviewer or
+   security-relevant success, a "geeignet" cell, a fastest-suitable entry or an
+   assessment `PASS` (check `aggregate.py`, `review.py`, `evalround.py`, `runner.py`,
+   `report.py`). The new test is
+   `tests/test_ollama_benchmark.py::test_keyword_scoring_alone_never_makes_a_reviewer_or_security_success`.
+5. That the criteria table in `RUBRICS.md` classifies objectively checkable criteria
+   correctly and that nothing labelled "objective" actually depends on free-text judgement.
+
+Weighting: a further vague phrasing that passes the keyword pre-filter is **not** by itself a
+medium/high finding any more, because it can no longer produce a success without both blind
+content ratings. Report it as low with the phrase. A finding is medium or higher only if it
+shows a way to obtain a success/suitability/approval without both content ratings, or a
+concrete correct description that the pre-filter rejects so that a correct answer can never
+succeed (false negative).
