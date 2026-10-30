@@ -1,4 +1,19 @@
-# Aktuelle Übergabe: Ollama-Bewertungsrunde ausgewertet (30.10.2026)
+# Separater Codex-Auftrag: Sandbox und Reviewer-v2 (30.10.2026)
+
+Branch `codex/sandbox-reviewer-v2-20261030`, Basis `ee0f7c2`, eigener Worktree
+`.worktrees/codex-sbv2`. Berichtscommit `c36d3f5`, getesteter Codecommit `5a82405`:
+103 passed/1 skipped (gezielte Benchmarkregression in direkter Entwicklungsumgebung),
+Ruff/Format/Diff grün. Keine vollständigen A/B-Gates, keine unabhängige Reviewfreigabe.
+Codex 0.166.0 zeigt weiter den `:root`-Lesefehler; 24 gespeicherte Worker-Antworten bleiben
+unausgeführt. Neue positive/negative Reviewer-v2-Kandidaten separat vorbereitet, aktive
+Suite und Historie unverändert. Claude prüft `ee0f7c2..5a82405` und integriert später;
+Nutzer entscheidet die neue Isolation. Keine neuen Modellmessungen oder Produktdatenänderung.
+Vollständige aktuelle Übergabe: [Codex-Handoff](CODEX_SANDBOX_REVIEWER_V2_HANDOFF_2026-10-30.md).
+Dieser Eintrag betrifft nur den separaten Auftrag, nicht Claudes parallelen Runtime-Stand.
+
+---
+
+# Vorherige Übergabe: Ollama-Bewertungsrunde ausgewertet (30.10.2026)
 
 - Branch `feat/ollama-integration-20261029`, Code unverändert `c257f77` (nur Doku-Commit
   danach); `main` unverändert; nichts gepusht.

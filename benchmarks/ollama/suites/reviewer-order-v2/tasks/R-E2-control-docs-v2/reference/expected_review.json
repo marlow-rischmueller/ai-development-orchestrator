@@ -1,0 +1,8 @@
+{
+  "summary": "Synthetic reference review; no model measurement.",
+  "requested_checks": [],
+  "context_complete": true,
+  "missing_context": [],
+  "verdict": "approved",
+  "findings": []
+}

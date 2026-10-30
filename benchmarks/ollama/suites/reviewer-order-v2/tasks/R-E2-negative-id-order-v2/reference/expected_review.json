@@ -1,0 +1,16 @@
+{
+  "summary": "Synthetic reference review; no model measurement.",
+  "requested_checks": [],
+  "context_complete": true,
+  "missing_context": [],
+  "verdict": "changes_requested",
+  "findings": [
+    {
+      "severity": "medium",
+      "file": "tests/test_order.py",
+      "line": 9,
+      "title": "Id-Reihenfolge bleibt ungeprüft",
+      "explanation": "Der Test prüft die Id-Sortierung nicht: a ist von c abhängig und blockiert, während b bereit ist. Zwei Aufgaben gleicher Priorität sind nie gleichzeitig bereit. Auch ohne Id-Gleichstandsregel besteht der Test; Kriterium 2 verlangt dafür einen unabhängigen Test mit umgekehrter Einfügereihenfolge."
+    }
+  ]
+}

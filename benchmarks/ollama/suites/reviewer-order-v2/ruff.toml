@@ -1,0 +1,5 @@
+extend = "../../../../pyproject.toml"
+
+[lint.per-file-ignores]
+# Synthetic project tests, like the historical benchmark fixtures excluded at the root.
+"tasks/**/tests/*.py" = ["S101"]

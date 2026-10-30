@@ -1,0 +1,5 @@
+{
+  "expected_verdict": "approved",
+  "defects": [],
+  "notes": "Korrekte Kontrolle: zwei gleichzeitig bereite Aufgaben mit umgekehrter Einfügereihenfolge; Priorität und Abhängigkeiten werden getrennt geprüft. Keine neuen Anforderungen."
+}

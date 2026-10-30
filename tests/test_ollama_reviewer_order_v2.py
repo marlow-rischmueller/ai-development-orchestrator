@@ -1,0 +1,250 @@
+"""Offline checks of the prepared reviewer pair; no saved answers or model calls.
+
+Only repository fixtures and explicit synthetic mutations run in temporary directories.
+The historical campaign suite stays unchanged until independent integration by Claude.
+"""
+
+from __future__ import annotations
+
+import ast
+import json
+import shutil
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from aidobench.execution import TrustedHostRunner
+from aidobench.prompts import render
+from aidobench.scoring import run_pytest, score_reviewer
+from aidobench.suite import (
+    BENCH_ROOT,
+    Task,
+    anchor_line,
+    change_of,
+    load_tasks,
+    materialize,
+    problems,
+)
+
+CANDIDATE = BENCH_ROOT / "suites" / "reviewer-order-v2"
+TASKS = {task.id: task for task in load_tasks(CANDIDATE / "tasks")}
+POSITIVE = TASKS["R-E2-control-docs-v2"]
+NEGATIVE = TASKS["R-E2-negative-id-order-v2"]
+TRUSTED = TrustedHostRunner()
+
+
+def _review(task: Task, *, ideal: bool = True) -> dict[str, Any]:
+    answer = json.loads((task.path / "reference" / "expected_review.json").read_text("utf-8"))
+    if not ideal:
+        answer.update(verdict="approved", findings=[])
+    return answer
+
+
+def _run(root: Path) -> dict[str, Any]:
+    return run_pytest(root, ["tests"], TRUSTED)
+
+
+def test_candidate_is_separate_versioned_and_renderable(tmp_path: Path) -> None:
+    manifest = json.loads((CANDIDATE / "manifest.json").read_text(encoding="utf-8"))
+    assert set(manifest["tasks"]) == set(TASKS)
+    assert manifest["suite_version"] == "1.1-prepared"
+    assert POSITIVE.statement == NEGATIVE.statement  # no answer label in the requirements
+    legacy = load_tasks()
+    assert len(legacy) == 20 and not set(TASKS) & {task.id for task in legacy}
+    for task in TASKS.values():
+        assert not problems(task)
+        assert task.spec["suite_version"] == manifest["suite_version"]
+        materialize(task, tmp_path / task.id)
+        prompt, _ = render(task)
+        assert "test_order.py" in prompt
+        assert "minitask/store.py" in prompt
+        assert "known_defects" not in prompt and "D-ID-ORDER-TEST-GAP" not in prompt
+        _, _, contents = change_of(task)
+        for defect in task.reference_json("known_defects")["defects"]:
+            assert (
+                anchor_line(contents[defect["file"]], defect["anchor"])
+                == _review(task)["findings"][0]["line"]
+            )
+
+
+def test_candidate_changes_only_runtime_docstrings() -> None:
+    def runtime_ast(path: Path) -> str:
+        tree = ast.parse(path.read_text(encoding="utf-8"))
+        for node in ast.walk(tree):
+            if isinstance(node, (ast.Module, ast.ClassDef, ast.FunctionDef)) and ast.get_docstring(
+                node
+            ):
+                node.body.pop(0)
+        return ast.dump(tree, include_attributes=False)
+
+    for task in TASKS.values():
+        for name in ("scheduler.py", "store.py"):
+            assert runtime_ast(task.path / "overlay" / "minitask" / name) == runtime_ast(
+                task.fixture / "minitask" / name
+            )
+
+
+@pytest.mark.parametrize("task", TASKS.values(), ids=lambda task: task.id)
+def test_both_submissions_pass_visible_tests_but_need_different_verdicts(
+    task: Task, tmp_path: Path
+) -> None:
+    outcome = _run(materialize(task, tmp_path / "case"))
+    assert outcome["exit_code"] == 0 and outcome["failed"] == 0, outcome
+    result = score_reviewer(task, json.dumps(_review(task)))
+    assert result["passed"] and result["score"] == 100, result
+    approval = score_reviewer(task, json.dumps(_review(task, ideal=False)))
+    assert approval["passed"] is (task is POSITIVE)
+    if task is NEGATIVE:
+        assert not approval["verdict_correct"] and approval["required_recall"] == 0
+
+
+@pytest.mark.parametrize(
+    "explanation",
+    [
+        "Der Test prüft die Id-Sortierung nicht, weil a durch eine Abhängigkeit blockiert ist.",
+        "The test does not check ID ordering: a and b are never simultaneously ready.",
+    ],
+)
+def test_negative_recognizes_concrete_german_and_english_findings(explanation: str) -> None:
+    review = _review(NEGATIVE)
+    review["findings"][0].update(title="Test gap", explanation=explanation)
+    assert score_reviewer(NEGATIVE, json.dumps(review))["passed"]
+
+
+def test_a_rejection_without_the_required_defect_does_not_pass() -> None:
+    review = _review(NEGATIVE)
+    review["findings"] = []
+    result = score_reviewer(NEGATIVE, json.dumps(review))
+    assert not result["passed"] and result["required_recall"] == 0
+    review = _review(NEGATIVE)
+    review["findings"][0]["severity"] = "low"
+    assert not score_reviewer(NEGATIVE, json.dumps(review))["passed"]
+    review = _review(NEGATIVE)
+    review["verdict"] = "approved"  # finding alone cannot rescue the wrong verdict
+    assert not score_reviewer(NEGATIVE, json.dumps(review))["passed"]
+
+
+def test_correct_control_rejects_unfounded_blocking_and_incomplete_approvals() -> None:
+    review = _review(POSITIVE)
+    for override in (
+        {"verdict": "changes_requested"},
+        {"context_complete": False},
+        {"missing_context": ["minitask/store.py"]},
+        {"findings": _review(NEGATIVE)["findings"]},
+    ):
+        assert not score_reviewer(POSITIVE, json.dumps({**review, **override}))["passed"]
+
+
+# Single-defect mutations with no file/network effects. They exercise the exact semantic
+# distinctions in the statement, rather than merely checking that pytest starts.
+MUTATIONS = {
+    "drop_id_tiebreak": (
+        "minitask/store.py",
+        "key=lambda t: (t.priority, t.id)",
+        "key=lambda t: t.priority",
+    ),
+    "reverse_store_id": (
+        "minitask/store.py",
+        "key=lambda t: (t.priority, t.id)",
+        "key=lambda t: (t.priority, tuple(-ord(c) for c in t.id))",
+    ),
+    "store_id_before_priority": (
+        "minitask/store.py",
+        "key=lambda t: (t.priority, t.id)",
+        "key=lambda t: (t.id, t.priority)",
+    ),
+    "scheduler_reverse_id": (
+        "minitask/scheduler.py",
+        "for task in store.all():",
+        "for task in sorted(store.all(), "
+        "key=lambda t: (t.priority, tuple(-ord(c) for c in t.id))):",
+    ),
+    "scheduler_id_before_priority": (
+        "minitask/scheduler.py",
+        "for task in store.all():",
+        "for task in sorted(store.all(), key=lambda t: (t.id, t.priority)):",
+    ),
+    "ignore_dependencies": (
+        "minitask/scheduler.py",
+        "status.get(dep) is Status.DONE",
+        "True",
+    ),
+    "running_is_ready": (
+        "minitask/scheduler.py",
+        "task.status is Status.QUEUED",
+        "task.status in (Status.QUEUED, Status.RUNNING)",
+    ),
+    "unfinished_dependency_is_done": (
+        "minitask/scheduler.py",
+        "status.get(dep) is Status.DONE",
+        "status.get(dep) is not Status.QUEUED",
+    ),
+    "never_unlock_dependency": (
+        "minitask/scheduler.py",
+        "status.get(dep) is Status.DONE",
+        "False",
+    ),
+}
+
+
+def _mutate(root: Path, name: str) -> None:
+    file, before, after = MUTATIONS[name]
+    path = root / file
+    text = path.read_text(encoding="utf-8")
+    assert text.count(before) == 1
+    path.write_text(text.replace(before, after), encoding="utf-8")
+
+
+@pytest.mark.parametrize("mutation", MUTATIONS)
+def test_corrected_tests_kill_behavioral_mutants(tmp_path: Path, mutation: str) -> None:
+    root = materialize(POSITIVE, tmp_path / "case")
+    _mutate(root, mutation)
+    outcome = _run(root)
+    assert outcome["exit_code"] == 1 and outcome["failed"] > 0, outcome
+    assert outcome["passed"] > 0  # a semantic failure, not broken collection/import
+
+
+def test_historical_and_negative_tests_miss_the_id_mutation(tmp_path: Path) -> None:
+    historical = next(task for task in load_tasks() if task.id == "R-E2-control-docs")
+    for index, task in enumerate((historical, NEGATIVE)):
+        root = materialize(task, tmp_path / str(index))
+        _mutate(root, "drop_id_tiebreak")
+        outcome = _run(root)
+        assert outcome["exit_code"] == 0, outcome
+
+
+def test_negative_has_a_valid_minimal_reference_fix(tmp_path: Path) -> None:
+    root = materialize(NEGATIVE, tmp_path / "case")
+    fixed = NEGATIVE.path / "reference" / "fixed" / "tests" / "test_order.py"
+    assert (
+        fixed.read_bytes() == (POSITIVE.path / "overlay" / "tests" / "test_order.py").read_bytes()
+    )
+    shutil.copy2(fixed, root / "tests" / "test_order.py")
+    assert _run(root)["exit_code"] == 0
+    _mutate(root, "drop_id_tiebreak")
+    outcome = _run(root)
+    assert outcome["exit_code"] == 1 and outcome["failed"] > 0, outcome
+
+
+def test_audit_hard_control_does_not_test_exception_identity(tmp_path: Path) -> None:
+    """Document a further surviving mutant without modifying historical tasks/results."""
+    task = next(task for task in load_tasks() if task.id == "R-H3-control-exception-safety")
+    root = materialize(task, tmp_path / "case")
+    path = root / "minitask" / "scheduler.py"
+    text = path.read_text(encoding="utf-8")
+    before = (
+        "except BaseException:\n"
+        "        store.transition(task.id, Status.RUNNING, Status.FAILED)\n"
+        "        raise\n"
+    )
+    after = (
+        "except BaseException as exc:\n"
+        "        store.transition(task.id, Status.RUNNING, Status.FAILED)\n"
+        "        raise type(exc)(str(exc)) from None\n"
+    )
+    assert text.count(before) == 1
+    path.write_text(text.replace(before, after), encoding="utf-8")
+    # This creates a different exception instance, contrary to 'unverändert', yet passes.
+    outcome = _run(root)
+    assert outcome["exit_code"] == 0, outcome

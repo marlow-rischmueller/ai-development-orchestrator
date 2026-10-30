@@ -1,0 +1,146 @@
+{
+  "algorithm": "sha256-path-nul-content-lf-nul",
+  "digest": "f10033aa4758c8a2589b2ea171f0aa6940201aa49f381b029a5897190dd2f1e5",
+  "files": [
+    {
+      "path": "benchmarks/ollama/suites/reviewer-order-v2/manifest.json",
+      "sha256_lf": "c50a91b87fadf2eb49fb9b19798a182b0e3b6a47066b80ae06e56a370280cfa4"
+    },
+    {
+      "path": "benchmarks/ollama/suites/reviewer-order-v2/README.md",
+      "sha256_lf": "2219b45645cb4225d61e5ba195b3ff163aede632f22671e948b229a2f2f74f79"
+    },
+    {
+      "path": "benchmarks/ollama/suites/reviewer-order-v2/ruff.toml",
+      "sha256_lf": "91573416491c8db6f5b377c90d61437038f5ce110da681fae27840ebf4cf6044"
+    },
+    {
+      "path": "benchmarks/ollama/suites/reviewer-order-v2/tasks/R-E2-control-docs-v2/overlay/minitask/scheduler.py",
+      "sha256_lf": "308cd9205948c8d5d579a0a322af3be11a43694ea74e119c981c1233be9f6928"
+    },
+    {
+      "path": "benchmarks/ollama/suites/reviewer-order-v2/tasks/R-E2-control-docs-v2/overlay/minitask/store.py",
+      "sha256_lf": "79e74e9c00da43e2cd9c609d68bb52729fbfc92b6ae4dd8c5713cd4ab55960a6"
+    },
+    {
+      "path": "benchmarks/ollama/suites/reviewer-order-v2/tasks/R-E2-control-docs-v2/overlay/tests/test_order.py",
+      "sha256_lf": "d1bf6b5f5b13e510a4d8c54c17b158d6280a754194cb65cef49270a5a6676fab"
+    },
+    {
+      "path": "benchmarks/ollama/suites/reviewer-order-v2/tasks/R-E2-control-docs-v2/reference/expected_review.json",
+      "sha256_lf": "060b2edfd934229c0da1d207a46a392ef56fd2b5112220a589e6d2567783faed"
+    },
+    {
+      "path": "benchmarks/ollama/suites/reviewer-order-v2/tasks/R-E2-control-docs-v2/reference/known_defects.json",
+      "sha256_lf": "8a2f08ca3bd64f46742c8718e613ce7bc7b03c1e948e424a62e13663ed9a5ee6"
+    },
+    {
+      "path": "benchmarks/ollama/suites/reviewer-order-v2/tasks/R-E2-control-docs-v2/task.json",
+      "sha256_lf": "2b23ee16b5f592db3429199fda805b7ca01b5e0e9295e4ee0d7d8f949972b174"
+    },
+    {
+      "path": "benchmarks/ollama/suites/reviewer-order-v2/tasks/R-E2-control-docs-v2/task.md",
+      "sha256_lf": "7edecc78b8f262f8467187afb9c2195aa503eb6464b7b7e7cf57a2d39827ed72"
+    },
+    {
+      "path": "benchmarks/ollama/suites/reviewer-order-v2/tasks/R-E2-negative-id-order-v2/overlay/minitask/scheduler.py",
+      "sha256_lf": "308cd9205948c8d5d579a0a322af3be11a43694ea74e119c981c1233be9f6928"
+    },
+    {
+      "path": "benchmarks/ollama/suites/reviewer-order-v2/tasks/R-E2-negative-id-order-v2/overlay/minitask/store.py",
+      "sha256_lf": "79e74e9c00da43e2cd9c609d68bb52729fbfc92b6ae4dd8c5713cd4ab55960a6"
+    },
+    {
+      "path": "benchmarks/ollama/suites/reviewer-order-v2/tasks/R-E2-negative-id-order-v2/overlay/tests/test_order.py",
+      "sha256_lf": "92ff5fe73e5c2280f77b3ea9a781d1660ee802757bf2d1b0f80e2401ef3fa670"
+    },
+    {
+      "path": "benchmarks/ollama/suites/reviewer-order-v2/tasks/R-E2-negative-id-order-v2/reference/expected_review.json",
+      "sha256_lf": "0d314415d153234a008a568517d06d03cad0c580a78a3eb70b6bc26f747abbb8"
+    },
+    {
+      "path": "benchmarks/ollama/suites/reviewer-order-v2/tasks/R-E2-negative-id-order-v2/reference/fixed/tests/test_order.py",
+      "sha256_lf": "d1bf6b5f5b13e510a4d8c54c17b158d6280a754194cb65cef49270a5a6676fab"
+    },
+    {
+      "path": "benchmarks/ollama/suites/reviewer-order-v2/tasks/R-E2-negative-id-order-v2/reference/known_defects.json",
+      "sha256_lf": "183b7688ca552faf827ea1127834f6891be07d106e36f400bcfa070ea84181b3"
+    },
+    {
+      "path": "benchmarks/ollama/suites/reviewer-order-v2/tasks/R-E2-negative-id-order-v2/task.json",
+      "sha256_lf": "83abf05bd136030915eac0ae9d04907daee7082992dd99ce8ac7fd20a81c4057"
+    },
+    {
+      "path": "benchmarks/ollama/suites/reviewer-order-v2/tasks/R-E2-negative-id-order-v2/task.md",
+      "sha256_lf": "7edecc78b8f262f8467187afb9c2195aa503eb6464b7b7e7cf57a2d39827ed72"
+    },
+    {
+      "path": "benchmarks/ollama/fixtures/minitask/minitask/__init__.py",
+      "sha256_lf": "0ae1d7d2960d5df9c4f7bc0302b9c669beeaa363206ddf3b346a33dd157398d2"
+    },
+    {
+      "path": "benchmarks/ollama/fixtures/minitask/minitask/models.py",
+      "sha256_lf": "8db159e20cfd9c06031229c6fb74d703914ad608d4eaf57a5c127bef3324b3c2"
+    },
+    {
+      "path": "benchmarks/ollama/fixtures/minitask/minitask/paths.py",
+      "sha256_lf": "57207e0c8d4c689521a197683015bb76357f794d9c804457311db1311898d5e5"
+    },
+    {
+      "path": "benchmarks/ollama/fixtures/minitask/minitask/scheduler.py",
+      "sha256_lf": "ffc30ac12b0fd727ab78caf1c53c61015e7fdc7134d74cea8996171b6e44b681"
+    },
+    {
+      "path": "benchmarks/ollama/fixtures/minitask/minitask/store.py",
+      "sha256_lf": "573b97012dac5d8197b3eea1b696602e10132e44608417ee600f868506ff1027"
+    },
+    {
+      "path": "benchmarks/ollama/fixtures/minitask/minitask/textutil.py",
+      "sha256_lf": "23c68d4075b381bda9bd28cfdcbd8074d562738afd60da9ea1122ff2f74cef93"
+    },
+    {
+      "path": "benchmarks/ollama/fixtures/minitask/pyproject.toml",
+      "sha256_lf": "c07d41ed879f4bcd95e999c7b86b235c43eb805ce668dae1ea2e2afbd57c207e"
+    },
+    {
+      "path": "benchmarks/ollama/fixtures/minitask/README.md",
+      "sha256_lf": "1409cd2f4d4318a05e7e758f553e96bc8f2f0b245e82cbbec5c87e2f192abc6a"
+    },
+    {
+      "path": "benchmarks/ollama/fixtures/minitask/tests/test_paths.py",
+      "sha256_lf": "8c08cea8456b4199207014ebc2ed49aeccd8f23cf26884ace82830ed36b616bf"
+    },
+    {
+      "path": "benchmarks/ollama/fixtures/minitask/tests/test_scheduler.py",
+      "sha256_lf": "1cc2d079a6ab496b6fdc07bc2d0be6b8dacf9b9e82a137d1ec460aa3adb7e0dd"
+    },
+    {
+      "path": "benchmarks/ollama/fixtures/minitask/tests/test_store.py",
+      "sha256_lf": "5e1c09f137dce058a8e01890972e1a7818ae4804fb2fb121e380cd4979279767"
+    },
+    {
+      "path": "benchmarks/ollama/fixtures/minitask/tests/test_textutil.py",
+      "sha256_lf": "928d0e34ebf58503d54858c9d0548bfb542022ea5f7fb9d0b74febf4392f8258"
+    },
+    {
+      "path": "benchmarks/ollama/tasks/R-E2-control-docs/overlay/minitask/scheduler.py",
+      "sha256_lf": "651c28ff020a4b0f0e01b311762be5a8795376ec7184e6f20475b6ac4059d2eb"
+    },
+    {
+      "path": "benchmarks/ollama/tasks/R-E2-control-docs/overlay/tests/test_order.py",
+      "sha256_lf": "92ff5fe73e5c2280f77b3ea9a781d1660ee802757bf2d1b0f80e2401ef3fa670"
+    },
+    {
+      "path": "benchmarks/ollama/tasks/R-E2-control-docs/reference/known_defects.json",
+      "sha256_lf": "031de30021d41f44b78deb0ac79cebc920b88dc884c400280c3a3ac0d8fd2767"
+    },
+    {
+      "path": "benchmarks/ollama/tasks/R-E2-control-docs/task.json",
+      "sha256_lf": "37d79a1d9032a3af901edf859deb082d2c6ee9be12bad459fda44fb644db385c"
+    },
+    {
+      "path": "benchmarks/ollama/tasks/R-E2-control-docs/task.md",
+      "sha256_lf": "53ec05586ddda27f564efe2287e19396bee07253122d99d47c86347e06aec66f"
+    }
+  ]
+}
