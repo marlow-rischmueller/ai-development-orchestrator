@@ -85,6 +85,12 @@ def combine_run(run: dict[str, Any]) -> dict[str, Any]:
         )
         if gate and not objective.get("passed"):
             flags.append("Stichwortprüfung verfehlt – Erfolg durch beide Inhaltsbewertungen")
+            # Keyword penalties must not veto what the structural gate and both content
+            # ratings accept (review L13): the objective part then counts as met.
+            parts = [(w_obj, 100.0)] + parts[1:]
+            quality = sum(w * s for w, s in parts) / sum(w for w, _ in parts)
+            if severe:
+                quality = min(quality, SEVERE_CAP)
     if run.get("error"):
         flags.append(f"Fehler: {run['error']}")
     return {

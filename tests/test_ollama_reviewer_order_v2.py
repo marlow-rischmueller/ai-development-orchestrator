@@ -497,3 +497,52 @@ def test_structural_gate_rejects_floods_and_schema_violations() -> None:
         {k: v for k, v in _answer([one]).items() if k != "summary"},
     ):
         assert not score_reviewer(task, json.dumps(broken))["structural_ok"]
+
+
+def test_keyword_penalties_do_not_veto_structure_plus_both_content_ratings() -> None:
+    from aidobench import aggregate
+
+    task = _legacy("R-H2-path-and-secret")
+    findings = [
+        {
+            "severity": "high",
+            "file": "minitask/paths.py",
+            "line": 22,
+            "title": "Root check",
+            "explanation": "With root '/w/ws', the string check also accepts '/w/ws-evil/x'. "
+            "A server-supplied attachment name can therefore overwrite a file in a "
+            "neighbouring directory.",
+        },
+        {
+            "severity": "high",
+            "file": "minitask/remote.py",
+            "line": 18,
+            "title": "Journal",
+            "explanation": "Every download writes the full bearer value to the application "
+            "journal through logger.info. Anyone who can read that journal can reuse it to "
+            "authenticate as the user.",
+        },
+    ]
+    objective = score_reviewer(task, json.dumps(_answer(findings)))
+    assert objective["structural_ok"] and not objective["passed"]
+    run = {"role": "reviewer", "objective": objective, "claude": 100, "codex": 100}
+    combined = aggregate.combine_run({**run, "security_relevant": True})
+    assert combined["success"] and combined["quality"] >= 70
+    assert not aggregate.combine_run({**run, "codex": None})["success"]
+
+
+@pytest.mark.parametrize("severity", [[], {}, [1], None, 3])
+def test_invalid_severity_types_fail_the_gate_without_crashing(severity: Any) -> None:
+    task = _legacy("R-E1-unknown-dependency")
+    reference = json.loads((task.path / "reference" / "known_defects.json").read_text("utf-8"))
+    defect = reference["defects"][0]
+    line = anchor_line(change_of(task)[2][defect["file"]], defect["anchor"])
+    finding = {
+        "severity": severity,
+        "file": defect["file"],
+        "line": line,
+        "title": "t",
+        "explanation": "e",
+    }
+    scored = score_reviewer(task, json.dumps(_answer([finding])))
+    assert scored["structural_ok"] is False

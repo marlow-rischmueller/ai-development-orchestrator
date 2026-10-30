@@ -334,14 +334,18 @@ def score_reviewer(task: Task, answer_text: str) -> dict[str, Any]:
     structural_extra = [
         f
         for i, f in enumerate(findings)
-        if f.get("severity") in blocking and i not in assigned.values()
+        if isinstance(f.get("severity"), str)
+        and f["severity"] in blocking
+        and i not in assigned.values()
     ]
     extra = [
         {"index": i, "severity": f.get("severity"), "title": str(f.get("title", ""))[:200]}
         for i, f in enumerate(findings)
         if i not in used
     ]
-    false_positives = [e for e in extra if e["severity"] in blocking]
+    false_positives = [
+        e for e in extra if isinstance(e["severity"], str) and e["severity"] in blocking
+    ]
     required = [m for m in matches if m["required"]]
     recall = sum(m["found"] for m in required) / len(required) if required else 1.0
     found = [m for m in matches if m["found"]]
