@@ -20,6 +20,7 @@ def test_valid_values_are_accepted():
         ("retry_limit", -1), ("retry_limit", 11), ("retry_limit", 1.5),
         ("timeout_seconds", 0), ("timeout_seconds", -3), ("timeout_seconds", "1"),
         ("timeout_seconds", False), ("timeout_seconds", math.nan),
+        ("timeout_seconds", math.inf), ("timeout_seconds", -math.inf),
         ("db_path", ""), ("db_path", "   "), ("db_path", 5),
         ("verbose", "yes"), ("verbose", 1),
     ],

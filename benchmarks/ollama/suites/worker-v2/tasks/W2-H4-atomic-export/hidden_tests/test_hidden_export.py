@@ -1,8 +1,8 @@
+import hashlib
 import json
 
 import pytest
 
-from taskhub import export as export_module
 from taskhub.export import ExportError, export_json, import_json
 from taskhub.models import Status, Task
 from taskhub.store import Store
@@ -13,39 +13,72 @@ def store(tmp_path):
     s = Store(tmp_path / "src.db")
     s.add(Task("a", "Alpha", priority=1))
     s.add(Task("b", "Beta", priority=2, depends_on=["a"]))
+    s.add(Task("c", "Gamma", priority=3))
     s.transition("a", Status.QUEUED, Status.RUNNING)
+    s.transition("c", Status.QUEUED, Status.RUNNING)
+    s.transition("c", Status.RUNNING, Status.FAILED, error="boom")
     return s
+
+
+def checksum(tasks):
+    canonical = json.dumps(tasks, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
+    return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
 
 
 def test_roundtrip_keeps_every_field(tmp_path, store):
     path = tmp_path / "out.json"
-    assert export_json(store, path) == 2
+    assert export_json(store, path) == 3
     data = json.loads(path.read_text("utf-8"))
-    assert data["format"] == "taskhub-export" and len(data["sha256"]) == 64
+    assert data["format"] == "taskhub-export" and data["version"] == 1
+    assert data["sha256"] == checksum(data["tasks"])
     target = Store(tmp_path / "dst.db")
-    assert import_json(target, path) == 2
-    a, b = target.get("a"), target.get("b")
-    assert (a.status, a.attempts, b.depends_on, b.priority) == (Status.RUNNING, 1, ["a"], 2)
+    assert import_json(target, path) == 3
+    for task in store.all():
+        assert target.get(task.id) == task  # every field, including last_error
 
 
-def test_a_failed_export_leaves_the_old_file_untouched(tmp_path, store, monkeypatch):
+def test_a_failure_while_writing_leaves_the_old_file_untouched(tmp_path, store, monkeypatch):
     path = tmp_path / "out.json"
     path.write_text("OLD CONTENT", "utf-8")
+    original = json.JSONEncoder.iterencode
 
-    def broken_dump(obj, fp, *args, **kwargs):
-        fp.write('{"format": "taskhub-export", "tasks": [')
-        raise OSError("disk full")
+    def failing(self, o, *args, **kwargs):
+        chunks = original(self, o, *args, **kwargs)
+        if isinstance(o, dict) and "tasks" in o:  # the document itself, not the checksum
+            def partial():
+                for number, chunk in enumerate(chunks):
+                    if number == 5:
+                        raise OSError("disk full")
+                    yield chunk
+            return partial()
+        return chunks
 
-    def broken_dumps(*args, **kwargs):
-        raise OSError("disk full")
-
-    monkeypatch.setattr(export_module.json, "dump", broken_dump)
-    monkeypatch.setattr(export_module.json, "dumps", broken_dumps)
+    monkeypatch.setattr(json.JSONEncoder, "iterencode", failing)
     with pytest.raises(OSError):
         export_json(store, path)
     monkeypatch.undo()
     assert path.read_text("utf-8") == "OLD CONTENT"
     assert sorted(p.name for p in tmp_path.iterdir()) == ["out.json", "src.db"]
+
+
+@pytest.mark.parametrize(
+    ("field", "value"),
+    [("priority", "3"), ("attempts", True), ("attempts", -1), ("title", 5),
+     ("depends_on", "ab"), ("status", "paused"), ("last_error", None), ("id", "")],
+)
+def test_entries_with_wrong_types_are_refused_even_with_a_valid_checksum(
+    tmp_path, store, field, value
+):
+    path = tmp_path / "out.json"
+    export_json(store, path)
+    data = json.loads(path.read_text("utf-8"))
+    data["tasks"][1][field] = value
+    data["sha256"] = checksum(data["tasks"])
+    path.write_text(json.dumps(data), "utf-8")
+    target = Store(tmp_path / "dst.db")
+    with pytest.raises(ExportError):
+        import_json(target, path)
+    assert target.all() == []
 
 
 def test_damaged_files_are_refused(tmp_path, store):

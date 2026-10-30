@@ -19,7 +19,9 @@ manipuliertes Archiv Dateien außerhalb des Zielordners schreiben, vorhandene Da
      Laufwerksbuchstaben (`C:/…` und `C:…`), jeder Teil `..`, `.` oder leer (`a//b`), jeder
      Teil mit `:` (alternative Datenströme unter Windows),
    - doppelte Namen nach `casefold()`,
-   - Zieldatei existiert bereits → ablehnen (nichts überschreiben).
+   - Zieldatei existiert bereits → ablehnen (nichts überschreiben),
+   - im Ziel vorhandene Links/Junctions: `(dest / name).resolve()` muss innerhalb von
+     `dest.resolve()` liegen – vor dem Entpacken und erneut beim Verschieben prüfen.
 3. Alles oder nichts: zuerst in einen temporären Ordner innerhalb von `dest` entpacken, beim
    tatsächlichen Lesen die Bytes mitzählen (Header können lügen) und bei Überschreitung
    abbrechen; erst wenn alles gelungen ist, die Dateien an ihren Platz verschieben. Den

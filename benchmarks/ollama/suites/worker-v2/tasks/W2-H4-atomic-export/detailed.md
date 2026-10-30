@@ -15,13 +15,18 @@ werden teilweise importiert.
 1. Atomares Schreiben: in eine temporäre Datei **im selben Ordner** schreiben (eindeutiger
    Name), `flush()` + `os.fsync()`, dann `os.replace(temp, path)`. Bei jeder Ausnahme die
    temporäre Datei löschen und die Ausnahme weiterreichen.
-2. Prüfsumme: SHA-256 über eine kanonische Darstellung der Aufgabenliste (z. B.
-   `json.dumps(tasks, sort_keys=True, separators=(",", ":"))`), gespeichert als `"sha256"`.
+2. Format: `{"format": "taskhub-export", "version": 1, "sha256": …, "tasks": [...]}`; je
+   Aufgabe ein eigenes Dict mit `id`, `title`, `priority`, `status`, `depends_on`,
+   `attempts`, `last_error` (`task_out` aus der API enthält `last_error` nicht – nicht
+   wiederverwenden). Prüfsumme: SHA-256 (hex) des UTF-8-Texts
+   `json.dumps(tasks, sort_keys=True, separators=(",", ":"), ensure_ascii=False)`.
 3. Import:
    - unlesbar/kein JSON/kein Objekt, `format != "taskhub-export"`, `version != 1`,
      `tasks` keine Liste oder Prüfsumme falsch → `ExportError`;
-   - jeden Eintrag in `Task` umwandeln (fehlende Felder/falsche Typen/unbekannter Status →
-     `ExportError`), erst danach speichern;
+   - jeden Eintrag streng prüfen, **ohne umzuwandeln**: genau die sieben Felder; `id` nicht
+     leerer Text, `title`/`last_error` Text, `priority`/`attempts` `int` (kein `bool`,
+     `attempts` ≥ 0), `status` ein Wert von `Status`, `depends_on` Liste von Texten. Sonst
+     `ExportError`. Erst danach speichern;
    - alles in einer Transaktion einfügen; `IntegrityError`/`Conflict` → `ExportError`, und
      es bleibt nichts gespeichert.
 
@@ -29,6 +34,8 @@ werden teilweise importiert.
 
 - Halb geschriebene Datei (Text endet mitten im JSON).
 - Ein geändertes Zeichen in einem Titel → Prüfsumme passt nicht.
+- Korrekte Prüfsumme, aber `"priority": "3"` oder `"attempts": true` → abgelehnt.
+- Eine fehlgeschlagene Aufgabe mit `last_error` überlebt Export und Import.
 - Zieldatenbank enthält schon eine der Ids → nichts importieren, vorhandene Aufgabe
   unverändert lassen.
 - Schlägt das Schreiben fehl, darf weder die alte Datei verändert noch eine temporäre Datei

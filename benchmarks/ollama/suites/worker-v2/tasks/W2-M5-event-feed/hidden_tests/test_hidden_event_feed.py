@@ -57,6 +57,25 @@ def test_new_events_appear_after_the_last_position(store):
     assert kinds(list_events(store, since=since)[1]) == [("c", "created")]
 
 
+def test_the_selection_happens_in_the_database(store, monkeypatch):
+    import sqlite3
+
+    statements = []
+    original = sqlite3.connect
+
+    def traced(*args, **kwargs):
+        conn = original(*args, **kwargs)
+        conn.set_trace_callback(statements.append)
+        return conn
+
+    monkeypatch.setattr(sqlite3, "connect", traced)
+    code, body = list_events(store, since=1, kind="status:", limit=1)
+    assert code == 200 and len(body["events"]) == 1
+    reads = [s.lower() for s in statements if "from events" in s.lower()]
+    assert reads, "events were not read through SQL"
+    assert all("where" in s and "limit" in s for s in reads), reads
+
+
 @pytest.mark.parametrize(
     "kwargs",
     [{"since": -1}, {"since": "0"}, {"since": True}, {"limit": 0}, {"limit": 501},

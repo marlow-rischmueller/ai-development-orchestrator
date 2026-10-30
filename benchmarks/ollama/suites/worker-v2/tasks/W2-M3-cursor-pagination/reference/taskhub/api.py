@@ -59,6 +59,8 @@ def encode_cursor(task: Task) -> str:
 
 
 def decode_cursor(cursor: str) -> tuple[int, str] | None:
+    if not re.fullmatch(r"[A-Za-z0-9_-]+", cursor):
+        return None
     try:
         raw = base64.urlsafe_b64decode(cursor + "=" * (-len(cursor) % 4))
         value = json.loads(raw)
@@ -71,6 +73,7 @@ def decode_cursor(cursor: str) -> tuple[int, str] | None:
         and not isinstance(value[0], bool)
         and isinstance(value[1], str)
         and ID_PATTERN.fullmatch(value[1])
+        and base64.urlsafe_b64encode(json.dumps(value).encode()).decode().rstrip("=") == cursor
     ):
         return value[0], value[1]
     return None

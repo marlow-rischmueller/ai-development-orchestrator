@@ -84,3 +84,46 @@ def test_concurrent_acquires_have_exactly_one_winner(tmp_path):
         t.join(60)
     assert errors == []
     assert len([r for r in results if r]) == 1
+
+
+CHILD = """
+import sys, time
+from pathlib import Path
+sys.path.insert(0, sys.argv[1])
+from taskhub.lease import LeaseStore
+store = LeaseStore(sys.argv[2])
+go = Path(sys.argv[3])
+while not go.exists():
+    time.sleep(0.005)
+print("TOKEN", store.acquire("job", sys.argv[4], ttl=60, now=1000))
+"""
+
+
+def test_separate_processes_have_exactly_one_winner(tmp_path):
+    import subprocess
+    import sys
+    from pathlib import Path
+
+    root = Path(__file__).resolve().parents[1]
+    db, go = tmp_path / "l.db", tmp_path / "go"
+    LeaseStore(db)
+    procs = [
+        subprocess.Popen(
+            [sys.executable, "-c", CHILD, str(root), str(db), str(go), f"p{n}"],
+            stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+        )
+        for n in range(6)
+    ]
+    go.write_text("go")
+    outputs = []
+    for proc in procs:
+        try:
+            out, err = proc.communicate(timeout=120)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+            out, err = proc.communicate()
+        outputs.append((proc.returncode, out, err))
+    assert all(code == 0 for code, _, _ in outputs), outputs
+    tokens = [line.split()[1] for _, out, _ in outputs for line in out.splitlines()
+              if line.startswith("TOKEN")]
+    assert len(tokens) == 6 and len([t for t in tokens if t != "None"]) == 1

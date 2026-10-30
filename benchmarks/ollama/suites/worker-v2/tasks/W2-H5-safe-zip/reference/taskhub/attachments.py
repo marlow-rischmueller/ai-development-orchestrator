@@ -51,6 +51,8 @@ def extract_zip(
             seen.add(key)
             if (dest / name).exists():
                 raise UnsafeArchive(f"{name} exists already")
+            if not (dest / name).resolve().is_relative_to(dest.resolve()):
+                raise UnsafeArchive(f"{name} would leave the target through a link")
             names.append(name)
         dest.mkdir(parents=True, exist_ok=True)
         staging = Path(tempfile.mkdtemp(prefix=".extract-", dir=dest))
@@ -68,6 +70,8 @@ def extract_zip(
             for name in names:
                 final = dest / name
                 final.parent.mkdir(parents=True, exist_ok=True)
+                if not final.resolve().is_relative_to(dest.resolve()):
+                    raise UnsafeArchive(f"{name} would leave the target through a link")
                 (staging / name).replace(final)
         finally:
             shutil.rmtree(staging, ignore_errors=True)

@@ -46,9 +46,10 @@ def test_a_partial_solution_is_not_a_pass() -> None:
     task = TASKS["W2-E5-config-validation"]
     reference = json.loads(workerv2.reference_answer(task))
     content = reference["edits"][0]["content"].replace(
-        "if not value > 0:",
-        "if value < 0:",  # forgets 0 and NaN
+        "if not (math.isfinite(value) and value > 0):",
+        "if value < 0:",  # forgets 0, NaN and infinity
     )
+    assert content != reference["edits"][0]["content"]
     reference["edits"][0]["content"] = content
     result = score_worker(task, json.dumps(reference), runner=TrustedHostRunner())
     assert not result["passed"] and 0.5 < result["hidden_pass_ratio"] < 1.0

@@ -69,6 +69,13 @@ def test_invalid_cursors_are_client_errors(store, cursor):
     assert code == 400 and body["error"]
 
 
+def test_manipulated_real_cursors_are_refused(store):
+    cursor = list_tasks(store, limit=2)[1]["next_cursor"]
+    for bad in (cursor[:3] + "!!!!" + cursor[3:], cursor + "====", " " + cursor, cursor[:-1]):
+        code, body = list_tasks(store, limit=2, cursor=bad)
+        assert code == 400 and body["error"], bad
+
+
 def test_cursor_and_offset_cannot_be_combined(store):
     cursor = list_tasks(store, limit=1)[1]["next_cursor"]
     assert list_tasks(store, cursor=cursor, offset=1)[0] == 400

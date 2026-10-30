@@ -47,17 +47,27 @@ def test_the_limit_counts_retries_not_starts(store):
 
 
 def test_only_running_tasks_can_fail(store):
-    with pytest.raises((Conflict, InvalidTransition)):
+    with pytest.raises(Exception):  # noqa: B017 - any error, but nothing may change
         fail(store, "a", "x", now=NOW, retry_limit=3)
     assert store.get("a").status is Status.QUEUED
+
+
+def set_clock(monkeypatch, value):
+    import time as time_module
+
+    import taskhub.scheduler as scheduler
+
+    monkeypatch.setattr(time_module, "time", lambda: value)
+    if callable(getattr(scheduler, "time", None)):  # from time import time
+        monkeypatch.setattr(scheduler, "time", lambda: value)
 
 
 def test_without_now_the_current_time_is_used(store, monkeypatch):
     claim_next(store, now=NOW)
     fail(store, "a", "x", now=NOW, retry_limit=3)
-    monkeypatch.setattr("time.time", lambda: NOW + 0.1)
+    set_clock(monkeypatch, NOW + 0.1)
     assert next_ready(store).id == "b"
-    monkeypatch.setattr("time.time", lambda: NOW + 5)
+    set_clock(monkeypatch, NOW + 5)
     assert next_ready(store).id == "a"
 
 

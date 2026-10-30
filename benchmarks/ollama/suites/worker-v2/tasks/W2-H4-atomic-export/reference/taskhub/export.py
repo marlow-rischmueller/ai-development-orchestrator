@@ -14,7 +14,6 @@ import uuid
 from pathlib import Path
 from typing import Any
 
-from taskhub.api import task_out
 from taskhub.models import Status, Task
 from taskhub.store import Conflict, Store
 
@@ -31,8 +30,20 @@ def checksum(tasks: list[dict[str, Any]]) -> str:
     return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
 
 
+def _record(task: Task) -> dict[str, Any]:
+    return {
+        "id": task.id,
+        "title": task.title,
+        "priority": task.priority,
+        "status": task.status.value,
+        "depends_on": list(task.depends_on),
+        "attempts": task.attempts,
+        "last_error": task.last_error,
+    }
+
+
 def export_json(store: Store, path: Path) -> int:
-    tasks = [task_out(t) for t in store.all()]
+    tasks = [_record(t) for t in store.all()]
     document = {"format": FORMAT, "version": VERSION, "sha256": checksum(tasks), "tasks": tasks}
     temporary = path.with_name(f".{path.name}.{uuid.uuid4().hex}.tmp")
     try:
@@ -47,20 +58,38 @@ def export_json(store: Store, path: Path) -> int:
     return len(tasks)
 
 
+def _whole(value: Any) -> bool:
+    return isinstance(value, int) and not isinstance(value, bool)
+
+
 def _task(item: Any) -> Task:
-    if not isinstance(item, dict):
-        raise ExportError("task entry is not an object")
-    try:
-        return Task(
-            str(item["id"]),
-            str(item["title"]),
-            int(item["priority"]),
-            Status(item["status"]),
-            [str(d) for d in item["depends_on"]],
-            int(item["attempts"]),
-        )
-    except (KeyError, TypeError, ValueError) as exc:
-        raise ExportError(f"invalid task entry: {exc}") from exc
+    """A task from one export entry; wrong or missing fields are refused, never converted."""
+    if not isinstance(item, dict) or set(item) != set(_record(Task("x", "x"))):
+        raise ExportError("task entry has missing or unknown fields")
+    depends_on = item["depends_on"]
+    if not (
+        isinstance(item["id"], str)
+        and item["id"]
+        and isinstance(item["title"], str)
+        and _whole(item["priority"])
+        and isinstance(item["status"], str)
+        and item["status"] in {s.value for s in Status}
+        and isinstance(depends_on, list)
+        and all(isinstance(d, str) for d in depends_on)
+        and _whole(item["attempts"])
+        and item["attempts"] >= 0
+        and isinstance(item["last_error"], str)
+    ):
+        raise ExportError(f"invalid task entry {item.get('id')!r}")
+    return Task(
+        item["id"],
+        item["title"],
+        item["priority"],
+        Status(item["status"]),
+        list(depends_on),
+        item["attempts"],
+        item["last_error"],
+    )
 
 
 def import_json(store: Store, path: Path) -> int:

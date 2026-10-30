@@ -11,7 +11,8 @@ manipuliertes Archiv Dateien außerhalb des Zielordners schreiben, vorhandene Da
    verlassen oder absolut bzw. laufwerksbezogen sind, Namen mit `:` oder überflüssigen
    Pfadteilen (`.`, leer), symbolische Links, mehr als `max_files` Dateien, mehr als
    `max_bytes` entpackte Bytes, Namen, die sich nur in der Groß-/Kleinschreibung
-   unterscheiden, und Dateien, die im Ziel schon existieren.
+   unterscheiden, Dateien, die im Ziel schon existieren, und Einträge, die über einen im
+   Ziel vorhandenen symbolischen Link bzw. eine Junction nach außen führen würden.
 2. Alles oder nichts: Wird abgelehnt, entsteht im Ziel keine Datei.
 3. Bei Erfolg werden alle Dateien geschrieben und ihre Namen (mit `/`) sortiert
    zurückgegeben.

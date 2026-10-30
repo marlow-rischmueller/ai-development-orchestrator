@@ -75,3 +75,20 @@ def test_existing_files_are_never_overwritten(tmp_path):
         extract_zip(archive, out)
     assert (out / "a.txt").read_text() == "mine"
     assert files_below(out) == ["a.txt"]
+
+
+def test_links_in_the_target_folder_are_not_followed(tmp_path):
+    import os
+
+    out, outside = tmp_path / "out", tmp_path / "outside"
+    out.mkdir()
+    outside.mkdir()
+    try:
+        os.symlink(outside, out / "link", target_is_directory=True)
+    except (OSError, NotImplementedError):
+        pytest.skip("creating symlinks is not permitted here")
+    archive = make_zip(tmp_path / "a.zip", [("ok.txt", "x"), ("link/new.txt", "escape")])
+    with pytest.raises(UnsafeArchive):
+        extract_zip(archive, out)
+    assert list(outside.iterdir()) == []
+    assert not (out / "ok.txt").exists()

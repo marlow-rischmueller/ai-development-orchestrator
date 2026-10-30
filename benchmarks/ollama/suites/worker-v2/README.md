@@ -44,15 +44,15 @@ insgesamt 18 Messungen je Modell (Runde 1: 6 Worker-Aufgaben, davon 2 je Stufe).
 | `W2-E6-api-errors` | einfach | validation | Fehlerbehandlung der Aufgaben-API verbessern | 7 |
 | `W2-M1-due-date-migration` | mittel | persistence | Fälligkeitsdatum mit Datenbankmigration | 6 |
 | `W2-M2-task-tags` | mittel | persistence | Schlagwörter für Aufgaben | 6 |
-| `W2-M3-cursor-pagination` | mittel | query-api | Stabile Seitennavigation mit Cursor | 6 |
+| `W2-M3-cursor-pagination` | mittel | query-api | Stabile Seitennavigation mit Cursor | 7 |
 | `W2-M4-dependency-update` | mittel | cross-module-logic | Abhängigkeiten ändern ohne Zyklen | 6 |
-| `W2-M5-event-feed` | mittel | query-api | Ereignis-Feed für die Oberfläche | 5 |
+| `W2-M5-event-feed` | mittel | query-api | Ereignis-Feed für die Oberfläche | 6 |
 | `W2-M6-retry-scheduling` | mittel | cross-module-logic | Fehlgeschlagene Aufgaben mit Wartezeit wiederholen | 7 |
-| `W2-H1-lease-fencing` | anspruchsvoll | concurrency | Leases mit Fencing-Token und atomarer Vergabe | 8 |
-| `W2-H2-claim-cap` | anspruchsvoll | concurrency | Aufgaben gleichzeitig und begrenzt vergeben | 5 |
+| `W2-H1-lease-fencing` | anspruchsvoll | concurrency | Leases mit Fencing-Token und atomarer Vergabe | 9 |
+| `W2-H2-claim-cap` | anspruchsvoll | concurrency | Aufgaben gleichzeitig und begrenzt vergeben | 7 |
 | `W2-H3-resumable-archive` | anspruchsvoll | data-integrity | Archivierung wiederaufnehmbar machen | 6 |
-| `W2-H4-atomic-export` | anspruchsvoll | data-integrity | Atomarer, prüfbarer Export und Import | 4 |
-| `W2-H5-safe-zip` | anspruchsvoll | safe-paths | Anhänge sicher entpacken | 6 |
+| `W2-H4-atomic-export` | anspruchsvoll | data-integrity | Atomarer, prüfbarer Export und Import | 5 |
+| `W2-H5-safe-zip` | anspruchsvoll | safe-paths | Anhänge sicher entpacken | 7 |
 | `W2-H6-workspace-guard` | anspruchsvoll | safe-paths | Workspace-Pfade unter Windows absichern | 3 |
 
 Durch Parametrisierung sind es mehr Einzelfälle (z. B. W2-H6: 23 Fälle).

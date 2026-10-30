@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 from typing import Any
 
 DEFAULTS: dict[str, Any] = {
@@ -33,8 +34,8 @@ def _validate(key: str, value: Any) -> Any:
     if key == "timeout_seconds":
         if not isinstance(value, int | float) or isinstance(value, bool):
             raise ConfigError(f"{key}: expected a number")
-        if not value > 0:
-            raise ConfigError(f"{key}: must be greater than 0")
+        if not (math.isfinite(value) and value > 0):
+            raise ConfigError(f"{key}: must be a finite number greater than 0")
         return float(value)
     if key == "db_path":
         if not isinstance(value, str) or not value.strip():

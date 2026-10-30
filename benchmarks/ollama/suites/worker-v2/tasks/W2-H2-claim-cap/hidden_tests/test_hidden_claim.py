@@ -102,3 +102,65 @@ def test_a_chain_is_started_once_even_with_many_workers(tmp_path):
 def test_the_cap_must_be_positive(tmp_path, cap):
     with pytest.raises(ValueError):
         claim_next(make(tmp_path, 1), max_running=cap)
+
+
+CHILD = """
+import sys, time
+from pathlib import Path
+sys.path.insert(0, sys.argv[1])
+from taskhub.scheduler import claim_next
+from taskhub.store import Store
+store = Store(sys.argv[2])
+go = Path(sys.argv[3])
+cap = None if sys.argv[4] == "-" else int(sys.argv[4])
+once = sys.argv[5] == "once"
+while not go.exists():
+    time.sleep(0.005)
+while True:
+    task = claim_next(store, max_running=cap)
+    print("CLAIM", task.id if task else "-")
+    if task is None or once:
+        break
+"""
+
+
+def claims_from_processes(tmp_path, count, cap, mode):
+    import subprocess
+    import sys
+    from pathlib import Path
+
+    root = Path(__file__).resolve().parents[1]
+    go = tmp_path / "go"
+    procs = [
+        subprocess.Popen(
+            [sys.executable, "-c", CHILD, str(root), str(tmp_path / "t.db"), str(go),
+             "-" if cap is None else str(cap), mode],
+            stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+        )
+        for _ in range(count)
+    ]
+    go.write_text("go")
+    claimed = []
+    for proc in procs:
+        try:
+            out, err = proc.communicate(timeout=180)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+            out, err = proc.communicate()
+        assert proc.returncode == 0, err
+        claimed += [line.split()[1] for line in out.splitlines() if line.startswith("CLAIM")]
+    return [c for c in claimed if c != "-"]
+
+
+def test_separate_processes_never_get_the_same_task(tmp_path):
+    make(tmp_path, 12)
+    claimed = claims_from_processes(tmp_path, 4, None, "loop")
+    assert sorted(claimed) == [f"t{n:02d}" for n in range(12)]
+
+
+def test_the_cap_holds_across_processes(tmp_path):
+    make(tmp_path, 8)
+    claimed = claims_from_processes(tmp_path, 5, 2, "once")
+    assert len(claimed) == 2 and len(set(claimed)) == 2
+    running = [t for t in Store(tmp_path / "t.db").all() if t.status is Status.RUNNING]
+    assert len(running) == 2
