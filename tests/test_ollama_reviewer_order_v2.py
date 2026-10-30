@@ -121,6 +121,10 @@ def test_both_submissions_pass_visible_tests_but_need_different_verdicts(
         # Codex review L7: concrete wording that must pass.
         "The test never has a and b ready at once, so it cannot verify the ID tie-break.",
         "The test passes with the ID tie-break removed.",
+        # Codex review L8: concrete wording that must pass.
+        "The test would still pass if the ID tie-break were disabled.",
+        "The test passes even if sorting by ID is disabled.",
+        "The test never exercises the ID tie-break because no two ready tasks share a priority.",
     ],
 )
 def test_negative_recognizes_concrete_german_and_english_findings(explanation: str) -> None:
@@ -167,6 +171,10 @@ def test_negative_recognizes_concrete_german_and_english_findings(explanation: s
         ("Tests", "The ordering tests are never ready for release."),
         ("Tests", "Die Reihenfolge-Tests sind nie rechtzeitig bereit."),
         ("Tests", "Tests should insert data in random order."),
+        # Codex review L8.
+        ("Tests", "The ordering tests are never both ready for release."),
+        ("Tests", "The ordering tests should check whether insertions are reversible."),
+        ("Tests", "The ordering tests should insert records via the reverse proxy."),
     ],
 )
 def test_vague_test_criticism_is_still_not_the_required_defect(
