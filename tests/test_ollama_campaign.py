@@ -994,7 +994,7 @@ def test_round_intake_is_serialized_on_this_computer(env: Any) -> None:
     _, store = round_setup(env)
     assert evalround(env, "init", "--id", "r1", "--campaigns", "c2,h1") == 0
     code = store.list_dirs("evaluation-rounds/r1/packages")[0]
-    held = campaign.runner_lock(name="evalround-ingest.lock")
+    held = campaign.runner_lock(name=er.WRITER_LOCK)
     assert held is not None
     try:
         with pytest.raises(ValueError, match="another evaluation intake"):
@@ -1004,6 +1004,9 @@ def test_round_intake_is_serialized_on_this_computer(env: Any) -> None:
         assert (
             evalround(env, "ingest", "--id", "r1", "--evaluator", "codex", "--file", str(out)) == 2
         )
+        with pytest.raises(ValueError, match="collection"):
+            er.collect(store, "r1")  # collection shares the writer lock
+        assert evalround(env, "collect", "--id", "r1") == 2
     finally:
         held.close()
     assert not store.exists(er.evaluation_rel("r1", "codex", code))
@@ -1031,3 +1034,20 @@ def test_unindexed_round_records_in_the_spool_are_recovered(tmp_path: Path) -> N
     assert (
         tmp_path / "r" / "evaluation-rounds" / "r1" / "codex" / "bewertungen" / "B-1.json"
     ).is_file()
+
+
+def test_two_rounds_never_supersede_a_collected_campaign_evaluation(env: Any) -> None:
+    from aidobench import evalround as er
+
+    _, store = round_setup(env)
+    for rid in ("r1", "r2"):
+        assert evalround(env, "init", "--id", rid, "--campaigns", "c2,h1") == 0
+    code = store.list_dirs("evaluation-rounds/r1/packages")[0]
+    store.put(er.evaluation_rel("r1", "claude", code), json.dumps(evaluation(code, "claude", 4)))
+    store.put(er.evaluation_rel("r2", "claude", code), json.dumps(evaluation(code, "claude", 1)))
+    assert er.collect(store, "r1")["copied"] == [f"claude/{code}"]
+    assert er.collect(store, "r2")["conflicts"] == [f"claude/{code}"]
+    cid = next(
+        s["campaign"] for s in store.read_json(er.private_rel("r1"))["sources"] if s["code"] == code
+    )
+    assert store.read_json(f"campaigns/{cid}/evaluations/claude/{code}.json")["overall"] == 75

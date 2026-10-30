@@ -26,8 +26,10 @@ Nothing here calls a model or runs model code; evaluation files are never overwr
 
 from __future__ import annotations
 
+import contextlib
 import json
 import re
+from collections.abc import Iterator
 from typing import Any
 
 from aidobench.campaign import runner_lock
@@ -49,6 +51,7 @@ CALIBRATION = (
     "P-E1-csv-export",
     "W-E1-slugify",
 )
+WRITER_LOCK = "evalround-writer.lock"
 _FENCE = re.compile(r"```(?:json)?[ \t]*\n(.*?)```", re.DOTALL)
 
 
@@ -447,11 +450,18 @@ def ingest(store: ResultStore, round_id: str, evaluator: str, text: str) -> dict
     folder and spool) and the publication of a record can never interleave."""
     if evaluator not in EVALUATORS:
         raise ValueError(f"unknown evaluator {evaluator!r}")
-    lock = runner_lock(name="evalround-ingest.lock")
-    if lock is None:
-        raise ValueError("another evaluation intake is running on this computer")
-    try:
+    with _writer_lock():
         return _ingest_locked(store, round_id, evaluator, text)
+
+
+@contextlib.contextmanager
+def _writer_lock() -> Iterator[None]:
+    """One evaluation writer (ingest or collect) per computer at a time."""
+    lock = runner_lock(name=WRITER_LOCK)
+    if lock is None:
+        raise ValueError("another evaluation intake or collection is running on this computer")
+    try:
+        yield
     finally:
         lock.close()
 
@@ -489,7 +499,16 @@ def _ingest_locked(store: ResultStore, round_id: str, evaluator: str, text: str)
 
 
 def collect(store: ResultStore, round_id: str) -> dict[str, Any]:
-    """Valid round evaluations -> their campaign's evaluations folder (never overwritten)."""
+    """Valid round evaluations -> their campaign's evaluations folder (never overwritten).
+
+    Serialized with ``ingest``: the check of results folder and spool and the publication of
+    a campaign evaluation cannot interleave with another collection (e.g. of another round).
+    """
+    with _writer_lock():
+        return _collect_locked(store, round_id)
+
+
+def _collect_locked(store: ResultStore, round_id: str) -> dict[str, Any]:
     private = store.read_json(private_rel(round_id)) or {}
     campaign_of = {s["code"]: s["campaign"] for s in private.get("sources") or []}
     result: dict[str, list[str]] = {"copied": [], "unchanged": [], "conflicts": []}
