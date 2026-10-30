@@ -160,3 +160,12 @@
     the exact `tag@digest` and an imported PASS assessment that includes the objective check
     and both independent evaluations; review coverage stays mandatory. Benchmark raw data
     (prompts, answers) stays outside Git.
+23. Advisory local reviews (`aido/engine/advisory*.py`, 30 October 2026): several local models
+    may review the same commit, each in its own fresh context, before the binding review.
+    They never approve: the gate and every evidence view ignore advisory roles, and no
+    majority can dismiss a finding (single and security-related findings stay open). When
+    serious advisory findings meet a commit the gate would pass, the run pauses for the user
+    or - only with the user's stored, explicit permission - Claude/Codex performs one extra
+    review whose objections become a correction; an extra approval counts only with complete
+    context. A failing local reviewer never makes AIDO switch providers; decisions are bound
+    to the exact commit under review.

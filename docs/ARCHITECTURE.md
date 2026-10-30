@@ -53,6 +53,7 @@ profile for later. Same-provider review is allowed and labelled (`independence: 
 | `aido/engine/task_outcome.py` | corrections, integration, completion, blocking, bounded retries, usage waits |
 | `aido/engine/factory.py` | wiring of real or mock agents, sandbox, catalog and quota reader |
 | `aido/engine/gate.py` | SHA-bound review gate from AIDO's own records |
+| `aido/engine/advisory.py`, `advisory_step.py` | advisory local review panel: separate contexts, merging, conflicts, user-controlled extra review; never part of the gate |
 | `aido/engine/testrun.py` | test command on the host (`isolation: none`) or in the sandbox |
 | `aido/engine/service.py` | scheduler loop, database lease, heartbeat, stop-now, keep-awake |
 | `aido/engine/overview.py` | central view: agent lanes, Kanban board, attention items, quota, usage |
