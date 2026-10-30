@@ -555,7 +555,7 @@ def cmd_evalround(args: argparse.Namespace) -> int:
                 safe_rel(cid)
             data: Any = evalround.init(store, args.id, campaigns, block_size=args.block_size)
         elif args.action == "status":
-            data = evalround.write_progress(store, args.id)
+            data = {e: evalround.write_progress(store, args.id, e) for e in evalround.EVALUATORS}
         elif args.action == "ingest":
             if not args.file or not args.evaluator:
                 print("ingest needs --evaluator and --file", file=sys.stderr)

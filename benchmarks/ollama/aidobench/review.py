@@ -115,6 +115,7 @@ def handoff(runner: Runner) -> list[str]:
     return written
 
 
+CONFIDENCE = ("hoch", "mittel", "niedrig")
 CRITERIA = (
     "korrektheit",
     "vollstaendigkeit",
@@ -128,14 +129,20 @@ CRITERIA = (
 def valid_evaluation(data: Any, evaluator: str, code: str) -> float | None:
     """``overall`` of a complete, rubric-conform record (docs/ollama/RUBRICS.md), else None.
 
-    Code and evaluator must match the file, all six criteria must be integers 1-5, and
-    ``overall`` must follow the formula including the cap of 40 when blockers are named.
+    Code and evaluator must match the file, all six criteria must be integers 1-5,
+    ``overall`` must follow the formula including the cap of 40 when blockers are named, and
+    the record must carry a rationale and a confidence (``evaluator_prompt.md``).
     """
     if not isinstance(data, dict):
         return None
     if data.get("code") != code or data.get("evaluator") != evaluator:
         return None
     if data.get("rubric_version") != "1.0":
+        return None
+    rationale = data.get("rationale")
+    if not isinstance(rationale, str) or not rationale.strip():
+        return None
+    if data.get("confidence") not in CONFIDENCE:
         return None
     scores = data.get("scores")
     if not isinstance(scores, dict) or set(scores) != set(CRITERIA):

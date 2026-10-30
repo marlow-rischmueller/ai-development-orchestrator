@@ -170,6 +170,15 @@ class ResultStore:
                 return target.read_text(encoding="utf-8")
         return None
 
+    def read_bytes(self, rel: str) -> bytes | None:
+        """Exact bytes (results folder, then spool), e.g. for verified copies."""
+        parts = safe_rel(rel).parts
+        for base in (self.root, self.spool, self.spool / "derived"):
+            target = base.joinpath(*parts)
+            if target.is_file():
+                return target.read_bytes()
+        return None
+
     def read_json(self, rel: str) -> Any:
         text = self.read_text(rel)
         if text is None:

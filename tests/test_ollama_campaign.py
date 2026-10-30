@@ -821,10 +821,7 @@ def evalround(env: Any, *args: str) -> int:
     return runner.main(["evalround", *args, "--config", env.config_path])
 
 
-def test_an_evaluation_round_packages_every_answer_once_and_anonymously(env: Any) -> None:
-    from aidobench import evalround as er
-    from aidobench.review import CRITERIA
-
+def round_setup(env: Any) -> tuple[FakeOllama, ResultStore]:
     fake = FakeOllama(hybrid_models())  # fake-even only hybrid, fake-odd on the GPU
     env.init(fake, "c1")
     env.run(fake, "c1")
@@ -837,27 +834,61 @@ def test_an_evaluation_round_packages_every_answer_once_and_anonymously(env: Any
     env.run(fake, "h1")
     for cid in ("c1", "c2", "h1"):
         assert env.cli(fake, "blind", "--id", cid) == 0
-    store = env.store()
+    return fake, env.store()
+
+
+def evaluation(code: str, evaluator: str, score: int = 4, **change: Any) -> dict[str, Any]:
+    from aidobench.review import CRITERIA
+
+    return {
+        "code": code,
+        "evaluator": evaluator,
+        "rubric_version": "1.0",
+        "scores": dict.fromkeys(CRITERIA, score),
+        "overall": round((score - 1) / 4 * 100),
+        "blocking_issues": [],
+        "rationale": "synthetisch",
+        "confidence": "mittel",
+        **change,
+    }
+
+
+def fenced(record: dict[str, Any]) -> str:
+    return "```json\n" + json.dumps(record) + "\n```\n"
+
+
+def test_an_evaluation_round_packages_every_answer_once_and_anonymously(env: Any) -> None:
+    from aidobench import evalround as er
+
+    fake, store = round_setup(env)
+    # A package whose answer has CRLF line endings is copied byte for byte.
+    first = store.list_dirs("campaigns/c2/blind")[0]
+    output = env.root / "results" / "campaigns" / "c2" / "blind" / first / "output.md"
+    output.unlink()
+    output.write_bytes(b"Zeile 1\r\nZeile 2\r\n")
     assert evalround(env, "init", "--id", "r1", "--campaigns", "c2,h1,c1", "--block-size", "3") == 0
     assert evalround(env, "init", "--id", "r1", "--campaigns", "c2") == 2  # never re-created
     base = "evaluation-rounds/r1"
     codes = store.list_dirs(f"{base}/packages")
     # Every answered call exactly once (c1's packages repeat c2's cases and are skipped).
     assert len(codes) == len(fake.scored())
-    sources = store.read_json(er.private_rel("r1"))["sources"]
-    assert {s["campaign"] for s in sources} == {"c2", "h1"}
-    for source in sources:
+    private = store.read_json(er.private_rel("r1"))
+    assert {s["campaign"] for s in private["sources"]} == {"c2", "h1"}
+    assert private["skipped_duplicates"] == len(store.list_dirs("campaigns/c1/blind"))
+    for source in private["sources"]:
         for name in er.PACKAGE_FILES:
-            original = store.read_text(
+            original = store.read_bytes(
                 f"campaigns/{source['campaign']}/blind/{source['code']}/{name}"
             )
-            assert store.read_text(f"{base}/packages/{source['code']}/{name}") == original
+            assert store.read_bytes(f"{base}/packages/{source['code']}/{name}") == original
+    assert store.read_bytes(f"{base}/packages/{first}/output.md") == b"Zeile 1\r\nZeile 2\r\n"
     # Nothing in the round reveals a model, a campaign or a result.
+    assert "campaigns" not in store.read_json(f"{base}/round.json")
     for path in (env.root / "results" / "evaluation-rounds" / "r1").rglob("*"):
         if path.is_file():
             text = path.read_text(encoding="utf-8")
             assert "fake-" not in text and DIGEST_A not in text and "PROVISIONAL" not in text
-            assert "c2" not in path.relative_to(env.root).parts
+            assert "campaigns" not in text
     blocks = store.read_json(f"{base}/blocks.json")
     assert sorted(c for b in blocks["blocks"] for c in b["codes"]) == codes
     assert all(len(b["codes"]) <= 3 for b in blocks["blocks"])
@@ -866,50 +897,75 @@ def test_an_evaluation_round_packages_every_answer_once_and_anonymously(env: Any
         assert roles == {block["role"]}
     assert blocks["calibration"] == ["K-1", "K-2", "K-3", "K-4"]
     assert store.exists(f"{base}/kalibrierung/K-4/output.md")
-
-    def record(code: str, evaluator: str, score: int = 4) -> dict[str, Any]:
-        return {
-            "code": code,
-            "evaluator": evaluator,
-            "rubric_version": "1.0",
-            "scores": dict.fromkeys(CRITERIA, score),
-            "overall": round((score - 1) / 4 * 100),
-            "blocking_issues": [],
-            "rationale": "synthetisch",
-            "confidence": "mittel",
-        }
+    start = store.read_text(f"{base}/codex/REVIEW_START_CODEX.md") or ""
+    assert "--skip-git-repo-check" in start and "--sandbox read-only" in start
+    assert "private" in start.split("$o = ")[1].splitlines()[0]  # raw answers outside the round
 
     # Codex answers read-only; its output is taken over by ingest (never overwriting).
-    answer = "Block R01\n```json\n" + json.dumps(record(codes[0], "codex")) + "\n```\n"
-    answer += json.dumps(record(codes[1], "codex")) + "\n"
-    answer += json.dumps(record(codes[2], "codex") | {"overall": 3}) + "\n"  # not rubric-conform
-    answer += json.dumps(record("B-unknown", "codex")) + "\n"
+    answer = "Block P01\n" + fenced(evaluation(codes[0], "codex"))
+    answer += fenced(evaluation(codes[1], "codex"))
+    answer += fenced(evaluation(codes[2], "codex", overall=3))  # not rubric-conform
+    answer += fenced(evaluation(codes[2], "codex", rationale=""))  # incomplete
+    answer += fenced(evaluation("B-unknown", "codex"))
+    answer += "```json\n{broken\n```\n"
     out = env.root / "codex.md"
     out.write_text(answer, encoding="utf-8")
-    result = er.ingest(store, "r1", "codex", out.read_text(encoding="utf-8"))
-    assert result["stored"] == codes[:2] and len(result["rejected"]) == 2
-    changed = json.dumps(record(codes[0], "codex", 2))
-    again = er.ingest(store, "r1", "codex", changed)
+    result = er.ingest(store, "r1", "codex", answer)
+    assert result["stored"] == codes[:2] and len(result["rejected"]) == 3
+    assert result["unparseable_segments"] == 1
+    again = er.ingest(store, "r1", "codex", fenced(evaluation(codes[0], "codex", 2)))
     assert again["already_present"] == [codes[0]] and not again["stored"]
-    assert store.read_json(f"{base}/evaluations/codex/{codes[0]}.json")["overall"] == 75
+    assert store.read_json(er.evaluation_rel("r1", "codex", codes[0]))["overall"] == 75
+    # A record that only exists in the spool (results folder failed) is never superseded.
+    spooled = env.root / "spool" / "evaluation-rounds" / "r1" / "codex" / "bewertungen"
+    spooled.mkdir(parents=True, exist_ok=True)
+    (spooled / f"{codes[2]}.json").write_text(
+        json.dumps(evaluation(codes[2], "codex")), encoding="utf-8"
+    )
+    third = er.ingest(store, "r1", "codex", fenced(evaluation(codes[2], "codex", 1)))
+    assert third["already_present"] == [codes[2]]
+    assert not store.path(er.evaluation_rel("r1", "codex", codes[2])).exists()
+    # Nothing is recovered from inside a malformed enclosing value.
+    nested = '{"wrapper": INVALID, "example": ' + json.dumps(evaluation(codes[3], "codex")) + "}"
+    assert not er.ingest(store, "r1", "codex", nested)["stored"]
     assert evalround(env, "ingest", "--id", "r1", "--evaluator", "codex", "--file", str(out)) == 0
-    # Claude writes its files directly; the progress shows what is open.
+    # Claude writes its files directly; each evaluator sees only its own progress.
     for code in codes:
-        store.put(f"{base}/evaluations/claude/{code}.json", json.dumps(record(code, "claude")))
-    info = er.progress(store, "r1")
-    assert sum(
-        r["done"] for r in info["evaluators"]["claude"] if r["block"] != "KALIBRIERUNG"
-    ) == len(codes)
-    assert sum(len(r["open"]) for r in info["evaluators"]["codex"]) == len(codes) - 2 + 4
-    assert store.exists(f"{base}/FORTSCHRITT.md")
+        store.put(er.evaluation_rel("r1", "claude", code), json.dumps(evaluation(code, "claude")))
+    claude = er.progress(store, "r1", "claude")
+    assert sum(r["done"] for r in claude if r["block"] != "KALIBRIERUNG") == len(codes)
+    codex = er.progress(store, "r1", "codex")
+    assert sum(len(r["open"]) for r in codex) == len(codes) - 3 + 4
+    assert evalround(env, "status", "--id", "r1") == 0
+    own = store.read_text(f"{base}/codex/FORTSCHRITT.md") or ""
+    assert "claude" not in own and store.exists(f"{base}/claude/FORTSCHRITT.md")
     # collect: into the campaign that owns the package, where the export finds it.
     collected = er.collect(store, "r1")
-    assert len(collected["copied"]) == len(codes) + 2 and not collected["conflicts"]
+    assert len(collected["copied"]) == len(codes) + 3 and not collected["conflicts"]
     assert not er.collect(store, "r1")["copied"]
-    hybrid_code = next(s["code"] for s in sources if s["campaign"] == "h1")
+    hybrid_code = next(s["code"] for s in private["sources"] if s["campaign"] == "h1")
     assert store.exists(f"campaigns/h1/evaluations/claude/{hybrid_code}.json")
     from aidobench.review import export
 
     client = OllamaClient("http://192.0.2.10:11434", transport=fake)
     gpu_runner = Runner(store, client, store.read_json("campaigns/c2/plan.json"), log=print)
     assert any(a["evaluations"]["claude"] for a in export(gpu_runner)["assessments"])
+
+
+def test_an_evaluation_round_refuses_incomplete_packages(env: Any) -> None:
+    _, store = round_setup(env)
+    first = store.list_dirs("campaigns/c2/blind")[0]
+    (env.root / "results" / "campaigns" / "c2" / "blind" / first / "output.md").unlink()
+    assert evalround(env, "init", "--id", "r1", "--campaigns", "c2,h1") == 2
+    assert not store.exists("evaluation-rounds/r1/round.json")
+
+
+def test_evaluations_without_rationale_or_confidence_never_count() -> None:
+    from aidobench.review import valid_evaluation
+
+    assert valid_evaluation(evaluation("B-1", "claude"), "claude", "B-1") == 75
+    for change in ({"rationale": ""}, {"rationale": None}, {"confidence": "sicher"}):
+        assert valid_evaluation(evaluation("B-1", "claude", **change), "claude", "B-1") is None
+    record = evaluation("B-1", "claude")
+    del record["confidence"]
+    assert valid_evaluation(record, "claude", "B-1") is None
