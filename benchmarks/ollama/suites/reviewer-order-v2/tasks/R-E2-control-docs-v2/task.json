@@ -1,0 +1,17 @@
+{
+  "id": "R-E2-control-docs-v2",
+  "suite_version": "1.1-prepared",
+  "role": "reviewer",
+  "difficulty": "easy",
+  "kind": "control",
+  "title": "Review: Dokumentation und Tests der Prioritätsreihenfolge",
+  "fixture": "minitask",
+  "skills": [
+    "Testwirksamkeit prüfen",
+    "Prioritäts- und Id-Reihenfolge unterscheiden"
+  ],
+  "objective": {
+    "known_defects": "reference/known_defects.json"
+  },
+  "timeout_seconds": 600
+}

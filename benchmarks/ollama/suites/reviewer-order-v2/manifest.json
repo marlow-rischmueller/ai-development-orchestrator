@@ -1,0 +1,13 @@
+{
+  "suite_id": "reviewer-order-v2",
+  "suite_version": "1.1-prepared",
+  "base_commit": "ee0f7c26b25a27413a0b48a82a4e7643e27c2ad2",
+  "status": "prepared_not_campaign_integrated",
+  "historical_task": "R-E2-control-docs",
+  "fixture": "minitask",
+  "tasks": [
+    "R-E2-control-docs-v2",
+    "R-E2-negative-id-order-v2"
+  ],
+  "note": "Load explicitly with load_tasks(<this directory>/tasks). Existing campaigns and default suite discovery remain unchanged. Pin the Git commit, both tasks and the shared fixture for reproduction."
+}
