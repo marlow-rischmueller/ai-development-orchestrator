@@ -13,6 +13,12 @@ bis `1aba304`, danach Doku. `main` unverändert, keine Pushes.
   (Code `78543f8`).
 - **Laufdaten** unter `%LOCALAPPDATA%\AIDO-WSB-Pilot\runs` erst nach WSB8-EXT bereinigen.
   Worktrees `aobw`, `aost`, `aohy` und die stabile Installation bleiben unverändert.
+- **Bereinigt (Nutzerfreigabe, 01.11.2026):** Worktrees `aorv`, `aq1t`, `aot7`, `aosa`,
+  `aq1r` per `git worktree remove` (ohne `--force`) entfernt; vorher keine geänderten
+  Dateien, keine Sperren, keine Prozesse/Skriptreferenzen; in `aot7`/`aosa` nur die
+  geprüften pytest-Temp-Ordner `.pa`/`.pb` gezielt gelöscht, in `aot7` danach eine leere
+  Test-Junction (`bridge`, Ziel bereits weg) einzeln entfernt. Alle fünf Commits bleiben
+  über Branches erreichbar; keine Branches/Commits gelöscht.
 
 ---
 
