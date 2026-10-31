@@ -8,7 +8,13 @@ residenter Broker). Ergebnisse: [Live-Ergebnisse](evidence/wsb-pilot-20261030/LI
 ChatGPT-Review WSB7-EXT: **CHANGES_REQUESTED** (3 medium, 1 low) – behoben in `78543f8`
 ([Protokoll](evidence/wsb-pilot-20261030/external-review-WSB7-EXT.md)); Live-Nachprüfung
 bestanden ([Ergebnisse](evidence/wsb-pilot-20261030/LIVE_RESULTS_WSB8_20261031.md), vGPU-an
-nur simuliert); externes Review WSB8-EXT steht aus. Es wurde **kein** Modellcode ausgeführt; die 24
+nur simuliert). Externes Review WSB8-EXT: CHANGES_REQUESTED (2 medium, 2 low) – behoben
+in `17b8c5c` ([Protokoll](evidence/wsb-pilot-20261030/external-review-WSB8-EXT.md)):
+Netzwerk über sichtbare **und versteckte** Adapter, IP-Adressen und Standardrouten
+(Ausnahmeliste leer); Pfade nach Dateisystem-Identität inkl. 8.3-Kurznamen; nur die
+kanonische XML-Darstellung; ursprüngliche Unterbrechung bleibt erhalten, ein nicht
+beendeter `wsb exec`-Client ergibt `stop_failed`. Live-Nachprüfung und vGPU-Gegenprobe
+([Plan](evidence/wsb-pilot-20261030/vgpu-control/VGPU_CONTROL_PLAN.md)) warten auf Freigabe. Es wurde **kein** Modellcode ausgeführt; die 24
 gespeicherten Worker-Antworten bleiben unangetastet.
 
 Abschnitte 1 und 4 beschreiben den Stand vor der Aktivierung (30.10.2026).
