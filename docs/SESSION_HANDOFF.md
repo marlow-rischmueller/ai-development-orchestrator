@@ -1,3 +1,43 @@
+# Aktueller Arbeitsstand: Windows-Sandbox-Live-Pilot (31.10.2026, abends)
+
+Branch `feat/windows-sandbox-pilot-20261030` (lokal, nicht gepusht). Code-Endstand
+`0ba4b53`, danach nur Dokumentation. `main` unverändert; keine Pushes, keine
+Branch-Löschungen, keine Änderung an der stabilen Installation oder an Nutzerdaten.
+
+- **Windows Sandbox aktiv** (Nutzer: Feature + Neustart; App-Update auf 0.8.107.0 mit
+  `wsb.exe` durch einmaliges Öffnen). **Live-Pilot bestanden:** alle 8 synthetischen Fälle,
+  Abbruch und Strg+C auf `0ba4b53`
+  ([LIVE_RESULTS_20261031.md](docs/evidence/wsb-pilot-20261030/LIVE_RESULTS_20261031.md)).
+- **Live gefundene und behobene Fehler:** residenter Broker galt als laufende Sandbox
+  (`b170783`); `LogonCommand` läuft unter `wsb start` nie → Runner per `wsb exec -r System`
+  (`c4fd604`, `952c057`); **`<VGpu>` falsch geschrieben, vGPU war an** → `<vGPU>` + striktes
+  Audit (`cedb961`); Grenzprüfung verlangt Gast ohne Hardware-Grafik (`0ba4b53`).
+- **Sicherheitsbericht:** [SECURITY_REPORT_20261031.md](docs/evidence/wsb-pilot-20261030/SECURITY_REPORT_20261031.md)
+  – Grenze ausreichend, Ausführung der 24 Antworten aber erst nach (1) externem Review
+  WSB7-EXT und (2) neuem, geprüftem Ausführungstreiber, dann nur mit Nutzerfreigabe.
+- **Codex ausgesetzt** (Nutzeranweisung 31.10.2026): keine automatischen Codex-Aufrufe.
+  Reviews als ZIP für **externe ChatGPT-Reviews**. Offen: **WSB7-EXT**, Paket unter
+  `C:\Users\Darts\AIDO-Reviews\WSB7-EXT_20261031\`; Auftrag
+  [review-request-WSB7-EXT.md](docs/evidence/wsb-pilot-20261030/review-request-WSB7-EXT.md).
+  Ergebnisdatei `REVIEW_RESULT_WSB7-EXT.md` legt der Nutzer in denselben Ordner.
+- **Tests** (Host Windows 11, `.venv` Python 3.13.16, Bash, Arbeitsbaum mit Code `0ba4b53`):
+  `tests/test_wsb_sandbox.py` 79 passed/2 skipped; Suite A 896 passed/32 skipped/214
+  deselected; Ruff, Format (`src tests`), `git diff --check` grün. Suite B nicht ausgeführt
+  (nur `src/aido/sandbox/wsb*.py` geändert). Kein Sandbox-Lauf von A.
+- Pilot-Wurzel `%LOCALAPPDATA%\AIDO-WSB-Pilot` (Werkzeuge, Läufe, Berichte, Diagnose); 233
+  `.pyc` aus dem Host-Selbsttest vom 30.10. entfernt, Digest = Manifest.
+- Kein Ollama-Aufruf, kein Zugriff auf 192.168.178.41/DevShare, keine gespeicherte
+  Worker-Antwort ausgeführt, keine Windows-Einstellung geändert, nichts installiert.
+
+## Nächste Schritte
+
+1. Nutzer: ZIP WSB7-EXT in neuem ChatGPT-Chat prüfen lassen, Ergebnis in den Reviewordner.
+2. Claude: Ergebnis einlesen, Befunde beheben, ggf. neues Paket (WSB8-EXT).
+3. Danach Ausführungstreiber für die 24 Antworten (offline mit Fakes testen, eigenes externes
+   Review) – erst dann Nutzerfreigabe zur Ausführung einholen.
+
+---
+
 # Aktueller Arbeitsstand: Windows-Sandbox-Pilot und Reviews (30.10.2026, abends)
 
 Branch `feat/windows-sandbox-pilot-20261030` (lokal, nicht gepusht), abgezweigt von `f012ca7`.

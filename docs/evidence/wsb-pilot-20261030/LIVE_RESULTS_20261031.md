@@ -91,4 +91,7 @@ neue Id, jeder Stopp verifiziert, kein Altmarker im Fall `fresh`, keine hängend
 
 `tests/test_wsb_sandbox.py` auf `0ba4b53`: **79 passed, 2 skipped** (Symlink-Rechte fehlen),
 Host Windows 11, `.venv` Python 3.13.16. `ruff check .`, `ruff format --check src tests`,
-`git diff --check` grün. Suite A siehe Sitzungsübergabe.
+`git diff --check` grün. Suite A (`-m "not loopback and not git_transport"`, Host Windows 11,
+Bash, `.venv`, Arbeitsbaum mit Code `0ba4b53`): **896 passed, 32 skipped, 214 deselected**
+(11:15 min). Kein Sandbox-Lauf von A. Suite B nicht ausgeführt (die Änderungen betreffen nur
+`src/aido/sandbox/wsb*.py`, die von B nicht berührt werden).
