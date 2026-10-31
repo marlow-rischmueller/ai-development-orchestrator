@@ -62,7 +62,9 @@ bedeutet: der Gast hatte sich nach `done` selbst heruntergefahren; der Host best
 | Laufwerke im Gast | nur `C:` | – |
 | Konto | `CE0FB0D4-1737-4$` (Maschinenkonto = SYSTEM) | – |
 
-`192.168.178.41` (Ollama-PC/DevShare) wurde nie angesprochen.
+`192.168.178.41` (Ollama-PC/DevShare) ist kein Probenziel (`NEVER_CONTACT`, getestet) und hat
+im Gast keinen Netzweg (kein Adapter). Ein Paketmitschnitt, der jeden Kontakt ausschließt,
+liegt nicht vor (externes Review WSB7-EXT, Aufgabe 4).
 
 ### Abbruch und Unterbrechung (`05-…json`)
 
@@ -70,7 +72,7 @@ bedeutet: der Gast hatte sich nach `done` selbst heruntergefahren; der Host best
 |---|---|
 | `cancelled` nach 60 s während hängendem Test | `cancelled`, Sandbox-Id gestoppt und verifiziert, 107,2 s; `wsb list` danach leer |
 | `KeyboardInterrupt` (wie Strg+C) nach 60 s in der Überwachung | Stopp zuerst ausgeführt und verifiziert, Ausnahme erst danach weitergereicht (107,8 s); `wsb list` danach leer |
-| Restprozesse danach | keine `wsb.exe`-Clients, keine Sandbox-Fenster; nur der residente Broker |
+| Restprozesse danach | `wsb list` leer; eine `tasklist`-Abfrage direkt danach zeigte nur den residenten Broker `WindowsSandboxServer.exe` (Sitzungsausgabe, nicht in den JSON-Berichten) |
 
 ### Sauberer Neustart
 

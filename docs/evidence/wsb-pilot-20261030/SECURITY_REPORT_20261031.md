@@ -32,12 +32,12 @@ Vorher müssen erfüllt sein:
 |---|---|
 | Kein Netzwerk | Gast hat **keinen** Netzwerkadapter; DNS, Internet (TCP 443/53), Router, Host-SMB (445) und ein Host-Canary-Listener sind aus dem Gast und aus einem Kindprozess blockiert; der Listener zählte 0 Verbindungen; dieselben Ziele sind vom Host aus erreichbar (Gegenprobe) |
 | Private Host-Dateien | Zwei Canary-Dateien mit Zufallsnamen/-inhalt (Pilot-Wurzel, Profil) im Gast unsichtbar; Profil, Dokumente, AIDO-Datenordner, `.codex\auth.json`, `.claude\.credentials.json`, Repository unsichtbar; Hash der Canaries unverändert |
-| DevShare | `Z:\` im Gast nicht vorhanden; kein Netzwerkpfad; `192.168.178.41` nie angesprochen |
+| DevShare | `Z:\` im Gast nicht vorhanden; kein Netzwerkadapter; `192.168.178.41` ist kein Probenziel (kein Paketmitschnitt) |
 | Eingeschränkte Freigaben | Genau drei Ordner; Schreiben in Eingabe und Werkzeuge → `PermissionError`; Hashes von Eingabe, Projektquelle und Werkzeugordner vor/nach jedem Lauf gleich; nur der leere Ergebnisordner ist beschreibbar |
 | vGPU | aus (keine Grafikkarte im Gast) – erst nach Korrektur `cedb961` (siehe unten) |
 | Frische Umgebung | Marker des vorigen Laufs fehlen (`fresh`) |
 | Fehler/Zeitlimits | Testfehler korrekt; Gast-Zeitlimit (Prozessbaum beendet); Host-Wachhund stoppt einen hängenden Gast; 50 MB Ausgabeflut → Stopp; gefälschtes Ergebnis mit falscher Lauf-Id abgelehnt |
-| Sichere Beendigung | Jeder der 13 Pilot-Starts und 3 Diagnose-Starts endete mit verifiziertem Stopp; Abbruch und Strg+C stoppen zuerst und melden dann; keine Restprozesse |
+| Sichere Beendigung | Jeder der 13 Pilot-Starts und 3 Diagnose-Starts endete mit verifiziertem Stopp; Abbruch und Strg+C stoppen zuerst und melden dann; danach `wsb list` leer, `tasklist` nur mit residentem Broker |
 | Ressourcen | 4 GB Gast-RAM (gemessen 4094 MB), Host behielt ≥ 9,3 GB frei |
 
 ## Was der Pilot gefunden und korrigiert hat

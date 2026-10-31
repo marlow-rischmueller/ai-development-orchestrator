@@ -4,9 +4,11 @@
 **Live-Pilot mit allen 8 synthetischen Fällen sowie Abbruch/Strg+C bestanden** auf `0ba4b53`,
 nach drei live gefundenen Korrekturen (vGPU-Schreibweise, Runner-Start per `wsb exec`,
 residenter Broker). Ergebnisse: [Live-Ergebnisse](evidence/wsb-pilot-20261030/LIVE_RESULTS_20261031.md),
-[Sicherheitsbericht](evidence/wsb-pilot-20261030/SECURITY_REPORT_20261031.md). Die
-Korrekturen warten auf das externe ChatGPT-Review WSB7-EXT. Es wurde **kein** Modellcode
-ausgeführt; die 24 gespeicherten Worker-Antworten bleiben unangetastet.
+[Sicherheitsbericht](evidence/wsb-pilot-20261030/SECURITY_REPORT_20261031.md). Externes
+ChatGPT-Review WSB7-EXT: **CHANGES_REQUESTED** (3 medium, 1 low) – behoben in `78543f8`
+([Protokoll](evidence/wsb-pilot-20261030/external-review-WSB7-EXT.md)); erneute Live-Probe
+und Review WSB8-EXT stehen aus. Es wurde **kein** Modellcode ausgeführt; die 24
+gespeicherten Worker-Antworten bleiben unangetastet.
 
 Abschnitte 1 und 4 beschreiben den Stand vor der Aktivierung (30.10.2026).
 
@@ -48,21 +50,35 @@ Host (AIDO, normaler Benutzer)                       Windows Sandbox (Wegwerf-VM
 
 `vGPU=Disable`, `Networking=Disable`, `AudioInput=Disable`, `VideoInput=Disable`,
 `ProtectedClient=Enable`, `PrinterRedirection=Disable`, `ClipboardRedirection=Disable`,
-`MemoryInMB=4096` (zulässig 2048–8192). Genau drei Ordner, davon **genau einer
-beschreibbar** (der leere Ergebnisordner des Laufs). **Kein** `LogonCommand`.
-`audit_config` akzeptiert nur exakt diese Elementnamen (Groß-/Kleinschreibung zählt), jedes
-genau einmal; Unbekanntes oder Falschgeschriebenes ist ein Fehler.
+`MemoryInMB=4096` (**nur** dieser Wert; andere Größen brauchen eine eigene Freigabe).
+Genau drei Ordner, davon **genau einer beschreibbar** (der leere Ergebnisordner des Laufs).
+**Kein** `LogonCommand`.
+
+`audit_config` prüft seit WSB7-EXT (`78543f8`) den **ganzen Baum** gegen genau diese Form:
+Wurzel `Configuration` ohne Attribute/Text; jedes Einstellungselement genau einmal, exakt
+geschrieben (Groß-/Kleinschreibung zählt), als Blatt ohne Attribute oder Unterelemente;
+`MemoryInMB` exakt `4096`; genau ein `MappedFolders` mit genau drei `MappedFolder`, jeweils
+genau `HostFolder`/`SandboxFolder`/`ReadOnly`, und zwar exakt die Tupel dieses Laufs:
+`runs\<id>\in` → `C:\aido\in` (`true`), `tools` → `C:\aido\tools` (`true`),
+`runs\<id>\out` → `C:\aido\out` (`false`); der Ausgabeordner muss leer sein. Alles andere –
+unbekannte, doppelte, verschachtelte Elemente, Attribute, Namensräume, Fremdtext,
+unlesbares XML – ist ein Befund.
 
 **Korrekturen aus dem Live-Pilot (31.10.2026),** siehe
 [Live-Ergebnisse](evidence/wsb-pilot-20261030/LIVE_RESULTS_20261031.md):
 
 1. `<VGpu>` (falsche Schreibweise) wurde von Windows Sandbox stillschweigend ignoriert – die
    vGPU blieb an (Gast sah `Intel(R) UHD Graphics 630`). Jetzt `<vGPU>`; die Grenzprüfung
-   verlangt zusätzlich eine erfolgreiche Grafikabfrage ohne Hardware-Adapter.
+   verlangt zusätzlich eine vollständige Grafikabfrage mit **leerer** Adapterliste (seit
+   WSB7-3: Abfragen liefern `names` als Liste **und** `count`; fehlend/`null`/inkonsistent =
+   nicht schlüssig, nie „leer“; das gilt auch für die Netzwerkadapter).
 2. `LogonCommand` läuft unter `wsb start` ohne `wsb connect` nie. Der Runner wird nach dem
    bestätigten Start per `wsb exec --id <eigene Id> -c "C:\aido\tools\python\python.exe -I -X
    utf8 C:\aido\in\wsb_guest.py" -r System` gestartet (Gastkonto SYSTEM, kein Fenster, keine
-   RDP-Sitzung). Startfehler von `exec` ohne `done` = `launch_error` mit Stopp.
+   RDP-Sitzung). Startfehler von `exec` ohne `done` = `launch_error` mit Stopp. Nach dem
+   Aufräumen wird der Host-Client begrenzt beendet und abgewartet; Fehler dabei werden
+   protokolliert, eine Unterbrechung erst danach weitergereicht und nie eine frühere
+   ersetzt (WSB7-4).
 3. `WindowsSandboxServer.exe` (Broker der Store-App 0.8.107.0) wird von jedem `wsb`-Aufruf
    gestartet und bleibt resident; er zählt nicht mehr als „laufende Sandbox“.
 

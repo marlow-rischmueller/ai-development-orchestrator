@@ -1,3 +1,24 @@
+# Aktueller Arbeitsstand: WSB7-EXT-Befunde behoben (31.10.2026, spät)
+
+Branch `feat/windows-sandbox-pilot-20261030` (lokal, nicht gepusht). **Code-Endstand
+`78543f8`**, danach nur Dokumentation. `main` unverändert, keine Pushes.
+
+- **Externes ChatGPT-Review WSB7-EXT** (auf `36988e0`): CHANGES_REQUESTED – WSB7-1/2/3
+  medium, WSB7-4 low; `SUFFICIENT_FOR_24_ANSWERS: no`. Alle vier bestätigt und in `78543f8`
+  behoben ([Protokoll](docs/evidence/wsb-pilot-20261030/external-review-WSB7-EXT.md)).
+  Bericht (lokal, nicht in Git): `C:\Users\Darts\Projects\AIDO-Reviews\WSB7-EXT_20261031\`.
+- **Ablage (Nutzerregel 31.10.):** Reviewpakete/Prüfberichte nur unter
+  `C:\Users\Darts\Projects\AIDO-Reviews\`; WSB7-EXT dorthin verschoben (Prüfsummen gleich,
+  alter Ordner leer entfernt). `%LOCALAPPDATA%\AIDO-WSB-Pilot` bleibt (Laufzeitdaten).
+- **Tests** (Host Windows 11, `.venv` Python 3.13.16, Bash, Arbeitsbaum mit Code `78543f8`):
+  `tests/test_wsb_config.py` + `tests/test_wsb_sandbox.py` 147 passed/2 skipped; Suite A
+  964 passed/32 skipped/214 deselected (12:23 min); Ruff, Format, `git diff --check` grün.
+  Suite B nicht ausgeführt (nur `src/aido/sandbox/wsb*.py`). Kein Sandbox-Lauf von A.
+- **Offen:** erneute Live-Probe (Umfang vom Nutzer zu bestätigen), dann Paket **WSB8-EXT**;
+  Worktree-Bestandsaufnahme an den Nutzer übergeben (nichts verschoben/gelöscht).
+
+---
+
 # Aktueller Arbeitsstand: Windows-Sandbox-Live-Pilot (31.10.2026, abends)
 
 Branch `feat/windows-sandbox-pilot-20261030` (lokal, nicht gepusht). Code-Endstand
@@ -17,7 +38,7 @@ Branch-Löschungen, keine Änderung an der stabilen Installation oder an Nutzerd
   WSB7-EXT und (2) neuem, geprüftem Ausführungstreiber, dann nur mit Nutzerfreigabe.
 - **Codex ausgesetzt** (Nutzeranweisung 31.10.2026): keine automatischen Codex-Aufrufe.
   Reviews als ZIP für **externe ChatGPT-Reviews**. Offen: **WSB7-EXT**, Paket unter
-  `C:\Users\Darts\AIDO-Reviews\WSB7-EXT_20261031\`; Auftrag
+  `C:\Users\Darts\Projects\AIDO-Reviews\WSB7-EXT_20261031\` (am 31.10. dorthin verschoben); Auftrag
   [review-request-WSB7-EXT.md](docs/evidence/wsb-pilot-20261030/review-request-WSB7-EXT.md).
   Ergebnisdatei `REVIEW_RESULT_WSB7-EXT.md` legt der Nutzer in denselben Ordner.
 - **Tests** (Host Windows 11, `.venv` Python 3.13.16, Bash, Arbeitsbaum mit Code `0ba4b53`):
