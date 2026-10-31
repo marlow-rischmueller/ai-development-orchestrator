@@ -1,3 +1,21 @@
+# Aktueller Arbeitsstand: WSB8-Live-Nachprüfung bestanden, Review WSB8-EXT bereit (31.10.2026, Nacht)
+
+Branch `feat/windows-sandbox-pilot-20261030` (lokal, nicht gepusht). Code `78543f8`, Tests
+bis `1aba304`, danach Doku. `main` unverändert, keine Pushes.
+
+- **Live-Nachprüfung** (Nutzerfreigabe Schritte 1–4): `check`, `pass-probes`, alle 8 Fälle,
+  Abbruch/Strg+C bestanden; Netzwerk- und Grafikadapter `[]` mit vollständigem Datensatz;
+  Canaries vorher/nachher 0 ([LIVE_RESULTS_WSB8_20261031.md](docs/evidence/wsb-pilot-20261030/LIVE_RESULTS_WSB8_20261031.md)).
+  vGPU-an **nur simuliert** (echte Gegenprobe nicht freigegeben).
+- **Externes Review WSB8-EXT** bereit unter `C:\Users\Darts\Projects\AIDO-Reviews\` (Ordner
+  `WSB8-EXT_*`); Auftrag [review-request-WSB8-EXT.md](docs/evidence/wsb-pilot-20261030/review-request-WSB8-EXT.md).
+- **Tests:** WSB-Dateien 160 passed/2 skipped (`1aba304`); Suite A 964 passed/32 skipped
+  (Code `78543f8`).
+- **Laufdaten** unter `%LOCALAPPDATA%\AIDO-WSB-Pilot\runs` erst nach WSB8-EXT bereinigen.
+  Worktrees `aobw`, `aost`, `aohy` und die stabile Installation bleiben unverändert.
+
+---
+
 # Aktueller Arbeitsstand: WSB7-EXT-Befunde behoben (31.10.2026, spät)
 
 Branch `feat/windows-sandbox-pilot-20261030` (lokal, nicht gepusht). **Code-Endstand

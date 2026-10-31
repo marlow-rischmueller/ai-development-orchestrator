@@ -6,8 +6,9 @@ nach drei live gefundenen Korrekturen (vGPU-Schreibweise, Runner-Start per `wsb 
 residenter Broker). Ergebnisse: [Live-Ergebnisse](evidence/wsb-pilot-20261030/LIVE_RESULTS_20261031.md),
 [Sicherheitsbericht](evidence/wsb-pilot-20261030/SECURITY_REPORT_20261031.md). Externes
 ChatGPT-Review WSB7-EXT: **CHANGES_REQUESTED** (3 medium, 1 low) – behoben in `78543f8`
-([Protokoll](evidence/wsb-pilot-20261030/external-review-WSB7-EXT.md)); erneute Live-Probe
-und Review WSB8-EXT stehen aus. Es wurde **kein** Modellcode ausgeführt; die 24
+([Protokoll](evidence/wsb-pilot-20261030/external-review-WSB7-EXT.md)); Live-Nachprüfung
+bestanden ([Ergebnisse](evidence/wsb-pilot-20261030/LIVE_RESULTS_WSB8_20261031.md), vGPU-an
+nur simuliert); externes Review WSB8-EXT steht aus. Es wurde **kein** Modellcode ausgeführt; die 24
 gespeicherten Worker-Antworten bleiben unangetastet.
 
 Abschnitte 1 und 4 beschreiben den Stand vor der Aktivierung (30.10.2026).
