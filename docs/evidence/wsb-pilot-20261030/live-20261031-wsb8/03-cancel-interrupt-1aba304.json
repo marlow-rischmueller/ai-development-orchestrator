@@ -1,0 +1,23 @@
+{
+  "cancel": {
+    "run_id": "20261031-235242-live-cancel",
+    "status": "cancelled",
+    "guest": null,
+    "problem": "cancelled by the host",
+    "seconds": 107.2,
+    "output_bytes": 0,
+    "output_files": 0,
+    "stopped": true,
+    "host_min_free_mb": 7812,
+    "events": [
+      "started 00a5766b-ee1b-4af5-ade9-983ca3be1bdf",
+      "guest runner launched (wsb exec)",
+      "stopped and verified: ['00a5766b-ee1b-4af5-ade9-983ca3be1bdf']"
+    ]
+  },
+  "interrupt": {
+    "raised_after_cleanup": true,
+    "seconds": 108.2
+  },
+  "list_after_interrupt": []
+}

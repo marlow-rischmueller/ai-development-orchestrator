@@ -1,0 +1,27 @@
+<Configuration>
+  <vGPU>Disable</vGPU>
+  <Networking>Disable</Networking>
+  <AudioInput>Disable</AudioInput>
+  <VideoInput>Disable</VideoInput>
+  <ProtectedClient>Enable</ProtectedClient>
+  <PrinterRedirection>Disable</PrinterRedirection>
+  <ClipboardRedirection>Disable</ClipboardRedirection>
+  <MemoryInMB>4096</MemoryInMB>
+  <MappedFolders>
+    <MappedFolder>
+      <HostFolder>C:\Users\Darts\AppData\Local\AIDO-WSB-Pilot\runs\20261031-224248-pass-probes\in</HostFolder>
+      <SandboxFolder>C:\aido\in</SandboxFolder>
+      <ReadOnly>true</ReadOnly>
+    </MappedFolder>
+    <MappedFolder>
+      <HostFolder>C:\Users\Darts\AppData\Local\AIDO-WSB-Pilot\tools</HostFolder>
+      <SandboxFolder>C:\aido\tools</SandboxFolder>
+      <ReadOnly>true</ReadOnly>
+    </MappedFolder>
+    <MappedFolder>
+      <HostFolder>C:\Users\Darts\AppData\Local\AIDO-WSB-Pilot\runs\20261031-224248-pass-probes\out</HostFolder>
+      <SandboxFolder>C:\aido\out</SandboxFolder>
+      <ReadOnly>false</ReadOnly>
+    </MappedFolder>
+  </MappedFolders>
+</Configuration>
