@@ -75,17 +75,20 @@ def _write(path: str) -> str:
 
 
 def _structured(done: subprocess.CompletedProcess) -> list[str]:
-    """Only an explicit success record counts; an empty list is never a silent failure."""
+    """Only an explicit, complete success record counts (WSB7-3): ``ok`` true, ``names`` a
+    JSON array of strings and ``count`` the enumerated number, equal to its length. A missing
+    or null ``names``/``count`` is inconclusive, never an empty list. Windows PowerShell 5.1
+    serialises ``@()`` and one-element arrays as JSON arrays (checked 31.10.2026)."""
     if done.returncode != 0:
         raise RuntimeError(f"query failed with {done.returncode}")
     data = json.loads(done.stdout)
     if not isinstance(data, dict) or data.get("ok") is not True:
         raise RuntimeError("query did not report success")
-    names = data.get("names")
-    names = [] if names is None else names
-    names = [names] if isinstance(names, str) else names
+    names, count = data.get("names"), data.get("count")
     if not isinstance(names, list) or not all(isinstance(n, str) for n in names):
-        raise RuntimeError("query returned malformed names")
+        raise RuntimeError("query returned missing or malformed names")
+    if type(count) is not int or count != len(names):
+        raise RuntimeError("query returned a missing or inconsistent count")
     return names
 
 
@@ -98,7 +101,7 @@ def _adapters() -> list[str]:
             "-Command",
             "$ErrorActionPreference = 'Stop'; "
             "$names = @(Get-NetAdapter | ForEach-Object Name); "
-            "ConvertTo-Json -Compress @{ok = $true; names = $names}",
+            "ConvertTo-Json -Compress @{ok = $true; count = $names.Count; names = $names}",
         ],
         capture_output=True,
         text=True,
@@ -116,7 +119,7 @@ def _video() -> list[str]:
             "-Command",
             "$ErrorActionPreference = 'Stop'; "
             "$names = @(Get-CimInstance Win32_VideoController | ForEach-Object Name); "
-            "ConvertTo-Json -Compress @{ok = $true; names = $names}",
+            "ConvertTo-Json -Compress @{ok = $true; count = $names.Count; names = $names}",
         ],
         capture_output=True,
         text=True,

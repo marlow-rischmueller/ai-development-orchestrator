@@ -398,12 +398,11 @@ def judge_boundary(guest: dict | None, baseline: dict[str, str], spec: dict) -> 
     unproven = sorted(n for n in mandatory_baseline(spec) if baseline.get(n) != "allowed")
     adapters, memory = facts.get("adapters"), facts.get("memory_mb")
     memory_ok = type(memory) is int and 3000 <= memory <= 4400
-    # vGPU off: no paravirtualised host GPU (live 31.10.2026: with the vGPU on, the guest
-    # listed "Intel(R) UHD Graphics 630"; with it off, no video controller at all).
+    # vGPU off: the guest must enumerate no video controller at all (live 31.10.2026: vGPU
+    # on -> "Intel(R) UHD Graphics 630", off -> none). A name prefix proves nothing (WSB7-3);
+    # any listed adapter, also a software one, fails safe and needs a reviewed allowlist.
     video = facts.get("video")
-    video_ok = isinstance(video, list) and all(
-        isinstance(v, str) and v.startswith("Microsoft ") for v in video
-    )
+    video_ok = video == []
     ok = (
         not missing
         and not not_blocked

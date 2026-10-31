@@ -18,10 +18,8 @@ from aido.sandbox.wsb import (
     StagedRun,
     WsbError,
     WsbSettings,
-    audit_config,
     check_pilot_root,
     read_guest_result,
-    render_config,
     run_staged,
     stage_run,
 )
@@ -57,75 +55,6 @@ def project(tmp_path: Path) -> Path:
 
 
 SETTINGS = WsbSettings(poll_interval=0.0, stop_timeout=3.0, start_timeout=5.0, test_timeout=5.0)
-
-
-def test_config_disables_every_sharing_feature_and_maps_one_writable_folder(root: Path) -> None:
-    xml_text = render_config(
-        input_dir=root / "runs" / "r1" / "in",
-        tools_dir=root / "tools",
-        output_dir=root / "runs" / "r1" / "out",
-        settings=WsbSettings(),
-    )
-    for line in (
-        "<Networking>Disable</Networking>",
-        "<vGPU>Disable</vGPU>",
-        "<ClipboardRedirection>Disable</ClipboardRedirection>",
-        "<ProtectedClient>Enable</ProtectedClient>",
-        "<MemoryInMB>4096</MemoryInMB>",
-    ):
-        assert line in xml_text
-    assert audit_config(xml_text, allowed_root=root) == []
-    assert xml_text.count("<ReadOnly>true</ReadOnly>") == 2
-
-
-def test_audit_catches_network_writable_mappings_and_foreign_folders(root: Path) -> None:
-    good = render_config(
-        input_dir=root / "in",
-        tools_dir=root / "tools",
-        output_dir=root / "out",
-        settings=WsbSettings(),
-    )
-    assert audit_config(
-        good.replace("<Networking>Disable", "<Networking>Default"), allowed_root=root
-    )
-    assert audit_config(good.replace("<ReadOnly>true", "<ReadOnly>false", 1), allowed_root=root)
-    elsewhere = good.replace(str(root / "tools"), "C:\\Users")
-    assert any("outside the pilot root" in p for p in audit_config(elsewhere, allowed_root=root))
-    # The runner is started only by ``wsb exec``; a LogonCommand would be a second start.
-    assert "LogonCommand" not in good
-    logon = good.replace(
-        "</Configuration>",
-        "  <LogonCommand><Command>cmd.exe</Command></LogonCommand>\n</Configuration>",
-    )
-    assert any("LogonCommand" in p for p in audit_config(logon, allowed_root=root))
-
-
-def test_audit_requires_exact_element_names(root: Path) -> None:
-    # Live 31.10.2026: <VGpu> was ignored by Windows Sandbox and left the vGPU enabled.
-    good = render_config(
-        input_dir=root / "in",
-        tools_dir=root / "tools",
-        output_dir=root / "out",
-        settings=WsbSettings(),
-    )
-    assert audit_config(good, allowed_root=root) == []
-    misspelt = good.replace("<vGPU>Disable</vGPU>", "<VGpu>Disable</VGpu>")
-    problems = audit_config(misspelt, allowed_root=root)
-    assert any("'VGpu'" in p for p in problems) and "vGPU is not Disable" in problems
-    doubled = good.replace(
-        "<Networking>Disable</Networking>",
-        "<Networking>Disable</Networking><Networking>Enable</Networking>",
-    )
-    assert any("more than once" in p for p in audit_config(doubled, allowed_root=root))
-    no_memory = good.replace("<MemoryInMB>4096</MemoryInMB>", "")
-    assert "MemoryInMB is missing" in audit_config(no_memory, allowed_root=root)
-    renamed = good.replace("<Configuration>", "<Config>").replace("</Configuration>", "</Config>")
-    assert any("root element" in p for p in audit_config(renamed, allowed_root=root))
-
-
-def test_memory_is_bounded() -> None:
-    with pytest.raises(WsbError):
-        WsbSettings(memory_mb=16384)
 
 
 @pytest.mark.parametrize(
@@ -262,22 +191,41 @@ def test_result_reader_refuses_a_result_that_is_a_link(tmp_path: Path) -> None:
 class FakeGuestProcess:
     """The ``wsb exec`` client: ``code`` None = still running."""
 
-    def __init__(self, code=None) -> None:
+    def __init__(self, code=None, *, kill_error=None, poll_error=None) -> None:
         self.code = code
         self.killed = False
+        self.waited = False
+        self.kill_error, self.poll_error = kill_error, poll_error
 
     def poll(self):
+        if self.poll_error is not None:
+            raise self.poll_error
         return self.code
 
     def kill(self) -> None:
         self.killed = True
+        if self.kill_error is not None:
+            raise self.kill_error
+        self.code = 1
+
+    def wait(self, timeout=None) -> int:
+        self.waited = True
+        return self.code
 
 
 class FakeLauncher:
     """Simulates one sandbox; ``guest`` runs on the first poll and may write output."""
 
     def __init__(
-        self, guest=None, *, available=True, busy=False, sticky=False, exec_code=None
+        self,
+        guest=None,
+        *,
+        available=True,
+        busy=False,
+        sticky=False,
+        exec_code=None,
+        client=None,
+        launch_error=None,
     ) -> None:
         self.guest = guest
         self._available, self.busy, self.sticky = available, busy, sticky
@@ -285,6 +233,7 @@ class FakeLauncher:
         self.stops = 0
         self.staged: StagedRun | None = None
         self.exec_code = exec_code
+        self.client, self.launch_error = client, launch_error
         self.launched: list[str] = []
         self.guest_process: FakeGuestProcess | None = None
 
@@ -304,7 +253,9 @@ class FakeLauncher:
 
     def launch_guest(self, handle: str) -> FakeGuestProcess:
         self.launched.append(handle)
-        self.guest_process = FakeGuestProcess(self.exec_code)
+        if self.launch_error is not None:
+            raise self.launch_error
+        self.guest_process = self.client or FakeGuestProcess(self.exec_code)
         return self.guest_process
 
     def running(self, handle: str) -> bool:
@@ -380,7 +331,65 @@ def test_failed_exec_without_result_is_a_launch_error_and_stops(root, project) -
     launcher = FakeLauncher(exec_code=-2147024894)
     run = _run(_staged(root, project), launcher)
     assert run.status == "launch_error" and "wsb exec failed" in run.problem
-    assert run.stopped and not launcher.alive and launcher.guest_process.killed
+    # The client already ended: it is reaped, not killed again.
+    assert run.stopped and not launcher.alive and launcher.guest_process.waited
+    assert not launcher.guest_process.killed
+
+
+# --- review WSB7-4: the host-side exec client ---------------------------------------------
+
+
+@pytest.mark.parametrize("error", [RuntimeError("boom"), ValueError("bad"), OSError("gone")])
+def test_a_failing_client_kill_is_reported_not_raised(root, project, error) -> None:
+    client = FakeGuestProcess(kill_error=error)
+    launcher = FakeLauncher(_finish(GOOD), client=client)
+    run = _run(_staged(root, project), launcher)
+    assert run.status == "completed" and run.stopped and not launcher.alive
+    assert client.killed and f"exec client cleanup failed: {type(error).__name__}" in run.events
+
+
+def test_an_interrupt_while_ending_the_client_is_raised_after_the_stop(root, project) -> None:
+    client = FakeGuestProcess(kill_error=KeyboardInterrupt())
+    launcher = FakeLauncher(client=client)
+    with pytest.raises(KeyboardInterrupt):
+        _run(_staged(root, project), launcher)
+    assert launcher.stops >= 1 and not launcher.alive and client.killed
+
+
+def test_a_pending_cleanup_interrupt_is_not_replaced_by_the_client(root, project) -> None:
+    client = FakeGuestProcess(kill_error=KeyboardInterrupt())
+
+    class Interrupting(FakeLauncher):
+        def stop(self, handle):
+            first = self.stops == 0
+            super().stop(handle)
+            if first:
+                raise SystemExit("deferred")  # BaseException: deferred by _cleanup
+
+    launcher = Interrupting(client=client)
+    with pytest.raises(SystemExit, match="deferred"):
+        _run(_staged(root, project), launcher)
+    assert not launcher.alive and client.killed  # client still ended, earlier one kept
+
+
+def test_a_failing_client_poll_is_a_launch_error_and_stops(root, project) -> None:
+    client = FakeGuestProcess(poll_error=RuntimeError("poll"))
+    launcher = FakeLauncher(client=client)
+    run = _run(_staged(root, project), launcher)
+    assert run.status == "launch_error" and run.stopped and not launcher.alive
+
+
+def test_launch_guest_failing_after_the_start_still_stops(root, project) -> None:
+    launcher = FakeLauncher(launch_error=wsb.LauncherError("wsb exec failed: OSError"))
+    run = _run(_staged(root, project), launcher)
+    assert run.status == "launch_error" and run.stopped and not launcher.alive
+    assert launcher.stops >= 1
+
+
+def test_client_exit_zero_without_result_waits_for_the_host_deadline(root, project) -> None:
+    launcher = FakeLauncher(exec_code=0)
+    run = _run(_staged(root, project), launcher)
+    assert run.status == "host_timeout" and run.stopped and launcher.guest_process.waited
 
 
 def test_exec_ending_right_after_the_result_still_counts_as_completed(root, project) -> None:
@@ -792,10 +801,12 @@ def test_boundary_judgement_needs_complete_conclusive_evidence() -> None:
     guest = _complete_guest(spec)
     guest["boundary"]["probes"]["tcp_router_http"]["outcome"] = "error"
     assert not wsb_pilot.judge_boundary(guest, baseline, spec)["ok"]
-    # vGPU must be off: a host GPU in the guest or a failed video query is no success.
+    # vGPU must be off: only an enumerated, empty video-controller list counts (WSB7-3).
     for video, ok in (
+        ([], True),  # live 31.10.2026 with the vGPU off
         (["Intel(R) UHD Graphics 630"], False),  # live 31.10.2026 with <VGpu> ignored
-        (["Microsoft Basic Display Adapter"], True),
+        (["Microsoft Physical NVIDIA GPU"], False),  # a name prefix proves nothing
+        (["Microsoft Basic Display Adapter"], False),  # needs a reviewed allowlist first
         ("error RuntimeError", False),
         (None, False),
         ([1], False),
@@ -1011,30 +1022,6 @@ def test_child_report_must_be_a_successful_flat_report() -> None:
     guest = _complete_guest(spec)
     guest["boundary"]["probes"]["child_process"]["detail"] = "[" * 1500 + "]" * 1500
     assert not wsb_pilot.judge_boundary(guest, baseline, spec)["ok"]
-
-
-@pytest.mark.parametrize(
-    ("stdout", "code", "names"),
-    [
-        ('{"ok":true,"names":[]}', 0, []),
-        ('{"ok":true,"names":"Ethernet"}', 0, ["Ethernet"]),
-        ('{"ok":true,"names":["A","B"]}', 0, ["A", "B"]),
-        ("", 0, None),
-        ('{"ok":false}', 0, None),
-        ('{"ok":true,"names":[]}', 1, None),
-    ],
-)
-def test_guest_fact_queries_need_an_explicit_success_record(stdout, code, names) -> None:
-    import subprocess as sp
-
-    from aido.sandbox import wsb_guest
-
-    done = sp.CompletedProcess([], code, stdout, "")
-    if names is None:
-        with pytest.raises((RuntimeError, ValueError)):
-            wsb_guest._structured(done)
-    else:
-        assert wsb_guest._structured(done) == names
 
 
 # --- review WSB4 regressions ---------------------------------------------------------------

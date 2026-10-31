@@ -71,6 +71,9 @@ DRIVE_FIXED = 3
 DRIVE_REMOTE = 4
 
 
+APPROVED_MEMORY_MB = 4096
+
+
 class WsbError(RuntimeError):
     """Configuration or staging refused; nothing was started."""
 
@@ -89,8 +92,9 @@ class WsbSettings:
     stage_file_limit: int = 5000  # files and folders together
 
     def __post_init__(self) -> None:
-        if not 2048 <= self.memory_mb <= 8192:
-            raise WsbError("memory_mb must be between 2048 and 8192")
+        # The user approved 4 GB; any other size needs a separate, explicit approval (WSB7-2).
+        if type(self.memory_mb) is not int or self.memory_mb != APPROVED_MEMORY_MB:
+            raise WsbError(f"memory_mb must be {APPROVED_MEMORY_MB} (approved size)")
 
 
 # --- paths ---------------------------------------------------------------------------------
@@ -310,45 +314,133 @@ REQUIRED_SETTINGS = {
 }
 
 
-def audit_config(xml_text: str, *, allowed_root: Path) -> list[str]:
+MAPPING_FIELDS = ("HostFolder", "SandboxFolder", "ReadOnly")
+
+
+def _same_path(text: str, expected: Path) -> bool:
+    return os.path.normcase(os.path.abspath(text)) == os.path.normcase(os.path.abspath(expected))
+
+
+def audit_config(
+    xml_text: str,
+    *,
+    allowed_root: Path,
+    input_dir: Path,
+    tools_dir: Path,
+    output_dir: Path,
+) -> list[str]:
     """Independent re-check of a rendered configuration; returns the problems found.
 
-    Containment is checked lexically and on disk: no existing component of a mapped path
-    may be a link or junction."""
+    The whole tree is validated against the one approved shape (WSB7-1/2): root
+    ``Configuration`` with exactly the setting elements, ``MemoryInMB`` = 4096 and one
+    ``MappedFolders`` holding exactly the three expected (host, guest, read-only) tuples of
+    this run - input and tools read-only, the run's empty output folder writable. No
+    attributes, no unexpected or nested elements, no stray text. Containment is also checked
+    on disk: no existing component of a mapped path may be a link or junction."""
     import xml.etree.ElementTree as ET  # noqa: N817 - own generated XML, no external input
 
-    problems = []
-    root = ET.fromstring(xml_text)  # noqa: S314 - our own rendered XML, not external
+    try:
+        root = ET.fromstring(xml_text)  # noqa: S314 - our own rendered XML, not external
+    except ET.ParseError as exc:
+        return [f"configuration is not well-formed XML: {exc}"]
+    problems: list[str] = []
+
+    def blank(text: str | None) -> bool:
+        return text is None or not text.strip()
+
+    def plain(element: ET.Element, where: str) -> None:
+        if element.attrib:
+            problems.append(f"{where} has attributes")
+        if not blank(element.tail):
+            problems.append(f"{where} is followed by text")
+
+    def leaf(element: ET.Element, where: str) -> str:
+        plain(element, where)
+        if len(element):
+            problems.append(f"{where} must not contain elements")
+        return element.text or ""
+
+    def single_children(parent: ET.Element, wanted: Iterable[str], where: str) -> dict:
+        found: dict[str, ET.Element] = {}
+        for child in parent:
+            if child.tag not in wanted:
+                problems.append(f"unknown or misspelt element {child.tag!r} in {where}")
+            elif child.tag in found:
+                problems.append(f"element {child.tag!r} appears more than once in {where}")
+            else:
+                found[child.tag] = child
+        for name in wanted:
+            if name not in found:
+                problems.append(f"element {name!r} is missing in {where}")
+        return found
+
     if root.tag != "Configuration":
         problems.append(f"root element is {root.tag!r}, not 'Configuration'")
-    names = [child.tag for child in root]
-    allowed = {*REQUIRED_SETTINGS, "MemoryInMB", "MappedFolders"}
-    for name in sorted(set(names) - allowed):
-        problems.append(f"unknown or misspelt element {name!r}")
-    for name in sorted(n for n in set(names) if names.count(n) > 1):
-        problems.append(f"element {name!r} appears more than once")
+    if root.attrib:
+        problems.append("Configuration has attributes")
+    if not blank(root.text):
+        problems.append("Configuration contains text")
+    top = single_children(
+        root, [*REQUIRED_SETTINGS, "MemoryInMB", "MappedFolders"], "Configuration"
+    )
     for name, value in REQUIRED_SETTINGS.items():
-        if (root.findtext(name) or "").strip() != value:
+        if name in top and leaf(top[name], name) != value:
             problems.append(f"{name} is not {value}")
-    if not (root.findtext("MemoryInMB") or "").strip().isdigit():
-        problems.append("MemoryInMB is missing")
-    writable = []
-    mapped_count = 0
-    for mapped in root.iter("MappedFolder"):
-        mapped_count += 1
-        host = Path(os.path.abspath(mapped.findtext("HostFolder") or ""))
-        if not _inside(host, allowed_root) or host == allowed_root:
+    if "MemoryInMB" in top and leaf(top["MemoryInMB"], "MemoryInMB") != str(APPROVED_MEMORY_MB):
+        problems.append(f"MemoryInMB is not {APPROVED_MEMORY_MB}")
+    expected = [
+        (input_dir, GUEST_IN, "true"),
+        (tools_dir, GUEST_TOOLS, "true"),
+        (output_dir, GUEST_OUT, "false"),
+    ]
+    if "MappedFolders" in top:
+        folders = top["MappedFolders"]
+        plain(folders, "MappedFolders")
+        if not blank(folders.text):
+            problems.append("MappedFolders contains text")
+        mappings = []
+        for mapped in folders:
+            if mapped.tag != "MappedFolder":
+                problems.append(f"unknown or misspelt element {mapped.tag!r} in MappedFolders")
+                continue
+            plain(mapped, "MappedFolder")
+            if not blank(mapped.text):
+                problems.append("MappedFolder contains text")
+            fields = single_children(mapped, MAPPING_FIELDS, "MappedFolder")
+            if len(fields) == len(MAPPING_FIELDS):
+                mappings.append(tuple(leaf(fields[f], f) for f in MAPPING_FIELDS))
+        if len(mappings) != len(expected) or len(folders) != len(expected):
+            problems.append(f"expected exactly three mapped folders, found {len(folders)}")
+        for (host, guest, read_only), (want_host, want_guest, want_ro) in zip(
+            mappings, expected, strict=False
+        ):
+            if not (_same_path(host, want_host) and guest == want_guest and read_only == want_ro):
+                problems.append(
+                    f"mapping {host!r} -> {guest!r} (ReadOnly={read_only!r}) is not the "
+                    f"expected {str(want_host)!r} -> {want_guest!r} (ReadOnly={want_ro!r})"
+                )
+    for want_host, _, _ in expected:
+        host = Path(os.path.abspath(want_host))
+        if not _inside(host, allowed_root) or host == Path(os.path.abspath(allowed_root)):
             problems.append(f"mapped folder outside the pilot root: {host}")
         try:
             check_chain(host)
         except WsbError as exc:
             problems.append(str(exc))
-        if (mapped.findtext("ReadOnly") or "").strip().lower() != "true":
-            writable.append(host)
-    if mapped_count != 3:
-        problems.append(f"expected three mapped folders, found {mapped_count}")
-    if len(writable) != 1:
-        problems.append(f"expected exactly one writable mapping, found {len(writable)}")
+    run_dir = Path(os.path.abspath(output_dir)).parent
+    if not (
+        _same_path(str(run_dir), Path(os.path.abspath(input_dir)).parent)
+        and _same_path(str(run_dir.parent), Path(allowed_root) / "runs")
+    ):
+        problems.append("input and output are not the folders of one run below runs/")
+    if _same_path(str(input_dir), output_dir) or _same_path(str(tools_dir), output_dir):
+        problems.append("the writable output folder is also mapped read-only")
+    try:
+        with os.scandir(output_dir) as items:
+            if any(True for _ in items):
+                problems.append("the writable output folder is not empty")
+    except OSError as exc:
+        problems.append(f"output folder not readable: {type(exc).__name__}")
     return problems  # a LogonCommand is an unknown element: the runner starts via wsb exec
 
 
@@ -423,7 +515,13 @@ def stage_run(
     xml_text = render_config(
         input_dir=input_dir, tools_dir=tools_dir, output_dir=output_dir, settings=settings
     )
-    problems = audit_config(xml_text, allowed_root=root)
+    problems = audit_config(
+        xml_text,
+        allowed_root=root,
+        input_dir=input_dir,
+        tools_dir=tools_dir,
+        output_dir=output_dir,
+    )
     if problems:
         raise WsbError("generated configuration failed its audit: " + "; ".join(problems))
     config_path = run_dir / "sandbox.wsb"
@@ -436,7 +534,13 @@ def stage_run(
 
 def recheck_staged(staged: StagedRun) -> None:
     """Right before the launch: chains, trees and the configuration audit once more."""
-    problems = audit_config(staged.config_xml, allowed_root=staged.root)
+    problems = audit_config(
+        staged.config_xml,
+        allowed_root=staged.root,
+        input_dir=staged.input_dir,
+        tools_dir=staged.tools_dir,
+        output_dir=staged.output_dir,
+    )
     if problems:
         raise WsbError("configuration audit failed before launch: " + "; ".join(problems))
     for tree in (staged.input_dir, staged.tools_dir):
@@ -589,6 +693,7 @@ class GuestProcess(Protocol):
 
     def poll(self) -> int | None: ...
     def kill(self) -> None: ...
+    def wait(self, timeout: float | None = None) -> int: ...
 
 
 class Launcher(Protocol):
@@ -920,9 +1025,9 @@ def run_staged(
                 known.add(handle)
             pending = _cleanup(launcher, before, known, handle, settings, clock, sleep, run)
             if guest_process is not None:
-                # Host-side client only; the sandbox itself was stopped above.
-                with contextlib.suppress(OSError):
-                    guest_process.kill()
+                # Host-side client only; the sandbox itself was stopped above (WSB7-4).
+                client_pending = _end_client(guest_process, run)  # always runs
+                pending = pending or client_pending
             run.seconds = round(clock() - started, 1)
             if pending is not None:
                 raise pending
@@ -970,6 +1075,25 @@ def _cleanup(
             pending = pending or exc
             run.events.append(f"interrupted during cleanup: {type(exc).__name__}")
     return pending
+
+
+CLIENT_WAIT = 10.0  # seconds to reap the ``wsb exec`` client after the kill
+
+
+def _end_client(process: GuestProcess, run: SandboxRun) -> BaseException | None:
+    """Best effort, bounded: kill and reap the host-side ``wsb exec`` client. Failures are
+    recorded, never raised; an interrupt is returned so the caller re-raises it only after
+    the already finished cleanup, without replacing an earlier pending one (WSB7-4)."""
+    try:
+        if process.poll() is None:
+            process.kill()
+        process.wait(timeout=CLIENT_WAIT)
+    except Exception as exc:  # noqa: BLE001 - the VM is stopped; only report the client
+        run.events.append(f"exec client cleanup failed: {type(exc).__name__}")
+    except BaseException as exc:  # noqa: BLE001 - deferred to the caller
+        run.events.append(f"interrupted during exec client cleanup: {type(exc).__name__}")
+        return exc
+    return None
 
 
 def _grace(
