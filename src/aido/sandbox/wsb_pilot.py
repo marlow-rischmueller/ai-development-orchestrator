@@ -398,6 +398,12 @@ def judge_boundary(guest: dict | None, baseline: dict[str, str], spec: dict) -> 
     unproven = sorted(n for n in mandatory_baseline(spec) if baseline.get(n) != "allowed")
     adapters, memory = facts.get("adapters"), facts.get("memory_mb")
     memory_ok = type(memory) is int and 3000 <= memory <= 4400
+    # vGPU off: no paravirtualised host GPU (live 31.10.2026: with the vGPU on, the guest
+    # listed "Intel(R) UHD Graphics 630"; with it off, no video controller at all).
+    video = facts.get("video")
+    video_ok = isinstance(video, list) and all(
+        isinstance(v, str) and v.startswith("Microsoft ") for v in video
+    )
     ok = (
         not missing
         and not not_blocked
@@ -405,6 +411,7 @@ def judge_boundary(guest: dict | None, baseline: dict[str, str], spec: dict) -> 
         and not unproven
         and adapters == []
         and memory_ok
+        and video_ok
     )
     return {
         "ok": ok,
@@ -415,7 +422,8 @@ def judge_boundary(guest: dict | None, baseline: dict[str, str], spec: dict) -> 
         "baseline_not_conclusive": unproven,
         "adapters": adapters,
         "memory_mb": memory,
-        "video": facts.get("video"),
+        "video": video,
+        "video_ok": video_ok,
         "drives": facts.get("drives"),
         "user": facts.get("user"),
         "inconclusive_on_host_too": sorted(n for n, v in baseline.items() if v != "allowed"),

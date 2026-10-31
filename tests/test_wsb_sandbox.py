@@ -792,6 +792,17 @@ def test_boundary_judgement_needs_complete_conclusive_evidence() -> None:
     guest = _complete_guest(spec)
     guest["boundary"]["probes"]["tcp_router_http"]["outcome"] = "error"
     assert not wsb_pilot.judge_boundary(guest, baseline, spec)["ok"]
+    # vGPU must be off: a host GPU in the guest or a failed video query is no success.
+    for video, ok in (
+        (["Intel(R) UHD Graphics 630"], False),  # live 31.10.2026 with <VGpu> ignored
+        (["Microsoft Basic Display Adapter"], True),
+        ("error RuntimeError", False),
+        (None, False),
+        ([1], False),
+    ):
+        guest = _complete_guest(spec)
+        guest["boundary"]["facts"]["video"] = video
+        assert wsb_pilot.judge_boundary(guest, baseline, spec)["ok"] is ok, video
 
 
 def test_canaries_never_overwrite_and_remove_only_their_own(root, monkeypatch, tmp_path):
