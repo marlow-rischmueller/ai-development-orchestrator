@@ -1,9 +1,10 @@
 """Runs *inside* Windows Sandbox: copy the case, probe the boundary, run pytest, report.
 
 Standard library only; it is copied into the read-only input folder of each run and started
-by the ``LogonCommand`` of the generated ``.wsb`` file. Everything it writes goes to the one
-writable mapped folder (``OUT``). The host treats that folder as untrusted: test code runs
-under the same guest account and could overwrite the result (see docs/WINDOWS_SANDBOX_PILOT.md).
+by the host with ``wsb exec ... -r System`` (guest account SYSTEM). Everything it writes goes
+to the one writable mapped folder (``OUT``). The host treats that folder as untrusted: test
+code runs under the same guest account and could overwrite the result (see
+docs/WINDOWS_SANDBOX_PILOT.md).
 Must not import ``aido`` - the package is not available in the guest.
 """
 
