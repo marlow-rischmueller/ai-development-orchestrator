@@ -781,6 +781,56 @@ def _complete_guest(spec: dict) -> dict:
     return {"boundary": {"probes": probes, "facts": facts}}
 
 
+VGPU_ON_ANSWERS = [  # simulated guest PowerShell answers of Win32_VideoController
+    '{"ok":true,"count":1,"names":["Intel(R) UHD Graphics 630"]}',  # live with <VGpu> ignored
+    '{"ok":true,"count":1,"names":["NVIDIA GeForce RTX 4090"]}',
+    '{"ok":true,"count":1,"names":["AMD Radeon(TM) Graphics"]}',
+    '{"ok":true,"count":1,"names":["Microsoft Physical GPU"]}',
+    '{"ok":true,"count":2,"names":["Microsoft Basic Display Adapter","Intel(R) Iris(R) Xe"]}',
+    '{"ok":true,"count":1,"names":[""]}',
+]
+INCONCLUSIVE_VIDEO_ANSWERS = [
+    '{"ok":true}',
+    '{"ok":true,"count":0,"names":null}',
+    '{"ok":true,"count":0}',
+    '{"ok":true,"count":1,"names":[]}',
+    '{"ok":true,"count":0,"names":["Intel(R) UHD Graphics 630"]}',
+    '{"ok":true,"count":1,"names":"Intel(R) UHD Graphics 630"}',
+    "",
+]
+
+
+@pytest.mark.parametrize("stdout", VGPU_ON_ANSWERS + INCONCLUSIVE_VIDEO_ANSWERS)
+def test_a_detected_or_unclear_vgpu_always_fails_the_boundary(monkeypatch, stdout) -> None:
+    """Simulated vGPU answers through the guest query, its parser and the host judgement.
+
+    This does NOT replace a live run with the vGPU switched on (not approved, 01.11.2026);
+    it shows that any reported or unclear video controller fails the pilot."""
+    import subprocess as sp
+
+    from aido.sandbox import wsb_guest, wsb_pilot
+
+    calls = []
+
+    def fake_run(argv, **kwargs):
+        calls.append(argv)
+        return sp.CompletedProcess(argv, 0, stdout, "")
+
+    monkeypatch.setattr(wsb_guest.subprocess, "run", fake_run)
+    try:
+        video = wsb_guest._video()
+    except Exception as exc:  # noqa: BLE001 - what the guest records for a failed fact
+        video = f"error {type(exc).__name__}"
+    assert "Win32_VideoController" in calls[0][-1] and "$names.Count" in calls[0][-1]
+    spec = wsb_pilot.probe_spec("t" * 32, [Path("C:/a"), Path("C:/b")], None)
+    baseline = dict.fromkeys(wsb_pilot.mandatory_baseline(spec), "allowed")
+    guest = _complete_guest(spec)
+    assert wsb_pilot.judge_boundary(guest, baseline, spec)["ok"]  # control: vGPU off
+    guest["boundary"]["facts"]["video"] = video
+    verdict = wsb_pilot.judge_boundary(guest, baseline, spec)
+    assert verdict["ok"] is False and verdict["video_ok"] is False
+
+
 def test_boundary_judgement_needs_complete_conclusive_evidence() -> None:
     from aido.sandbox import wsb_pilot
 
