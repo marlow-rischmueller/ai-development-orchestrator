@@ -1,0 +1,118 @@
+[
+  {
+    "argv": [
+      "list",
+      "--raw"
+    ],
+    "rc": 0,
+    "stdout": "{\n  \"WindowsSandboxEnvironments\": []\n}\n",
+    "stderr": "",
+    "seconds": 0.8
+  },
+  {
+    "argv": [
+      "start",
+      "--config",
+      "<config>"
+    ],
+    "rc": 0,
+    "stdout": "Windows-Sandbox Umgebung wurde erfolgreich gestartet:\nId: 9f43f8f6-ff0b-4c00-8f2a-abe96219dc04\n",
+    "stderr": "",
+    "seconds": 1.5
+  },
+  {
+    "argv": [
+      "list",
+      "--raw"
+    ],
+    "rc": 0,
+    "stdout": "{\n  \"WindowsSandboxEnvironments\": [\n    {\n      \"Id\": \"9f43f8f6-ff0b-4c00-8f2a-abe96219dc04\"\n    }\n  ]\n}\n",
+    "stderr": "",
+    "seconds": 0.5
+  },
+  {
+    "argv": [
+      "list"
+    ],
+    "rc": 0,
+    "stdout": "9f43f8f6-ff0b-4c00-8f2a-abe96219dc04\n",
+    "stderr": "",
+    "seconds": 0.4
+  },
+  {
+    "argv": [
+      "exec",
+      "--id",
+      "9f43f8f6-ff0b-4c00-8f2a-abe96219dc04",
+      "-c",
+      "cmd.exe /c ping -n 16 127.0.0.1 >nul & whoami>C:\\aido\\out\\exec.txt",
+      "-r",
+      "System"
+    ],
+    "rc": 0,
+    "stdout": "Prozess beendet mit Code: 0\n",
+    "stderr": "",
+    "seconds": 15.8
+  },
+  {
+    "argv": [
+      "exec",
+      "--id",
+      "9f43f8f6-ff0b-4c00-8f2a-abe96219dc04",
+      "-c",
+      "cmd.exe /c exit 7",
+      "-r",
+      "System"
+    ],
+    "rc": 0,
+    "stdout": "Prozess beendet mit Code: 7\n",
+    "stderr": "",
+    "seconds": 0.4
+  },
+  {
+    "argv": [
+      "exec",
+      "--id",
+      "9f43f8f6-ff0b-4c00-8f2a-abe96219dc04",
+      "-c",
+      "C:\\does\\not\\exist.exe",
+      "-r",
+      "System"
+    ],
+    "rc": 2147942402,
+    "stdout": "",
+    "stderr": "Fehler beim Starten des Prozesses in Windows-Sandbox Umgebung:\nDas System kann die angegebene Datei nicht finden. (0x80070002)\n",
+    "seconds": 0.4
+  },
+  {
+    "argv": [
+      "list",
+      "--raw"
+    ],
+    "rc": 0,
+    "stdout": "{\n  \"WindowsSandboxEnvironments\": [\n    {\n      \"Id\": \"9f43f8f6-ff0b-4c00-8f2a-abe96219dc04\"\n    }\n  ]\n}\n",
+    "stderr": "",
+    "seconds": 0.4
+  },
+  {
+    "argv": [
+      "stop",
+      "--id",
+      "9f43f8f6-ff0b-4c00-8f2a-abe96219dc04"
+    ],
+    "rc": 0,
+    "stdout": "",
+    "stderr": "",
+    "seconds": 0.7
+  },
+  {
+    "argv": [
+      "list",
+      "--raw"
+    ],
+    "rc": 0,
+    "stdout": "{\n  \"WindowsSandboxEnvironments\": []\n}\n",
+    "stderr": "",
+    "seconds": 0.4
+  }
+]

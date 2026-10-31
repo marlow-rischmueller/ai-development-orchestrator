@@ -1,10 +1,14 @@
-# Windows-Sandbox-Pilot (Stand 30.10.2026)
+# Windows-Sandbox-Pilot (Stand 31.10.2026)
 
-**Status:** Backend, Gast-Runner, Pilot-Treiber und Offline-Werkzeugordner sind gebaut und
-offline getestet. **Windows Sandbox ist auf diesem Rechner nicht installiert**; die
-Live-Prüfungen in der Sandbox stehen deshalb aus und warten auf die Aktivierung durch den
-Nutzer (Administrator + Neustart, §6). Es wurde **kein** Modellcode ausgeführt; die
-24 gespeicherten Worker-Antworten bleiben unangetastet.
+**Status 31.10.2026:** Windows Sandbox aktiviert (Store-App 0.8.107.0 mit `wsb.exe`).
+**Live-Pilot mit allen 8 synthetischen Fällen sowie Abbruch/Strg+C bestanden** auf `0ba4b53`,
+nach drei live gefundenen Korrekturen (vGPU-Schreibweise, Runner-Start per `wsb exec`,
+residenter Broker). Ergebnisse: [Live-Ergebnisse](evidence/wsb-pilot-20261030/LIVE_RESULTS_20261031.md),
+[Sicherheitsbericht](evidence/wsb-pilot-20261030/SECURITY_REPORT_20261031.md). Die
+Korrekturen warten auf das externe ChatGPT-Review WSB7-EXT. Es wurde **kein** Modellcode
+ausgeführt; die 24 gespeicherten Worker-Antworten bleiben unangetastet.
+
+Abschnitte 1 und 4 beschreiben den Stand vor der Aktivierung (30.10.2026).
 
 Nutzerfreigabe vom 30.10.2026: Windows Sandbox als Pilot, nur synthetische Testprojekte,
 4 GB RAM, Netzwerk/vGPU/Zwischenablage aus, keine privaten Ordner, kein AIDO-Datenordner,
@@ -42,11 +46,25 @@ Host (AIDO, normaler Benutzer)                       Windows Sandbox (Wegwerf-VM
 
 ### Konfiguration (`render_config`, zusätzlich unabhängig geprüft durch `audit_config`)
 
-`VGpu=Disable`, `Networking=Disable`, `AudioInput=Disable`, `VideoInput=Disable`,
+`vGPU=Disable`, `Networking=Disable`, `AudioInput=Disable`, `VideoInput=Disable`,
 `ProtectedClient=Enable`, `PrinterRedirection=Disable`, `ClipboardRedirection=Disable`,
 `MemoryInMB=4096` (zulässig 2048–8192). Genau drei Ordner, davon **genau einer
-beschreibbar** (der leere Ergebnisordner des Laufs). `LogonCommand`:
-`C:\aido\tools\python\python.exe -I -X utf8 C:\aido\in\wsb_guest.py`.
+beschreibbar** (der leere Ergebnisordner des Laufs). **Kein** `LogonCommand`.
+`audit_config` akzeptiert nur exakt diese Elementnamen (Groß-/Kleinschreibung zählt), jedes
+genau einmal; Unbekanntes oder Falschgeschriebenes ist ein Fehler.
+
+**Korrekturen aus dem Live-Pilot (31.10.2026),** siehe
+[Live-Ergebnisse](evidence/wsb-pilot-20261030/LIVE_RESULTS_20261031.md):
+
+1. `<VGpu>` (falsche Schreibweise) wurde von Windows Sandbox stillschweigend ignoriert – die
+   vGPU blieb an (Gast sah `Intel(R) UHD Graphics 630`). Jetzt `<vGPU>`; die Grenzprüfung
+   verlangt zusätzlich eine erfolgreiche Grafikabfrage ohne Hardware-Adapter.
+2. `LogonCommand` läuft unter `wsb start` ohne `wsb connect` nie. Der Runner wird nach dem
+   bestätigten Start per `wsb exec --id <eigene Id> -c "C:\aido\tools\python\python.exe -I -X
+   utf8 C:\aido\in\wsb_guest.py" -r System` gestartet (Gastkonto SYSTEM, kein Fenster, keine
+   RDP-Sitzung). Startfehler von `exec` ohne `done` = `launch_error` mit Stopp.
+3. `WindowsSandboxServer.exe` (Broker der Store-App 0.8.107.0) wird von jedem `wsb`-Aufruf
+   gestartet und bleibt resident; er zählt nicht mehr als „laufende Sandbox“.
 
 ### Schutzregeln im Code
 
@@ -149,20 +167,24 @@ dem Host, um zu zeigen, dass sie ein Leck erkennen würde):
    unter einem zweiten, eingeschränkten Gastkonto ohne Schreibrecht auf `C:\aido\out`
    und ohne Lesezugriff auf ein Lauf-Geheimnis; oder Rückgabe über einen Kanal, den nur der
    Runner bedienen kann (Hyper-V-VM: PowerShell Direct).
-2. **Gastkonto ist Administrator im Gast** (`WDAGUtilityAccount`). Die Grenze ist die VM;
-   Schreibschutz der Freigaben setzt der Host durch. Kernel-/Hypervisor-Lücken bleiben
+2. **Runner und Testcode laufen im Gast als SYSTEM** (`wsb exec -r System`, live
+   bestätigt). Die Grenze ist die VM; Schreibschutz der Freigaben setzt der Host durch. Kernel-/Hypervisor-Lücken bleiben
    Restrisiko.
 3. **Beschreibbarer Ordner:** zwischen zwei Prüfintervallen (2 s) kann der Gast mehr als
    das Limit schreiben, bevor gestoppt wird (Plattenfüllung begrenzt, nicht verhindert).
    Keine Kontingente ohne Administratorrechte.
-4. **Zwischenablage** wird nur per Konfiguration abgeschaltet; ein aktiver Test würde die
+4. **Zwischenablage** wird per Konfiguration abgeschaltet; zusätzlich baut der Pilot nie
+   eine RDP-Sitzung auf (`wsb connect` wird nicht verwendet), über die Zwischenablage,
+   Drucker oder Audio umgeleitet werden könnten. Ein aktiver Test würde die
    Host-Zwischenablage verändern und ist deshalb nicht vorgesehen.
-5. **vGPU aus** wird per Konfiguration gesetzt; im Gast wird nur der Adaptername
-   protokolliert.
+5. **vGPU aus** wird per Konfiguration gesetzt und seit 31.10.2026 als Grenzbedingung
+   geprüft (erfolgreiche Grafikabfrage, kein Hardware-Adapter; live: keine Grafikkarte).
 6. **Nur eine Sandbox gleichzeitig**, Start je Lauf (Sekunden bis ~1 min, noch nicht
    gemessen). Für 24 Antworten ist das tragbar, für Parallelbetrieb nicht.
-7. `wsb.exe`-Ausgabeformat (`list`, `start` mit Id) und `LogonCommand`-Verhalten unter
-   `wsb start` sind noch nicht am echten System geprüft. Weicht das Format ab, startet der
+7. `wsb.exe`-Ausgabeformat live geprüft (App 0.8.107.0, 31.10.2026): `wsb list` = eine Id
+   je Zeile, leer ohne Sandbox; `wsb start` = „…erfolgreich gestartet:“ + `Id: <guid>`;
+   `wsb exec` blockiert bis zum Ende des Gastprozesses und liefert nur bei Startfehlern einen
+   Exitcode ≠ 0. Weicht das Format nach einem App-Update ab, startet der
    Pilot nicht bzw. stoppt nur neu erschienene Ids – er fällt nicht auf andere Wege zurück.
    `wsb list` wird streng gelesen (leer = keine Sandbox, sonst je Zeile **nur** eine Id, ohne
    weiteren Text);
@@ -201,6 +223,11 @@ Enable-WindowsOptionalFeature -Online -FeatureName Containers-DisposableClientVM
 Das aktiviert ausschließlich das Windows-Feature „Windows-Sandbox“ (nutzt den bereits
 aktiven Hypervisor). Es schwächt keine Sicherheitseinstellung; Rückweg:
 `Disable-WindowsOptionalFeature -Online -FeatureName Containers-DisposableClientVM` + Neustart.
+
+`wsb.exe` kommt nicht mit dem Feature, sondern mit der neueren Store-App „Windows Sandbox“:
+Windows Sandbox **einmal aus dem Startmenü öffnen**, das automatische Update abwarten, die
+dabei startende Standard-Sandbox (Netzwerk an!) ungenutzt schließen. Werkzeugordner nie mit
+Bytecode-Schreibrecht selbst testen (sonst `tools_changed`; `-B` verwenden).
 
 Danach in einer neuen Sitzung (keine weiteren Freigaben nötig, nur synthetische Fälle):
 

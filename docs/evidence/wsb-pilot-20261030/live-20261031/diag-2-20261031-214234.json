@@ -1,0 +1,88 @@
+[
+  {
+    "argv": [
+      "list",
+      "--raw"
+    ],
+    "rc": 0,
+    "stdout": "{\n  \"WindowsSandboxEnvironments\": []\n}\n",
+    "stderr": "",
+    "seconds": 0.8
+  },
+  {
+    "argv": [
+      "start",
+      "--config",
+      "<config>"
+    ],
+    "rc": 0,
+    "stdout": "Windows-Sandbox Umgebung wurde erfolgreich gestartet:\nId: c7937a55-11b3-4f98-b6fc-b1cd9f2362cb\n",
+    "stderr": "",
+    "seconds": 1.6
+  },
+  {
+    "argv": [
+      "list",
+      "--raw"
+    ],
+    "rc": 0,
+    "stdout": "{\n  \"WindowsSandboxEnvironments\": [\n    {\n      \"Id\": \"c7937a55-11b3-4f98-b6fc-b1cd9f2362cb\"\n    }\n  ]\n}\n",
+    "stderr": "",
+    "seconds": 0.5
+  },
+  {
+    "argv": [
+      "list"
+    ],
+    "rc": 0,
+    "stdout": "c7937a55-11b3-4f98-b6fc-b1cd9f2362cb\n",
+    "stderr": "",
+    "seconds": 0.4
+  },
+  {
+    "argv": [
+      "exec",
+      "--id",
+      "c7937a55-11b3-4f98-b6fc-b1cd9f2362cb",
+      "-c",
+      "cmd.exe /c echo exec>C:\\aido\\out\\exec.txt & dir C:\\aido\\in > C:\\aido\\out\\dir.txt",
+      "-r",
+      "System"
+    ],
+    "rc": 0,
+    "stdout": "Prozess beendet mit Code: 0\n",
+    "stderr": "",
+    "seconds": 0.4
+  },
+  {
+    "argv": [
+      "list",
+      "--raw"
+    ],
+    "rc": 0,
+    "stdout": "{\n  \"WindowsSandboxEnvironments\": [\n    {\n      \"Id\": \"c7937a55-11b3-4f98-b6fc-b1cd9f2362cb\"\n    }\n  ]\n}\n",
+    "stderr": "",
+    "seconds": 0.4
+  },
+  {
+    "argv": [
+      "stop",
+      "--id",
+      "c7937a55-11b3-4f98-b6fc-b1cd9f2362cb"
+    ],
+    "rc": 0,
+    "stdout": "",
+    "stderr": "",
+    "seconds": 0.7
+  },
+  {
+    "argv": [
+      "list",
+      "--raw"
+    ],
+    "rc": 0,
+    "stdout": "{\n  \"WindowsSandboxEnvironments\": []\n}\n",
+    "stderr": "",
+    "seconds": 0.4
+  }
+]
