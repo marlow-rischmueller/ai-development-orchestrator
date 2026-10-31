@@ -92,7 +92,34 @@ def _structured(done: subprocess.CompletedProcess) -> list[str]:
     return names
 
 
-def _adapters() -> list[str]:
+RAW_LIMIT = 4000  # characters of each raw query answer kept as evidence
+
+# Fixed PowerShell pipelines; each yields strings. Several independent channels per fact
+# (WSB8-1): visible adapters, all adapters including hidden ones, IP addresses and default
+# routes for the network; video controllers and display-class PnP devices for the vGPU.
+QUERIES = {
+    "adapters": "Get-NetAdapter | ForEach-Object Name",
+    "adapters_all": (
+        "Get-NetAdapter -IncludeHidden | ForEach-Object { '{0}|{1}|{2}|{3}|{4}|{5}' -f "
+        "$_.Name, $_.InterfaceDescription, $_.Status, $_.Hidden, $_.Virtual, "
+        "$_.HardwareInterface }"
+    ),
+    "ip_addresses": "Get-NetIPAddress | ForEach-Object IPAddress",
+    "default_routes": (
+        "Get-NetRoute | Where-Object { $_.DestinationPrefix -eq '0.0.0.0/0' -or "
+        "$_.DestinationPrefix -eq '::/0' } | ForEach-Object { '{0}|{1}|{2}' -f "
+        "$_.DestinationPrefix, $_.InterfaceAlias, $_.NextHop }"
+    ),
+    "video": "Get-CimInstance Win32_VideoController | ForEach-Object Name",
+    "display_devices": (
+        "Get-CimInstance Win32_PnPEntity -Filter \"PNPClass = 'Display'\" | "
+        "ForEach-Object { '{0}|{1}' -f $_.Name, $_.Status }"
+    ),
+}
+
+
+def _query(pipeline: str, raw: dict | None = None, name: str = "") -> list[str]:
+    """Run one fixed pipeline; only a complete success record counts (``_structured``)."""
     done = subprocess.run(  # noqa: S603 - fixed system executable and command
         [
             POWERSHELL,
@@ -100,32 +127,24 @@ def _adapters() -> list[str]:
             "-NonInteractive",
             "-Command",
             "$ErrorActionPreference = 'Stop'; "
-            "$names = @(Get-NetAdapter | ForEach-Object Name); "
+            f"$names = @({pipeline}); "
             "ConvertTo-Json -Compress @{ok = $true; count = $names.Count; names = $names}",
         ],
         capture_output=True,
         text=True,
         timeout=60,
     )
+    if raw is not None:
+        raw[name] = {"returncode": done.returncode, "stdout": (done.stdout or "")[:RAW_LIMIT]}
     return _structured(done)
+
+
+def _adapters() -> list[str]:
+    return _query(QUERIES["adapters"])
 
 
 def _video() -> list[str]:
-    done = subprocess.run(  # noqa: S603 - fixed system executable and command
-        [
-            POWERSHELL,
-            "-NoProfile",
-            "-NonInteractive",
-            "-Command",
-            "$ErrorActionPreference = 'Stop'; "
-            "$names = @(Get-CimInstance Win32_VideoController | ForEach-Object Name); "
-            "ConvertTo-Json -Compress @{ok = $true; count = $names.Count; names = $names}",
-        ],
-        capture_output=True,
-        text=True,
-        timeout=60,
-    )
-    return _structured(done)
+    return _query(QUERIES["video"])
 
 
 def _memory_mb() -> int:
@@ -204,12 +223,18 @@ def run_probes(spec: dict) -> dict:
         }
     except Exception as exc:  # noqa: BLE001
         results["child_process"] = {"outcome": "error", "detail": type(exc).__name__}
-    facts = {}
-    for name, fn in (("adapters", _adapters), ("video", _video), ("memory_mb", _memory_mb)):
+    facts: dict = {}
+    raw: dict = {}
+    for name, pipeline in QUERIES.items():
         try:
-            facts[name] = fn()
+            facts[name] = _query(pipeline, raw, name)
         except Exception as exc:  # noqa: BLE001
             facts[name] = f"error {type(exc).__name__}"
+    try:
+        facts["memory_mb"] = _memory_mb()
+    except Exception as exc:  # noqa: BLE001
+        facts["memory_mb"] = f"error {type(exc).__name__}"
+    facts["raw"] = raw  # untrusted evidence only; the host judges the parsed facts
     facts["user"] = os.environ.get("USERNAME", "")
     facts["drives"] = [f"{c}:" for c in "ABCDEFGHIJKLMNOPQRSTUVWXYZ" if os.path.exists(f"{c}:\\")]
     return {"probes": results, "facts": facts}

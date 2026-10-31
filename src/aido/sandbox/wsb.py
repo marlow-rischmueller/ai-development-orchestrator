@@ -110,6 +110,77 @@ def _inside(child: Path, parent: Path) -> bool:
     return child == parent or parent in child.parents
 
 
+# --- filesystem identity (WSB8-2) ----------------------------------------------------------
+# Spelling is not identity on Windows: case, 8.3 short names (``DOCUME~1``), ``..``,
+# separators and links can name the same folder. Protected-folder and layout checks compare
+# canonical long paths *and* the file ids of every existing ancestor; anything that cannot be
+# resolved is refused.
+
+_DEVICE_PREFIXES = ("\\\\?\\", "\\\\.\\", "//?/", "//./", "\\??\\")
+
+
+def canonical(path: str | Path) -> Path:
+    """Absolute long-name path with existing links and 8.3 aliases resolved."""
+    raw = str(path)
+    if raw.startswith(_DEVICE_PREFIXES):
+        raise WsbError(f"device or extended-length paths are refused: {raw}")
+    try:
+        real = os.path.realpath(os.path.abspath(raw))
+    except (OSError, ValueError) as exc:
+        raise WsbError(f"path identity cannot be resolved: {raw} ({type(exc).__name__})") from exc
+    if real.startswith(_DEVICE_PREFIXES):
+        raise WsbError(f"path resolves to a device or extended-length form: {raw}")
+    return Path(real)
+
+
+def _file_id(path: Path) -> tuple[int, int] | None:
+    """(volume, file id) of an existing path, None if it does not exist; unclear = refused."""
+    try:
+        info = os.stat(path)
+    except (FileNotFoundError, NotADirectoryError):
+        return None
+    except OSError as exc:
+        raise WsbError(f"identity of {path} cannot be determined ({type(exc).__name__})") from exc
+    if not info.st_ino:
+        raise WsbError(f"identity of {path} is not reported by the file system")
+    return (info.st_dev, info.st_ino)
+
+
+def _ancestor_ids(path: Path) -> set[tuple[int, int]]:
+    ids: set[tuple[int, int]] = set()
+    probe = canonical(path)
+    while True:
+        found = _file_id(probe)
+        if found is not None:
+            ids.add(found)
+        if probe.parent == probe:
+            return ids
+        probe = probe.parent
+
+
+def same_location(a: str | Path, b: str | Path) -> bool:
+    """Same folder by canonical spelling or, where both exist, by file id."""
+    ca, cb = canonical(a), canonical(b)
+    if os.path.normcase(ca) == os.path.normcase(cb):
+        return True
+    ida, idb = _file_id(ca), _file_id(cb)
+    return ida is not None and ida == idb
+
+
+def is_within(child: str | Path, parent: str | Path) -> bool:
+    """``child`` is ``parent`` or lies below it - by canonical spelling or by file identity
+    of an existing ancestor (catches 8.3 aliases and case variants of protected folders)."""
+    cc, cp = canonical(child), canonical(parent)
+    if _inside(Path(os.path.normcase(cc)), Path(os.path.normcase(cp))):
+        return True
+    parent_id = _file_id(cp)
+    return parent_id is not None and parent_id in _ancestor_ids(cc)
+
+
+def overlaps(a: str | Path, b: str | Path) -> bool:
+    return is_within(a, b) or is_within(b, a)
+
+
 def drive_type(path: str | Path) -> int | None:
     """``GetDriveTypeW`` of the path's drive (None off Windows or for UNC paths)."""
     drive = PureWindowsPath(str(path)).drive
@@ -157,22 +228,26 @@ def check_pilot_root(
 ) -> Path:
     """The pilot root must be local, absolute and apart from repository and user data."""
     raw = str(root)
+    if raw.startswith(_DEVICE_PREFIXES):
+        raise WsbError("pilot root must not be a device or extended-length path")
     if raw.startswith(("\\\\", "//")):
         raise WsbError("pilot root must not be a network (UNC) path")
     if not root.is_absolute():
         raise WsbError("pilot root must be absolute")
-    resolved = Path(os.path.abspath(root))
+    spelled = Path(os.path.abspath(root))
+    check_chain(spelled)  # links on the spelled path are refused before resolving them
+    resolved = canonical(spelled)
     drive = PureWindowsPath(resolved).drive
     if not drive or resolved == Path(drive + "\\"):
         raise WsbError("pilot root must be a folder below a drive root")
     kind = drive_type(resolved)
     if kind is not None and kind != DRIVE_FIXED:
         raise WsbError(f"pilot root must be on a local fixed drive, {drive} is not")
-    home = Path(os.path.abspath((env or os.environ).get("USERPROFILE") or Path.home()))
+    home = (env or os.environ).get("USERPROFILE") or str(Path.home())
     for other in [*private_roots(env), *(Path(os.path.abspath(f)) for f in forbidden)]:
-        if _inside(resolved, other) or _inside(other, resolved):
+        if overlaps(resolved, other):  # by identity, not spelling (WSB8-2)
             raise WsbError(f"pilot root overlaps a protected folder: {other}")
-    if _inside(home, resolved):
+    if is_within(home, resolved):
         raise WsbError("pilot root must not contain the user profile")
     check_chain(resolved)
     return resolved
@@ -318,7 +393,31 @@ MAPPING_FIELDS = ("HostFolder", "SandboxFolder", "ReadOnly")
 
 
 def _same_path(text: str, expected: Path) -> bool:
-    return os.path.normcase(os.path.abspath(text)) == os.path.normcase(os.path.abspath(expected))
+    """Same location by identity; an unresolvable spelling never matches (WSB8-2)."""
+    try:
+        return same_location(text, expected)
+    except WsbError:
+        return False
+
+
+# Lexical profile (WSB8-3): the configuration is plain elements and text only. No DTD or
+# entity declarations, comments, processing instructions or XML declaration, CDATA, BOM,
+# character references or control characters - nothing a different XML parser (wsb.exe)
+# could expand or read differently from ElementTree.
+_ALLOWED_ENTITY = re.compile(r"&(?:amp|lt|gt|quot|apos);")
+_FORBIDDEN_CONTROL = re.compile(r"[\x00-\x08\x0b-\x1f\x7f﻿]")
+
+
+def _lexical_problems(xml_text: str) -> list[str]:
+    problems = []
+    for marker, what in (("<!", "DTD, comment or CDATA"), ("<?", "processing instruction")):
+        if marker in xml_text:
+            problems.append(f"configuration contains a {what} ({marker!r})")
+    if "&" in _ALLOWED_ENTITY.sub("", xml_text):
+        problems.append("configuration contains an entity or character reference")
+    if _FORBIDDEN_CONTROL.search(xml_text):
+        problems.append("configuration contains a BOM or control character")
+    return problems
 
 
 def audit_config(
@@ -339,11 +438,25 @@ def audit_config(
     on disk: no existing component of a mapped path may be a link or junction."""
     import xml.etree.ElementTree as ET  # noqa: N817 - own generated XML, no external input
 
+    if not isinstance(xml_text, str):
+        return ["configuration is not text"]
+    lexical = _lexical_problems(xml_text)
+    if lexical:  # never hand DTDs or entities to the parser at all
+        return lexical
     try:
         root = ET.fromstring(xml_text)  # noqa: S314 - our own rendered XML, not external
     except ET.ParseError as exc:
         return [f"configuration is not well-formed XML: {exc}"]
     problems: list[str] = []
+    try:
+        canonical_text = render_config(
+            input_dir=input_dir, tools_dir=tools_dir, output_dir=output_dir, settings=WsbSettings()
+        )
+    except WsbError as exc:
+        canonical_text = None
+        problems.append(f"canonical configuration cannot be rendered: {exc}")
+    if canonical_text is not None and xml_text != canonical_text:
+        problems.append("configuration text differs from the one canonical rendering")
 
     def blank(text: str | None) -> bool:
         return text is None or not text.strip()
@@ -421,18 +534,23 @@ def audit_config(
                 )
     for want_host, _, _ in expected:
         host = Path(os.path.abspath(want_host))
-        if not _inside(host, allowed_root) or host == Path(os.path.abspath(allowed_root)):
-            problems.append(f"mapped folder outside the pilot root: {host}")
         try:
             check_chain(host)
+            if not is_within(host, allowed_root) or same_location(host, allowed_root):
+                problems.append(f"mapped folder outside the pilot root: {host}")
         except WsbError as exc:
             problems.append(str(exc))
+    # Fixed layout by identity (WSB8-2): <root>\tools and <root>\runs\<id>\in|out.
     run_dir = Path(os.path.abspath(output_dir)).parent
     if not (
-        _same_path(str(run_dir), Path(os.path.abspath(input_dir)).parent)
+        Path(os.path.abspath(input_dir)).name == "in"
+        and Path(os.path.abspath(output_dir)).name == "out"
+        and _same_path(str(run_dir), Path(os.path.abspath(input_dir)).parent)
         and _same_path(str(run_dir.parent), Path(allowed_root) / "runs")
     ):
-        problems.append("input and output are not the folders of one run below runs/")
+        problems.append("input and output are not <root>\\runs\\<id>\\in and \\out")
+    if not _same_path(str(tools_dir), Path(allowed_root) / "tools"):
+        problems.append("tools folder is not <root>\\tools")
     if _same_path(str(input_dir), output_dir) or _same_path(str(tools_dir), output_dir):
         problems.append("the writable output folder is also mapped read-only")
     try:
@@ -475,9 +593,11 @@ def stage_run(
     root = check_pilot_root(root, forbidden=forbidden)
     if not RUN_ID.match(run_id):
         raise WsbError("run id must be lowercase letters, digits and dashes")
-    tools_dir = Path(os.path.abspath(tools_dir))
-    if not _inside(tools_dir, root) or tools_dir == root or not tools_dir.is_dir():
-        raise WsbError("tools folder must be a plain folder inside the pilot root")
+    check_chain(Path(os.path.abspath(tools_dir)))
+    tools_dir = canonical(tools_dir)
+    # Fixed layout at the public boundary (WSB8-2): the tools are exactly <root>\tools.
+    if not same_location(tools_dir, root / "tools") or not tools_dir.is_dir():
+        raise WsbError("tools folder must be the plain folder <pilot root>\\tools")
     limits = (settings.stage_file_limit * 4, settings.stage_limit_bytes * 4)
     verify_tree(tools_dir, max_entries=limits[0], max_bytes=limits[1])
     for arg in pytest_args:
@@ -974,6 +1094,8 @@ def run_staged(
     deadline = started + settings.test_timeout + settings.start_timeout
     handle: str | None = None
     guest_process: GuestProcess | None = None
+    client_ended = True
+    body_error: BaseException | None = None  # interrupt of the start/watch body (WSB8-4)
     known: set[str] = set()
     attempted = False
     try:
@@ -1017,21 +1139,38 @@ def run_staged(
         run.status, run.problem = "launch_error", f"{type(exc).__name__}: {exc}"[:400]
         if isinstance(exc, StartUnclear):
             known |= exc.returned
+    except BaseException as exc:  # noqa: BLE001 - e.g. Ctrl+C: kept, re-raised after cleanup
+        body_error = exc
+        run.status, run.problem = "cancelled", f"interrupted: {type(exc).__name__}"
+        run.events.append(f"interrupted in start/watch: {type(exc).__name__}")
     finally:
         # Also on KeyboardInterrupt: stop whatever appeared since the snapshot, then verify.
-        # An interrupt during this bounded cleanup is deferred until it is done (WSB4).
+        # An interrupt during this bounded cleanup is deferred until it is done (WSB4); the
+        # original interrupt of the body always wins over later ones (WSB8-4).
         if attempted:
             if handle is not None:
                 known.add(handle)
             pending = _cleanup(launcher, before, known, handle, settings, clock, sleep, run)
             if guest_process is not None:
                 # Host-side client only; the sandbox itself was stopped above (WSB7-4).
-                client_pending = _end_client(guest_process, run)  # always runs
+                client_pending, client_ended = _end_client(guest_process, run)  # always runs
                 pending = pending or client_pending
             run.seconds = round(clock() - started, 1)
+            if body_error is not None:
+                if pending is not None and pending is not body_error:
+                    run.events.append(
+                        f"later {type(pending).__name__} during cleanup; original kept"
+                    )
+                pending = body_error
             if pending is not None:
                 raise pending
         run.seconds = round(clock() - started, 1)
+        if body_error is not None:
+            raise body_error
+    if attempted and not client_ended:
+        run.events.append("WARNING: the wsb exec client could not be confirmed as ended")
+        run.status, run.problem = "stop_failed", "exec client may still run; result not read"
+        return run
     if attempted and not run.stopped:
         run.events.append("WARNING: sandbox not verified as stopped (or ownership unknown)")
         run.status, run.problem = "stop_failed", "sandbox may still run; result not read"
@@ -1080,10 +1219,12 @@ def _cleanup(
 CLIENT_WAIT = 10.0  # seconds to reap the ``wsb exec`` client after the kill
 
 
-def _end_client(process: GuestProcess, run: SandboxRun) -> BaseException | None:
-    """Best effort, bounded: kill and reap the host-side ``wsb exec`` client. Failures are
-    recorded, never raised; an interrupt is returned so the caller re-raises it only after
-    the already finished cleanup, without replacing an earlier pending one (WSB7-4)."""
+def _end_client(process: GuestProcess, run: SandboxRun) -> tuple[BaseException | None, bool]:
+    """Bounded: kill and reap the host-side ``wsb exec`` client. Returns (deferred interrupt,
+    ended). Failures are recorded, never raised; an interrupt is returned so the caller
+    re-raises it only after the finished cleanup (WSB7-4). ``ended`` is True only when the
+    client was confirmed as exited - otherwise the run is reported as ``stop_failed``."""
+    pending: BaseException | None = None
     try:
         if process.poll() is None:
             process.kill()
@@ -1092,8 +1233,15 @@ def _end_client(process: GuestProcess, run: SandboxRun) -> BaseException | None:
         run.events.append(f"exec client cleanup failed: {type(exc).__name__}")
     except BaseException as exc:  # noqa: BLE001 - deferred to the caller
         run.events.append(f"interrupted during exec client cleanup: {type(exc).__name__}")
-        return exc
-    return None
+        pending = exc
+    try:
+        ended = process.poll() is not None
+    except BaseException as exc:  # noqa: BLE001 - unknown state; an interrupt is deferred
+        run.events.append(f"exec client state unknown: {type(exc).__name__}")
+        ended = False
+        if not isinstance(exc, Exception):
+            pending = pending or exc
+    return pending, ended
 
 
 def _grace(

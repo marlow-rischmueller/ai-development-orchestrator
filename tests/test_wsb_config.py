@@ -261,5 +261,159 @@ def test_guest_fact_queries_need_a_complete_success_record(stdout, code, names) 
 def test_guest_queries_report_the_enumerated_count() -> None:
     import inspect
 
-    source = inspect.getsource(wsb_guest)
-    assert source.count("count = $names.Count; names = $names") == 2
+    source = inspect.getsource(wsb_guest._query)
+    assert "count = $names.Count; names = $names" in source
+    assert set(wsb_guest.QUERIES) == {
+        "adapters",
+        "adapters_all",
+        "ip_addresses",
+        "default_routes",
+        "video",
+        "display_devices",
+    }
+    # WSB8-1: hidden adapters are enumerated, not only the visible ones.
+    assert "Get-NetAdapter -IncludeHidden" in wsb_guest.QUERIES["adapters_all"]
+
+
+# --- review WSB8-3: lexical profile ---------------------------------------------------------
+
+LEXICAL_VARIANTS = {
+    "comment": lambda x: x.replace("<vGPU>", "<!-- c --><vGPU>", 1),
+    "processing instruction": lambda x: x.replace("<vGPU>", "<?pi x?><vGPU>", 1),
+    "xml declaration": lambda x: '<?xml version="1.0" encoding="utf-8"?>\n' + x,
+    "bom": lambda x: "﻿" + x,
+    "cdata": lambda x: x.replace(">Disable</vGPU>", "><![CDATA[Disable]]></vGPU>", 1),
+    "numeric character reference": lambda x: x.replace(">Disable</vGPU>", ">&#68;isable</vGPU>"),
+    "internal entity": lambda x: (
+        '<!DOCTYPE Configuration [<!ENTITY d "Disable">]>\n'
+        + x.replace(">Disable</vGPU>", ">&d;</vGPU>")
+    ),
+    "external doctype": lambda x: (
+        '<!DOCTYPE Configuration SYSTEM "https://invalid.example/dtd">\n' + x
+    ),
+    "unknown entity": lambda x: x.replace(">Disable</vGPU>", ">&x;</vGPU>"),
+    "control character": lambda x: x.replace("<vGPU>", "\x01<vGPU>", 1),
+    "carriage returns": lambda x: x.replace("\n", "\r\n"),
+    "extra whitespace": lambda x: x.replace("  <vGPU>", "   <vGPU>", 1),
+    "trailing newline missing": lambda x: x.rstrip("\n"),
+}
+
+
+@pytest.mark.parametrize("name", sorted(LEXICAL_VARIANTS))
+def test_only_the_canonical_text_passes(layout, name) -> None:
+    variant = LEXICAL_VARIANTS[name](layout.xml)
+    assert variant != layout.xml
+    assert layout.audit(variant), f"{name} passed the audit"
+
+
+def test_dtds_and_entities_never_reach_the_parser(layout, monkeypatch) -> None:
+    import xml.etree.ElementTree as ET
+
+    def refuse(*_args, **_kwargs):
+        raise AssertionError("parser called for a DTD")
+
+    monkeypatch.setattr(ET, "fromstring", refuse)
+    problems = layout.audit(LEXICAL_VARIANTS["external doctype"](layout.xml))
+    assert any("DTD" in p for p in problems)
+
+
+@pytest.mark.parametrize("field", ["HostFolder", "SandboxFolder", "ReadOnly"])
+@pytest.mark.parametrize("index", [0, 1, 2])
+@pytest.mark.parametrize("kind", ["missing", "duplicate", "empty"])
+def test_every_mapping_field_is_required_exactly_once(layout, field, index, kind) -> None:
+    # WSB7-EXT task 3(a): each field of each of the three mappings.
+    head, rest = layout.xml.split("  <MappedFolders>\n", 1)
+    blocks = rest.split("    </MappedFolder>\n")
+    lines = blocks[index].splitlines(keepends=True)
+    line = next(i for i, text in enumerate(lines) if f"<{field}>" in text)
+    if kind == "missing":
+        del lines[line]
+    elif kind == "duplicate":
+        lines.insert(line, lines[line])
+    else:
+        lines[line] = f"      <{field}></{field}>\n"
+    blocks[index] = "".join(lines)
+    mutated = head + "  <MappedFolders>\n" + "    </MappedFolder>\n".join(blocks)
+    assert mutated != layout.xml
+    assert layout.audit(mutated)
+
+
+@pytest.mark.parametrize(
+    "spelling",
+    [
+        lambda p: r"\\?" + "\\" + str(p),  # \\?\C:\...
+        lambda p: r"\\." + "\\" + str(p),  # \\.\C:\...
+        lambda p: r"\??" + "\\" + str(p),  # \??\C:\...
+    ],
+)
+def test_device_and_extended_length_spellings_are_refused(layout, spelling) -> None:
+    from aido.sandbox import wsb
+
+    with pytest.raises(WsbError):
+        wsb.canonical(spelling(layout.input_dir))
+    assert layout.audit(input_dir=Path(spelling(layout.input_dir)))
+
+
+def test_the_tools_and_run_layout_is_fixed(layout) -> None:
+    other_tools = layout.root / "tools2"
+    other_tools.mkdir()
+    xml = layout.xml.replace(str(layout.tools_dir), str(other_tools))
+    assert any("tools folder" in p for p in layout.audit(xml, tools_dir=other_tools))
+    odd = layout.root / "runs" / "r1" / "input"
+    odd.mkdir()
+    xml = layout.xml.replace(str(layout.input_dir), str(odd))
+    assert layout.audit(xml, input_dir=odd)
+
+
+# --- review WSB8-1: network evidence from independent channels ----------------------------
+
+NETWORK_OK = {
+    "adapters": [],
+    "adapters_all": [],
+    "ip_addresses": ["127.0.0.1", "::1"],
+    "default_routes": [],
+}
+HIDDEN_WAN = "LAN-Verbindung* 6|WAN Miniport (IP)|Up|True|True|False"
+
+
+@pytest.mark.parametrize(
+    ("change", "reason"),
+    [
+        ({"adapters": ["Ethernet"]}, "visible adapter"),
+        ({"adapters_all": [HIDDEN_WAN]}, "hidden adapter, allowlist empty"),
+        ({"adapters_all": ["Ethernet|Intel(R) I219-LM|Disconnected|False|False|True"]}, "nic"),
+        ({"adapters_all": ["broken record"]}, "malformed record"),
+        ({"adapters_all": "error RuntimeError"}, "hidden query failed"),
+        ({"adapters_all": None}, "hidden query missing"),
+        ({"ip_addresses": ["127.0.0.1", "::1", "169.254.10.1"]}, "link-local address"),
+        ({"ip_addresses": ["127.0.0.1", "fe80::1%4"]}, "ipv6 link-local"),
+        ({"ip_addresses": ["127.0.0.1", "192.168.178.50"]}, "lan address"),
+        ({"ip_addresses": []}, "no loopback: enumeration did not run"),
+        ({"ip_addresses": ["::1"]}, "ipv4 loopback missing"),
+        ({"ip_addresses": "error RuntimeError"}, "address query failed"),
+        ({"default_routes": ["0.0.0.0/0|Ethernet|192.168.178.1"]}, "default route"),
+        ({"default_routes": None}, "route query missing"),
+    ],
+)
+def test_any_sign_of_a_usable_network_fails(change, reason) -> None:
+    from aido.sandbox import wsb_pilot
+
+    assert wsb_pilot.judge_network(NETWORK_OK)["ok"] is True
+    verdict = wsb_pilot.judge_network({**NETWORK_OK, **change})
+    assert verdict["ok"] is False, reason
+
+
+def test_the_hidden_adapter_allowlist_is_empty_and_strict(monkeypatch) -> None:
+    from aido.sandbox import wsb_pilot
+
+    assert frozenset() == wsb_pilot.HIDDEN_ADAPTER_ALLOWLIST  # no exception without approval
+    monkeypatch.setattr(wsb_pilot, "HIDDEN_ADAPTER_ALLOWLIST", frozenset({"WAN Miniport (IP)"}))
+    facts = {**NETWORK_OK, "adapters_all": [HIDDEN_WAN]}
+    assert wsb_pilot.judge_network(facts)["ok"] is True  # mechanism for an approved entry
+    for record in (
+        "x|WAN Miniport (IP)|Up|False|True|False",  # not hidden
+        "x|WAN Miniport (IP)|Up|True|False|False",  # not virtual
+        "x|WAN Miniport (IP)|Up|True|True|True",  # hardware interface
+        "x|WAN Miniport (IPv6)|Up|True|True|False",  # other description
+    ):
+        assert not wsb_pilot.judge_network({**NETWORK_OK, "adapters_all": [record]})["ok"]

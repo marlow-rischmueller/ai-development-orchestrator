@@ -85,6 +85,104 @@ def test_pilot_root_below_local_appdata_is_accepted(env: dict[str, str]) -> None
     assert check_pilot_root(root, env=env) == Path(os.path.abspath(root))
 
 
+# --- review WSB8-2: filesystem identity instead of spelling --------------------------------
+
+
+def _short_name(path: Path) -> str:
+    import ctypes
+
+    buffer = ctypes.create_unicode_buffer(1024)
+    ctypes.windll.kernel32.GetShortPathNameW(str(path), buffer, 1024)
+    return buffer.value
+
+
+def _protected_with_alias(tmp_path: Path, env: dict[str, str]) -> tuple[Path, str]:
+    protected = Path(env["APPDATA"])  # a private root of the fixture profile
+    protected.mkdir(parents=True)
+    alias = _short_name(protected)
+    if not alias or os.path.normcase(alias) == os.path.normcase(str(protected)):
+        pytest.skip("no 8.3 alias generated on this volume")
+    return protected, alias
+
+
+def test_an_existing_8dot3_alias_of_a_protected_folder_is_refused(tmp_path, env) -> None:
+    protected, alias = _protected_with_alias(tmp_path, env)
+    assert "~" in alias  # a real, existing short name, e.g. ...\APPDAT~1\...
+    with pytest.raises(WsbError, match="protected"):
+        check_pilot_root(Path(alias) / "pilot", env=env)
+    assert wsb.is_within(Path(alias) / "pilot", protected)
+    assert wsb.same_location(alias, protected)
+
+
+def test_the_real_documents_short_name_is_recognised() -> None:
+    # The user's own Documents folder has the 8.3 alias DOCUME~1 (checked 01.11.2026);
+    # only resolved and compared, nothing is created there.
+    documents = Path(os.environ.get("USERPROFILE", str(Path.home()))) / "Documents"
+    if not documents.is_dir():
+        pytest.skip("no Documents folder")
+    alias = _short_name(documents)
+    if not alias or os.path.normcase(alias) == os.path.normcase(str(documents)):
+        pytest.skip("Documents has no 8.3 alias here")
+    with pytest.raises(WsbError, match="protected"):
+        check_pilot_root(Path(alias) / "aido-pilot-never-created")
+
+
+@pytest.mark.parametrize(
+    "spelling",
+    [
+        lambda p: Path(str(p).upper()) / "pilot",
+        lambda p: Path(str(p) + "\\") / "pilot",
+        lambda p: Path(str(p).replace("\\", "/")) / "pilot",
+        lambda p: p / "x" / ".." / "pilot",
+        lambda p: p.parent / ".." / p.parent.name / p.name / "pilot",
+    ],
+)
+def test_other_spellings_of_a_protected_folder_are_refused(tmp_path, env, spelling) -> None:
+    protected = Path(env["APPDATA"])
+    protected.mkdir(parents=True)
+    with pytest.raises(WsbError):
+        check_pilot_root(spelling(protected), env=env)
+
+
+def test_extended_length_and_device_roots_are_refused(tmp_path, env) -> None:
+    for prefix in (r"\\?" + "\\", r"\\." + "\\"):
+        with pytest.raises(WsbError, match="device"):
+            check_pilot_root(Path(prefix + str(tmp_path / "pilot")), env=env)
+
+
+def test_a_junction_ancestor_of_the_root_is_refused(tmp_path, env) -> None:
+    target = tmp_path / "elsewhere"
+    target.mkdir()
+    _junction(tmp_path / "hop", target)
+    with pytest.raises(WsbError, match="link or junction"):
+        check_pilot_root(tmp_path / "hop" / "pilot", env=env)
+
+
+def test_the_tools_folder_must_be_root_tools_by_identity(root, project) -> None:
+    other = root / "tools-other"
+    other.mkdir()
+    with pytest.raises(WsbError, match="tools"):
+        stage_run(
+            root=root,
+            tools_dir=other,
+            run_id="r1",
+            project=project,
+            pytest_args=["-q"],
+            settings=SETTINGS,
+        )
+    alias = _short_name(root / "tools")
+    staged = stage_run(
+        root=root,
+        tools_dir=Path(alias),  # same folder, other spelling: accepted, canonical form used
+        run_id="r2",
+        project=project,
+        pytest_args=["-q"],
+        settings=SETTINGS,
+    )
+    assert wsb.same_location(staged.tools_dir, root / "tools")
+    assert f"<HostFolder>{staged.tools_dir}</HostFolder>" in staged.config_xml
+
+
 def test_staging_copies_the_project_and_never_maps_it(root: Path, project: Path) -> None:
     staged = stage_run(
         root=root,
@@ -344,8 +442,64 @@ def test_a_failing_client_kill_is_reported_not_raised(root, project, error) -> N
     client = FakeGuestProcess(kill_error=error)
     launcher = FakeLauncher(_finish(GOOD), client=client)
     run = _run(_staged(root, project), launcher)
-    assert run.status == "completed" and run.stopped and not launcher.alive
+    assert run.stopped and not launcher.alive and run.guest is None
     assert client.killed and f"exec client cleanup failed: {type(error).__name__}" in run.events
+    # WSB7-EXT task 1(e) / WSB8: a client not confirmed as ended is never "completed".
+    assert run.status == "stop_failed" and "exec client" in run.problem
+
+
+def test_a_hanging_client_wait_is_stop_failed(root, project) -> None:
+    import subprocess as sp
+
+    class Hanging(FakeGuestProcess):
+        def kill(self) -> None:
+            self.killed = True  # the process ignores the kill
+
+        def wait(self, timeout=None):
+            self.waited = True
+            raise sp.TimeoutExpired("wsb.exe", timeout)
+
+    client = Hanging()
+    launcher = FakeLauncher(_finish(GOOD), client=client)
+    run = _run(_staged(root, project), launcher)
+    assert run.status == "stop_failed" and run.stopped and run.guest is None
+    assert client.killed and client.waited
+    assert "exec client cleanup failed: TimeoutExpired" in run.events
+
+
+def test_a_client_that_exits_after_the_kill_completes_normally(root, project) -> None:
+    client = FakeGuestProcess()
+    launcher = FakeLauncher(_finish(GOOD), client=client)
+    run = _run(_staged(root, project), launcher)
+    assert run.status == "completed" and client.killed and client.waited
+
+
+def test_the_body_interrupt_wins_over_a_later_cleanup_interrupt(root, project) -> None:
+    # WSB8-4 repro: Ctrl+C while watching, then SystemExit during the grace period.
+    class Launcher(FakeLauncher):
+        grace_hit = False
+
+        def running(self, handle):
+            if not self.stops and not self.grace_hit and self.guest_process is not None:
+                if getattr(self, "_watched", False):
+                    self.grace_hit = True
+                    raise SystemExit("second-during-cleanup")
+                self._watched = True
+                raise KeyboardInterrupt("original-during-watch")
+            return super().running(handle)
+
+    launcher = Launcher()
+    with pytest.raises(KeyboardInterrupt, match="original-during-watch"):
+        _run(_staged(root, project), launcher)
+    assert launcher.stops >= 1 and not launcher.alive
+    assert launcher.guest_process.killed or launcher.guest_process.waited
+
+
+def test_an_interrupt_inside_launch_guest_still_stops_the_sandbox(root, project) -> None:
+    launcher = FakeLauncher(launch_error=KeyboardInterrupt())
+    with pytest.raises(KeyboardInterrupt):
+        _run(_staged(root, project), launcher)
+    assert launcher.stops >= 1 and not launcher.alive and launcher.launched == ["fake"]
 
 
 def test_an_interrupt_while_ending_the_client_is_raised_after_the_stop(root, project) -> None:
@@ -372,11 +526,13 @@ def test_a_pending_cleanup_interrupt_is_not_replaced_by_the_client(root, project
     assert not launcher.alive and client.killed  # client still ended, earlier one kept
 
 
-def test_a_failing_client_poll_is_a_launch_error_and_stops(root, project) -> None:
+def test_a_failing_client_poll_stops_and_is_never_a_success(root, project) -> None:
     client = FakeGuestProcess(poll_error=RuntimeError("poll"))
     launcher = FakeLauncher(client=client)
     run = _run(_staged(root, project), launcher)
-    assert run.status == "launch_error" and run.stopped and not launcher.alive
+    # The watch loop fails (launch_error), the client state stays unknown -> stop_failed.
+    assert run.status == "stop_failed" and run.stopped and not launcher.alive
+    assert any(e.startswith("exec client state unknown") for e in run.events)
 
 
 def test_launch_guest_failing_after_the_start_still_stops(root, project) -> None:
@@ -777,7 +933,17 @@ def _complete_guest(spec: dict) -> dict:
     probes = {n: {"outcome": "blocked"} for n in wsb_pilot.expected_probes(spec)}
     child = {**dict.fromkeys(spec["tcp_targets"], "blocked"), "host_canary": "blocked"}
     probes["child_process"] = {"outcome": "report", "detail": json.dumps(child)}
-    facts = {"adapters": [], "memory_mb": 4090, "video": [], "drives": ["C:"], "user": "u"}
+    facts = {
+        "adapters": [],
+        "adapters_all": [],
+        "ip_addresses": ["127.0.0.1", "::1"],
+        "default_routes": [],
+        "video": [],
+        "display_devices": [],
+        "memory_mb": 4090,
+        "drives": ["C:"],
+        "user": "u",
+    }
     return {"boundary": {"probes": probes, "facts": facts}}
 
 
@@ -788,7 +954,26 @@ VGPU_ON_ANSWERS = [  # simulated guest PowerShell answers of Win32_VideoControll
     '{"ok":true,"count":1,"names":["Microsoft Physical GPU"]}',
     '{"ok":true,"count":2,"names":["Microsoft Basic Display Adapter","Intel(R) Iris(R) Xe"]}',
     '{"ok":true,"count":1,"names":[""]}',
+    '{"ok":true,"count":1,"names":["Parsec Virtual Display Adapter"]}',  # software, non-MS
 ]
+
+
+@pytest.mark.parametrize(
+    "devices",
+    [["Microsoft Basic Display Adapter|OK"], ["Intel(R) UHD Graphics 630|OK"], None, "error X"],
+)
+def test_a_display_device_or_unclear_pnp_answer_fails_the_boundary(devices) -> None:
+    # Second, independent vGPU channel (WSB8): Win32_PnPEntity of class Display.
+    from aido.sandbox import wsb_pilot
+
+    spec = wsb_pilot.probe_spec("t" * 32, [Path("C:/a"), Path("C:/b")], None)
+    baseline = dict.fromkeys(wsb_pilot.mandatory_baseline(spec), "allowed")
+    guest = _complete_guest(spec)
+    guest["boundary"]["facts"]["display_devices"] = devices
+    verdict = wsb_pilot.judge_boundary(guest, baseline, spec)
+    assert verdict["ok"] is False and verdict["video_ok"] is False
+
+
 INCONCLUSIVE_VIDEO_ANSWERS = [
     '{"ok":true}',
     '{"ok":true,"count":0,"names":null}',

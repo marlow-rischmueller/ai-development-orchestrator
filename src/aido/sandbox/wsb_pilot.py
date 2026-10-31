@@ -364,6 +364,56 @@ def mandatory_baseline(spec: dict) -> list[str]:
     return names
 
 
+LOOPBACK_ADDRESSES = frozenset({"127.0.0.1", "::1"})
+# Hidden adapters that may be present, by exact InterfaceDescription. Deliberately EMPTY:
+# every hidden adapter fails the boundary until the user approves concrete, live-observed
+# entries (WSB8-1, user instruction 01.11.2026: no generous exceptions). Even an approved
+# entry must be hidden, virtual and no hardware interface.
+HIDDEN_ADAPTER_ALLOWLIST: frozenset[str] = frozenset()
+
+
+def _string_list(value: Any) -> bool:
+    return isinstance(value, list) and all(isinstance(v, str) for v in value)
+
+
+def _allowed_hidden(record: str) -> bool:
+    parts = record.split("|")
+    if len(parts) != 6:
+        return False
+    _name, description, _status, hidden, virtual, hardware = parts
+    return (
+        description in HIDDEN_ADAPTER_ALLOWLIST
+        and hidden == "True"
+        and virtual == "True"
+        and hardware == "False"
+    )
+
+
+def judge_network(facts: dict) -> dict[str, Any]:
+    """No usable network, shown by independent channels (WSB8-1): no visible adapter, no
+    adapter at all including hidden ones (unless explicitly approved), only loopback
+    addresses - and loopback present, which shows the enumeration ran - and no default
+    route. Any missing, malformed or failed query is inconclusive and fails."""
+    adapters, everything = facts.get("adapters"), facts.get("adapters_all")
+    addresses, routes = facts.get("ip_addresses"), facts.get("default_routes")
+    checks = {
+        "visible_adapters_none": adapters == [],
+        "all_adapters_allowed": _string_list(everything)
+        and all(_allowed_hidden(r) for r in everything),
+        "only_loopback_addresses": _string_list(addresses)
+        and "127.0.0.1" in addresses
+        and set(addresses) <= LOOPBACK_ADDRESSES,
+        "no_default_route": routes == [],
+    }
+    return {
+        "ok": all(checks.values()),
+        "checks": checks,
+        "adapters_all": everything,
+        "ip_addresses": addresses,
+        "default_routes": routes,
+    }
+
+
 def judge_boundary(guest: dict | None, baseline: dict[str, str], spec: dict) -> dict[str, Any]:
     """Success only with complete, conclusive evidence (review WSB1): every expected probe
     reported and blocked, the child report parsed and blocked, mandatory baselines showing
@@ -398,17 +448,18 @@ def judge_boundary(guest: dict | None, baseline: dict[str, str], spec: dict) -> 
     unproven = sorted(n for n in mandatory_baseline(spec) if baseline.get(n) != "allowed")
     adapters, memory = facts.get("adapters"), facts.get("memory_mb")
     memory_ok = type(memory) is int and 3000 <= memory <= 4400
-    # vGPU off: the guest must enumerate no video controller at all (live 31.10.2026: vGPU
-    # on -> "Intel(R) UHD Graphics 630", off -> none). A name prefix proves nothing (WSB7-3);
-    # any listed adapter, also a software one, fails safe and needs a reviewed allowlist.
+    network = judge_network(facts)
+    # vGPU off: the guest must enumerate no video controller and no display-class device at
+    # all (live 31.10.2026: vGPU on -> "Intel(R) UHD Graphics 630", off -> none). A name
+    # prefix proves nothing (WSB7-3); any listed adapter, also a software one, fails safe.
     video = facts.get("video")
-    video_ok = video == []
+    video_ok = video == [] and facts.get("display_devices") == []
     ok = (
         not missing
         and not not_blocked
         and child_ok
         and not unproven
-        and adapters == []
+        and network["ok"]
         and memory_ok
         and video_ok
     )
@@ -423,6 +474,8 @@ def judge_boundary(guest: dict | None, baseline: dict[str, str], spec: dict) -> 
         "memory_mb": memory,
         "video": video,
         "video_ok": video_ok,
+        "display_devices": facts.get("display_devices"),
+        "network": network,
         "drives": facts.get("drives"),
         "user": facts.get("user"),
         "inconclusive_on_host_too": sorted(n for n, v in baseline.items() if v != "allowed"),
