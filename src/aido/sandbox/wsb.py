@@ -280,7 +280,7 @@ def render_config(
 
     return (
         "<Configuration>\n"
-        "  <VGpu>Disable</VGpu>\n"
+        "  <vGPU>Disable</vGPU>\n"
         "  <Networking>Disable</Networking>\n"
         "  <AudioInput>Disable</AudioInput>\n"
         "  <VideoInput>Disable</VideoInput>\n"
@@ -297,8 +297,10 @@ def render_config(
     )
 
 
+# Element names are case-sensitive: ``<VGpu>`` was silently ignored and left the vGPU on
+# (live check 31.10.2026), so the audit accepts exactly these names and nothing else.
 REQUIRED_SETTINGS = {
-    "VGpu": "Disable",
+    "vGPU": "Disable",
     "Networking": "Disable",
     "AudioInput": "Disable",
     "VideoInput": "Disable",
@@ -317,9 +319,19 @@ def audit_config(xml_text: str, *, allowed_root: Path) -> list[str]:
 
     problems = []
     root = ET.fromstring(xml_text)  # noqa: S314 - our own rendered XML, not external
+    if root.tag != "Configuration":
+        problems.append(f"root element is {root.tag!r}, not 'Configuration'")
+    names = [child.tag for child in root]
+    allowed = {*REQUIRED_SETTINGS, "MemoryInMB", "MappedFolders"}
+    for name in sorted(set(names) - allowed):
+        problems.append(f"unknown or misspelt element {name!r}")
+    for name in sorted(n for n in set(names) if names.count(n) > 1):
+        problems.append(f"element {name!r} appears more than once")
     for name, value in REQUIRED_SETTINGS.items():
         if (root.findtext(name) or "").strip() != value:
             problems.append(f"{name} is not {value}")
+    if not (root.findtext("MemoryInMB") or "").strip().isdigit():
+        problems.append("MemoryInMB is missing")
     writable = []
     mapped_count = 0
     for mapped in root.iter("MappedFolder"):
@@ -337,9 +349,7 @@ def audit_config(xml_text: str, *, allowed_root: Path) -> list[str]:
         problems.append(f"expected three mapped folders, found {mapped_count}")
     if len(writable) != 1:
         problems.append(f"expected exactly one writable mapping, found {len(writable)}")
-    if root.find("LogonCommand") is not None:
-        problems.append("LogonCommand is set; the runner is started only by wsb exec")
-    return problems
+    return problems  # a LogonCommand is an unknown element: the runner starts via wsb exec
 
 
 # --- staging -------------------------------------------------------------------------------

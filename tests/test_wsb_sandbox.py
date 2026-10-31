@@ -68,7 +68,7 @@ def test_config_disables_every_sharing_feature_and_maps_one_writable_folder(root
     )
     for line in (
         "<Networking>Disable</Networking>",
-        "<VGpu>Disable</VGpu>",
+        "<vGPU>Disable</vGPU>",
         "<ClipboardRedirection>Disable</ClipboardRedirection>",
         "<ProtectedClient>Enable</ProtectedClient>",
         "<MemoryInMB>4096</MemoryInMB>",
@@ -98,6 +98,29 @@ def test_audit_catches_network_writable_mappings_and_foreign_folders(root: Path)
         "  <LogonCommand><Command>cmd.exe</Command></LogonCommand>\n</Configuration>",
     )
     assert any("LogonCommand" in p for p in audit_config(logon, allowed_root=root))
+
+
+def test_audit_requires_exact_element_names(root: Path) -> None:
+    # Live 31.10.2026: <VGpu> was ignored by Windows Sandbox and left the vGPU enabled.
+    good = render_config(
+        input_dir=root / "in",
+        tools_dir=root / "tools",
+        output_dir=root / "out",
+        settings=WsbSettings(),
+    )
+    assert audit_config(good, allowed_root=root) == []
+    misspelt = good.replace("<vGPU>Disable</vGPU>", "<VGpu>Disable</VGpu>")
+    problems = audit_config(misspelt, allowed_root=root)
+    assert any("'VGpu'" in p for p in problems) and "vGPU is not Disable" in problems
+    doubled = good.replace(
+        "<Networking>Disable</Networking>",
+        "<Networking>Disable</Networking><Networking>Enable</Networking>",
+    )
+    assert any("more than once" in p for p in audit_config(doubled, allowed_root=root))
+    no_memory = good.replace("<MemoryInMB>4096</MemoryInMB>", "")
+    assert "MemoryInMB is missing" in audit_config(no_memory, allowed_root=root)
+    renamed = good.replace("<Configuration>", "<Config>").replace("</Configuration>", "</Config>")
+    assert any("root element" in p for p in audit_config(renamed, allowed_root=root))
 
 
 def test_memory_is_bounded() -> None:
