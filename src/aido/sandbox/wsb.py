@@ -55,11 +55,14 @@ GUID_LINE = re.compile(
 )
 STATUSES = frozenset({"passed", "failed", "timeout", "error"})
 PYTEST_ARGS = re.compile(r"^[A-Za-z0-9_.:=/\\-]{1,200}$")
+# Processes that indicate a running sandbox (hand-opened windows and sessions). Not listed:
+# ``WindowsSandboxServer.exe`` - the broker of the Store app (0.8.107.0) is started by every
+# ``wsb`` call and stays resident without any sandbox (live check 31.10.2026), so it would
+# report "busy" forever. Running sandboxes of that app are seen through ``wsb list``.
 SANDBOX_PROCESSES = (
     "WindowsSandbox.exe",
     "WindowsSandboxClient.exe",
     "WindowsSandboxRemoteSession.exe",
-    "WindowsSandboxServer.exe",
 )
 DRIVE_FIXED = 3
 DRIVE_REMOTE = 4

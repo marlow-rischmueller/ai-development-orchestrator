@@ -76,8 +76,9 @@ def check(root: Path) -> dict[str, Any]:
         "running_sandbox": _any_running(launcher),
         "pilot_root": str(root),
         "tools_ready": (root / "tools" / "python" / "python.exe").is_file(),
-        "note": "feature state needs an elevated query; absence of the executables means "
-        "the optional feature Containers-DisposableClientVM is not enabled",
+        "note": "feature state needs an elevated query; without WindowsSandbox.exe the "
+        "optional feature Containers-DisposableClientVM is not enabled; without wsb.exe the "
+        "Store app 'Windows Sandbox' is not updated yet (start it once from the Start menu)",
     }
 
 

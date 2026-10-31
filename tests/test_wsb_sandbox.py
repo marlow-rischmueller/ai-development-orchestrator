@@ -745,6 +745,44 @@ class _ScriptedWsb(wsb.WindowsSandboxLauncher):
         raise AssertionError(argv)
 
 
+class _TasklistOnly(wsb.WindowsSandboxLauncher):
+    """Real ``_processes``/``any_running`` with a scripted ``tasklist`` and empty list."""
+
+    def __init__(self, listing: str, returncode: int = 0) -> None:
+        super().__init__()
+        self.listing = listing
+        self.returncode = returncode
+
+    @property
+    def wsb(self) -> Path:
+        return Path("C:/fake/wsb.exe")
+
+    def _run(self, argv, timeout):
+        import subprocess as sp
+
+        if argv[1] == "list":
+            return sp.CompletedProcess(argv, 0, "", "")
+        assert Path(argv[0]).name == "tasklist.exe"
+        return sp.CompletedProcess(argv, self.returncode, self.listing, "")
+
+
+def test_resident_store_broker_alone_is_not_a_running_sandbox() -> None:
+    # Live 31.10.2026: WindowsSandboxServer.exe stays resident after any wsb call.
+    broker = '"WindowsSandboxServer.exe","1288","RDP-Tcp#0","1","61.420 K"\n'
+    assert _TasklistOnly(broker).any_running() is False
+    for name in (
+        "WindowsSandbox.exe",
+        "WindowsSandboxClient.exe",
+        "WindowsSandboxRemoteSession.exe",
+    ):
+        row = f'"{name}","4242","Console","1","10.000 K"\n'
+        assert _TasklistOnly(broker + row).any_running() is True
+    with pytest.raises(wsb.LauncherError):
+        _TasklistOnly(broker, returncode=1).any_running()
+    with pytest.raises(wsb.LauncherError):
+        _TasklistOnly("").any_running()
+
+
 def test_unrecognised_list_output_is_never_read_as_no_sandbox() -> None:
     launcher = _ScriptedWsb(list_text="unrecognized listing format")
     with pytest.raises(wsb.LauncherError):
