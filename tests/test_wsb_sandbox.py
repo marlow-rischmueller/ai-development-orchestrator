@@ -91,6 +91,13 @@ def test_audit_catches_network_writable_mappings_and_foreign_folders(root: Path)
     assert audit_config(good.replace("<ReadOnly>true", "<ReadOnly>false", 1), allowed_root=root)
     elsewhere = good.replace(str(root / "tools"), "C:\\Users")
     assert any("outside the pilot root" in p for p in audit_config(elsewhere, allowed_root=root))
+    # The runner is started only by ``wsb exec``; a LogonCommand would be a second start.
+    assert "LogonCommand" not in good
+    logon = good.replace(
+        "</Configuration>",
+        "  <LogonCommand><Command>cmd.exe</Command></LogonCommand>\n</Configuration>",
+    )
+    assert any("LogonCommand" in p for p in audit_config(logon, allowed_root=root))
 
 
 def test_memory_is_bounded() -> None:
@@ -229,15 +236,34 @@ def test_result_reader_refuses_a_result_that_is_a_link(tmp_path: Path) -> None:
     assert read_guest_result(out, "r1", 4096) == (None, "result is not a regular file")
 
 
+class FakeGuestProcess:
+    """The ``wsb exec`` client: ``code`` None = still running."""
+
+    def __init__(self, code=None) -> None:
+        self.code = code
+        self.killed = False
+
+    def poll(self):
+        return self.code
+
+    def kill(self) -> None:
+        self.killed = True
+
+
 class FakeLauncher:
     """Simulates one sandbox; ``guest`` runs on the first poll and may write output."""
 
-    def __init__(self, guest=None, *, available=True, busy=False, sticky=False) -> None:
+    def __init__(
+        self, guest=None, *, available=True, busy=False, sticky=False, exec_code=None
+    ) -> None:
         self.guest = guest
         self._available, self.busy, self.sticky = available, busy, sticky
         self.alive = False
         self.stops = 0
         self.staged: StagedRun | None = None
+        self.exec_code = exec_code
+        self.launched: list[str] = []
+        self.guest_process: FakeGuestProcess | None = None
 
     def available(self) -> bool:
         return self._available
@@ -252,6 +278,11 @@ class FakeLauncher:
         self.alive, self.staged = True, staged
         owned.add("fake")
         return "fake"
+
+    def launch_guest(self, handle: str) -> FakeGuestProcess:
+        self.launched.append(handle)
+        self.guest_process = FakeGuestProcess(self.exec_code)
+        return self.guest_process
 
     def running(self, handle: str) -> bool:
         if self.guest is not None and self.staged is not None:
@@ -313,6 +344,68 @@ def test_completed_run_is_read_and_the_sandbox_is_always_stopped(root, project) 
     run = _run(_staged(root, project), launcher)
     assert run.status == "completed" and run.guest["pytest"]["status"] == "passed"
     assert run.stopped and not launcher.alive and launcher.stops >= 1
+
+
+def test_runner_is_launched_by_exec_in_our_sandbox_and_the_client_is_ended(root, project):
+    launcher = FakeLauncher(_finish(GOOD))
+    run = _run(_staged(root, project), launcher)
+    assert launcher.launched == ["fake"] and launcher.guest_process.killed
+    assert run.status == "completed" and run.stopped
+
+
+def test_failed_exec_without_result_is_a_launch_error_and_stops(root, project) -> None:
+    launcher = FakeLauncher(exec_code=-2147024894)
+    run = _run(_staged(root, project), launcher)
+    assert run.status == "launch_error" and "wsb exec failed" in run.problem
+    assert run.stopped and not launcher.alive and launcher.guest_process.killed
+
+
+def test_exec_ending_right_after_the_result_still_counts_as_completed(root, project) -> None:
+    staged = _staged(root, project)
+
+    class Finishing(FakeGuestProcess):
+        def poll(self):
+            _finish(GOOD)(staged.output_dir)  # VM shut down: client fails after "done"
+            return 1
+
+    class Launcher(FakeLauncher):
+        def launch_guest(self, handle):
+            self.guest_process = Finishing()
+            return self.guest_process
+
+    run = _run(staged, Launcher())
+    assert run.status == "completed" and run.guest is not None and run.stopped
+
+
+def test_launch_guest_runs_the_fixed_command_as_system_in_exactly_our_id(monkeypatch) -> None:
+    calls = []
+
+    def popen(argv, **kwargs):
+        calls.append((argv, kwargs))
+        return FakeGuestProcess()
+
+    monkeypatch.setattr(wsb.subprocess, "Popen", popen)
+
+    class Present(wsb.WindowsSandboxLauncher):
+        @property
+        def wsb(self) -> Path:
+            return Path("C:/fake/wsb.exe")
+
+    handle = "11111111-1111-1111-1111-111111111111"
+    Present().launch_guest(handle)
+    argv, kwargs = calls[0]
+    assert argv[1:] == ["exec", "--id", handle, "-c", wsb.GUEST_COMMAND, "-r", "System"]
+    assert (
+        wsb.GUEST_COMMAND == r"C:\aido\tools\python\python.exe -I -X utf8 C:\aido\in\wsb_guest.py"
+    )
+    assert "shell" not in kwargs and kwargs["stdin"] == wsb.subprocess.DEVNULL
+
+    def broken(argv, **kwargs):
+        raise OSError("gone")
+
+    monkeypatch.setattr(wsb.subprocess, "Popen", broken)
+    with pytest.raises(wsb.LauncherError):
+        Present().launch_guest(handle)
 
 
 def test_forged_or_broken_results_are_infrastructure_errors(root, project) -> None:
@@ -724,6 +817,9 @@ class _ScriptedWsb(wsb.WindowsSandboxLauncher):
     def _processes(self) -> bool:
         return False
 
+    def launch_guest(self, handle: str) -> FakeGuestProcess:
+        return FakeGuestProcess()
+
     def _run(self, argv, timeout):
         import subprocess as sp
 
@@ -736,7 +832,9 @@ class _ScriptedWsb(wsb.WindowsSandboxLauncher):
         if argv[1] == "start":
             new = "22222222-2222-2222-2222-222222222222"
             self.vms.add(new)
-            return sp.CompletedProcess(argv, 0, new if self.start_reports_id else "ok", "")
+            # Real output of app 0.8.107.0 (live 31.10.2026).
+            text = f"Windows-Sandbox Umgebung wurde erfolgreich gestartet:\nId: {new}\n"
+            return sp.CompletedProcess(argv, 0, text if self.start_reports_id else "ok", "")
         if argv[1] == "stop":
             self.stops.append(argv[3])
             if self.stop_works:

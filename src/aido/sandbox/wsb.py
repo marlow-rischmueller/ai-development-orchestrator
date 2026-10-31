@@ -46,6 +46,9 @@ GUEST_IN = r"C:\aido\in"
 GUEST_TOOLS = r"C:\aido\tools"
 GUEST_OUT = r"C:\aido\out"
 GUEST_RUNNER = "wsb_guest.py"
+# Started by ``wsb exec ... -r System`` after the confirmed start. A ``LogonCommand`` never
+# runs under ``wsb start`` without ``wsb connect`` (live check 31.10.2026, app 0.8.107.0).
+GUEST_COMMAND = f"{GUEST_TOOLS}\\python\\python.exe -I -X utf8 {GUEST_IN}\\{GUEST_RUNNER}"
 RESULT_FILE = "result.json"
 DONE_FILE = "done"
 RUN_ID = re.compile(r"^[a-z0-9][a-z0-9-]{1,62}$")
@@ -275,7 +278,6 @@ def render_config(
             "    </MappedFolder>\n"
         )
 
-    command = f"{GUEST_TOOLS}\\python\\python.exe -I -X utf8 {GUEST_IN}\\{GUEST_RUNNER}"
     return (
         "<Configuration>\n"
         "  <VGpu>Disable</VGpu>\n"
@@ -291,9 +293,6 @@ def render_config(
         + folder(tools_dir, GUEST_TOOLS, True)
         + folder(output_dir, GUEST_OUT, False)
         + "  </MappedFolders>\n"
-        "  <LogonCommand>\n"
-        f"    <Command>{escape(command)}</Command>\n"
-        "  </LogonCommand>\n"
         "</Configuration>\n"
     )
 
@@ -338,6 +337,8 @@ def audit_config(xml_text: str, *, allowed_root: Path) -> list[str]:
         problems.append(f"expected three mapped folders, found {mapped_count}")
     if len(writable) != 1:
         problems.append(f"expected exactly one writable mapping, found {len(writable)}")
+    if root.find("LogonCommand") is not None:
+        problems.append("LogonCommand is set; the runner is started only by wsb exec")
     return problems
 
 
@@ -573,11 +574,19 @@ class StartUnclear(LauncherError):
         self.returned = set(returned or ())  # ids ``wsb start`` reported (ours), review WSB4
 
 
+class GuestProcess(Protocol):
+    """The host-side ``wsb exec`` client; it ends when the guest runner ends."""
+
+    def poll(self) -> int | None: ...
+    def kill(self) -> None: ...
+
+
 class Launcher(Protocol):
     def available(self) -> bool: ...
     def ids(self) -> set[str]: ...
     def any_running(self) -> bool: ...
     def start(self, staged: StagedRun, owned: set[str]) -> str: ...
+    def launch_guest(self, handle: str) -> GuestProcess: ...
     def running(self, handle: str) -> bool: ...
     def stop(self, handle: str) -> None: ...
 
@@ -682,6 +691,25 @@ class WindowsSandboxLauncher:
         if not listed:
             raise StartUnclear("started id is not listed", before, {handle})
         return handle
+
+    def launch_guest(self, handle: str) -> GuestProcess:
+        """Run the fixed runner command as SYSTEM in exactly our sandbox, without waiting.
+
+        ``wsb exec`` blocks until the guest process ends; its exit code is non-zero only
+        when the process could not be started (the guest's own code is just printed)."""
+        if self.wsb is None:
+            raise LauncherError("wsb.exe is not available")
+        argv = [str(self.wsb), "exec", "--id", handle, "-c", GUEST_COMMAND, "-r", "System"]
+        try:
+            return subprocess.Popen(  # noqa: S603 - fixed executable and command, argument list
+                argv,
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+            )
+        except (OSError, ValueError) as exc:
+            raise LauncherError(f"wsb exec failed: {type(exc).__name__}") from exc
 
     def running(self, handle: str) -> bool:
         return handle.lower() in self.ids()
@@ -830,12 +858,15 @@ def run_staged(
     started = clock()
     deadline = started + settings.test_timeout + settings.start_timeout
     handle: str | None = None
+    guest_process: GuestProcess | None = None
     known: set[str] = set()
     attempted = False
     try:
         attempted = True  # from here on, cleanup reconciles whatever may have started
         handle = launcher.start(staged, known)
         run.events.append(f"started {handle}")
+        guest_process = launcher.launch_guest(handle)
+        run.events.append("guest runner launched (wsb exec)")
         while True:
             free = free_mb()
             if free is not None:
@@ -850,6 +881,12 @@ def run_staged(
                 break
             if (staged.output_dir / DONE_FILE).exists():
                 run.status = "completed"
+                break
+            code = guest_process.poll()
+            if code not in (None, 0):
+                if (staged.output_dir / DONE_FILE).exists():  # finished just now
+                    continue
+                run.status, run.problem = "launch_error", f"wsb exec failed ({code})"
                 break
             if cancelled():
                 run.status, run.problem = "cancelled", "cancelled by the host"
@@ -872,6 +909,10 @@ def run_staged(
             if handle is not None:
                 known.add(handle)
             pending = _cleanup(launcher, before, known, handle, settings, clock, sleep, run)
+            if guest_process is not None:
+                # Host-side client only; the sandbox itself was stopped above.
+                with contextlib.suppress(OSError):
+                    guest_process.kill()
             run.seconds = round(clock() - started, 1)
             if pending is not None:
                 raise pending
