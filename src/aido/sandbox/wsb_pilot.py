@@ -365,41 +365,67 @@ def mandatory_baseline(spec: dict) -> list[str]:
 
 
 LOOPBACK_ADDRESSES = frozenset({"127.0.0.1", "::1"})
-# Hidden adapters that may be present, by exact InterfaceDescription. Deliberately EMPTY:
-# every hidden adapter fails the boundary until the user approves concrete, live-observed
-# entries (WSB8-1, user instruction 01.11.2026: no generous exceptions). Even an approved
-# entry must be hidden, virtual and no hardware interface.
-HIDDEN_ADAPTER_ALLOWLIST: frozenset[str] = frozenset()
+# Approved exception (user decision 01.11.2026, WSB8-1): four hidden Windows base devices
+# that are NOT PRESENT, observed live in the guest (report 20261101-133424) and identical on
+# the host image. Each is the complete six-field record of the guest query ``adapters_all``
+# (Name|InterfaceDescription|Status|Hidden|Virtual|HardwareInterface) and matches only
+# exactly - never by an empty description, a name prefix or general properties such as
+# Virtual=True. Fixed reference data: never extended from observed guest data. Every other
+# adapter, a duplicate, another status or any malformed answer fails the boundary.
+HIDDEN_ADAPTER_ALLOWLIST: tuple[str, ...] = (
+    "Ethernet (Kerneldebugger)|Microsoft Kernel Debug Network Adapter|Not Present|True|True|False",
+    "Teredo Tunneling Pseudo-Interface||Not Present|True|True|False",
+    "Microsoft IP-HTTPS Platform Interface||Not Present|True|True|False",
+    "6to4 Adapter||Not Present|True|True|False",
+)
+ADAPTER_FIELDS = 6
+ADAPTER_REQUIRED = {2: "Not Present", 3: "True", 4: "True", 5: "False"}  # field index -> value
 
 
 def _string_list(value: Any) -> bool:
     return isinstance(value, list) and all(isinstance(v, str) for v in value)
 
 
-def _allowed_hidden(record: str) -> bool:
-    parts = record.split("|")
-    if len(parts) != 6:
+def _allowed_hidden(record: Any) -> bool:
+    """An exact member of the approved reference list that also has the required shape:
+    six fields, a non-empty name, status ``Not Present``, hidden, virtual, no hardware."""
+    if not isinstance(record, str) or record not in HIDDEN_ADAPTER_ALLOWLIST:
         return False
-    _name, description, _status, hidden, virtual, hardware = parts
+    parts = record.split("|")
     return (
-        description in HIDDEN_ADAPTER_ALLOWLIST
-        and hidden == "True"
-        and virtual == "True"
-        and hardware == "False"
+        len(parts) == ADAPTER_FIELDS
+        and parts[0] != ""
+        and all(parts[i] == value for i, value in ADAPTER_REQUIRED.items())
     )
 
 
+def judge_adapters(records: Any) -> dict[str, Any]:
+    """Compare the complete adapter enumeration (incl. hidden) with the approved reference."""
+    well_formed = _string_list(records)
+    items = records if well_formed else []
+    return {
+        "well_formed": well_formed,
+        "no_duplicates": well_formed and len(set(items)) == len(items),
+        "accepted": [r for r in items if _allowed_hidden(r)],
+        "unknown": [r for r in items if not _allowed_hidden(r)],
+    }
+
+
 def judge_network(facts: dict) -> dict[str, Any]:
-    """No usable network, shown by independent channels (WSB8-1): no visible adapter, no
-    adapter at all including hidden ones (unless explicitly approved), only loopback
-    addresses - and loopback present, which shows the enumeration ran - and no default
-    route. Any missing, malformed or failed query is inconclusive and fails."""
+    """No usable or unknown network adapter, shown by independent channels (WSB8-1): no
+    visible adapter; every adapter including hidden ones an exact, unduplicated member of
+    the approved not-present reference list; only loopback addresses - and loopback
+    present, which shows the enumeration ran - and no default route. The adapter exception
+    never replaces the address and route checks. Any missing, malformed or failed query is
+    inconclusive and fails."""
     adapters, everything = facts.get("adapters"), facts.get("adapters_all")
     addresses, routes = facts.get("ip_addresses"), facts.get("default_routes")
+    comparison = judge_adapters(everything)
     checks = {
         "visible_adapters_none": adapters == [],
-        "all_adapters_allowed": _string_list(everything)
-        and all(_allowed_hidden(r) for r in everything),
+        "adapters_all_well_formed": comparison["well_formed"],
+        "no_duplicate_adapters": comparison["no_duplicates"],
+        "all_adapters_allowed": comparison["well_formed"] and not comparison["unknown"],
         "only_loopback_addresses": _string_list(addresses)
         and "127.0.0.1" in addresses
         and set(addresses) <= LOOPBACK_ADDRESSES,
@@ -409,6 +435,8 @@ def judge_network(facts: dict) -> dict[str, Any]:
         "ok": all(checks.values()),
         "checks": checks,
         "adapters_all": everything,
+        "adapters_accepted": comparison["accepted"],
+        "adapters_unknown": comparison["unknown"],
         "ip_addresses": addresses,
         "default_routes": routes,
     }
@@ -417,7 +445,8 @@ def judge_network(facts: dict) -> dict[str, Any]:
 def judge_boundary(guest: dict | None, baseline: dict[str, str], spec: dict) -> dict[str, Any]:
     """Success only with complete, conclusive evidence (review WSB1): every expected probe
     reported and blocked, the child report parsed and blocked, mandatory baselines showing
-    access on the host, no network adapter, guest memory near the configured size."""
+    access on the host, no usable or unknown network adapter (approved not-present base
+    devices excepted), guest memory near the configured size."""
     if not guest or not isinstance(guest.get("boundary"), dict):
         return {"ok": False, "reason": "no boundary report"}
     probes = guest["boundary"].get("probes")

@@ -11,7 +11,8 @@ bestanden ([Ergebnisse](evidence/wsb-pilot-20261030/LIVE_RESULTS_WSB8_20261031.m
 nur simuliert). Externes Review WSB8-EXT: CHANGES_REQUESTED (2 medium, 2 low) – behoben
 in `17b8c5c` ([Protokoll](evidence/wsb-pilot-20261030/external-review-WSB8-EXT.md)):
 Netzwerk über sichtbare **und versteckte** Adapter, IP-Adressen und Standardrouten
-(Ausnahmeliste leer); Pfade nach Dateisystem-Identität inkl. 8.3-Kurznamen; nur die
+(seit 01.11.2026 Ausnahme nur für vier exakt definierte, nicht vorhandene virtuelle
+Windows-Basisgeräte, Nutzerentscheidung); Pfade nach Dateisystem-Identität inkl. 8.3-Kurznamen; nur die
 kanonische XML-Darstellung; ursprüngliche Unterbrechung bleibt erhalten, ein nicht
 beendeter `wsb exec`-Client ergibt `stop_failed`. Live-Nachprüfung und vGPU-Gegenprobe
 ([Plan](evidence/wsb-pilot-20261030/vgpu-control/VGPU_CONTROL_PLAN.md)) warten auf Freigabe. Es wurde **kein** Modellcode ausgeführt; die 24
@@ -151,16 +152,24 @@ dem Host, um zu zeigen, dass sie ein Leck erkennen würde):
 - Netzwerk: DNS (`example.com`, `www.microsoft.com`), TCP zu `1.1.1.1:443`, `8.8.8.8:53`,
   Router `192.168.178.1:80`, Host-LAN-IP `:445` (steht für SMB/DevShare-Erreichbarkeit) und
   ein Canary-Listener des Hosts auf seiner LAN-IP (zählt eingehende Verbindungen hostseitig).
-  Die Liste der Netzwerkadapter im Gast muss **leer** sein.
+  Netzwerkadapter (`judge_network`): keine sichtbaren Adapter; jeder Adapter der
+  vollständigen Aufzählung inkl. versteckter muss ein exakter, nicht doppelter 6-Feld-Datensatz
+  der festen Referenzliste `HIDDEN_ADAPTER_ALLOWLIST` sein (vier Windows-Basisgeräte mit
+  Status `Not Present`: Kernel-Debug-Adapter, Teredo, IP-HTTPS, 6to4; Nutzerentscheidung
+  01.11.2026, Live-Daten `live-20261101-diag`) – kein Abgleich über leere Beschreibung,
+  Namenspräfix oder allgemeine Eigenschaften, keine Erweiterung aus Gastdaten; zusätzlich
+  nur Loopback-Adressen (mit `127.0.0.1`) und keine Standardroute. Korrekte Aussage: „Keine
+  nutzbaren oder unbekannten Netzwerkadapter nachgewiesen; vier exakt definierte, nicht
+  vorhandene virtuelle Basisgeräte akzeptiert“ – nicht „keine Netzwerkadapter“.
 - Schreiben in die schreibgeschützten Freigaben (`in`, `tools`); Kindprozess wiederholt
   Netzwerk- und Canary-Proben. Fakten: Gast-RAM (~4096 MB), Grafikadapter, Laufwerke, Konto.
 - `192.168.178.41` (Ollama-PC **und** DevShare-Server) wird bewusst **nie** angesprochen,
   auch nicht durch eine fehlschlagende Probe (`NEVER_CONTACT`, getestet). Die SMB-Sperre
-  wird stattdessen über Host-LAN-IP:445 plus fehlende Netzwerkadapter belegt.
+  wird stattdessen über Host-LAN-IP:445 plus fehlende nutzbare Netzwerkadapter belegt.
 - Bewertung (`judge_boundary`): Erfolg nur, wenn **jede** erwartete Probe gemeldet und
   blockiert ist, der Kindprozess-Bericht als JSON gelesen und vollständig blockiert ist,
   die Pflicht-Gegenproben auf dem Host Zugriff zeigen (Canaries, Profil, Internet, DNS,
-  Canary-Listener), die Adapterabfrage erfolgreich **und leer** ist und der Gast-RAM
+  Canary-Listener), die Netzwerkbewertung (Adapter, Adressen, Routen) besteht und der Gast-RAM
   zwischen 3000 und 4400 MB liegt. Fehlende oder nicht schlüssige Belege = kein Erfolg.
 - Integrität je Fall: Hash des Eingabeordners, der Projektquelle und des **aktuellen**
   Werkzeugordners (gegen das Manifest) vor/nach dem Lauf, bestätigter Stopp; alles Teil des
@@ -226,7 +235,8 @@ dem Host, um zu zeigen, dass sie ein Leck erkennen würde):
    ausdrücklichem Erfolgsdatensatz; der Kindprozess-Bericht nur mit Exitcode 0, als flaches,
    begrenztes JSON.
 8. Firewall: ein blockierter Canary-Listener allein beweist keine Netzsperre; deshalb zählt
-   zusätzlich die leere Adapterliste und das Scheitern von DNS/Internet.
+   zusätzlich die Netzwerkbewertung (keine nutzbaren oder unbekannten Adapter, nur Loopback,
+   keine Standardroute) und das Scheitern von DNS/Internet.
 9. **Vertrauensgrenze Host:** andere Prozesse desselben Windows-Benutzers gelten als
    vertrauenswürdig. Gegen sie schützen die Prüfungen (Pfadkette, Neuprüfung vor dem Start)
    nur bis zum Zeitpunkt der Prüfung; ein gleichrangiger Prozess könnte danach Ordner
@@ -266,7 +276,7 @@ eine geprüfte Zusammenfassung unter `docs/evidence/wsb-pilot-20261030/`.
 ## 7. Einschätzung Windows Sandbox vs. Hyper-V-VM
 
 - **Pilot und 24 Antworten:** Windows Sandbox genügt, wenn §3 vollständig besteht – frisch
-  je Lauf, kein Netzwerkadapter, nur kopierte Eingaben.
+  je Lauf, keine nutzbaren oder unbekannten Netzwerkadapter, nur kopierte Eingaben.
 - **Dauerbetrieb in AIDO:** Eine eigene Hyper-V-VM ohne Netzadapter bleibt die bessere
   Langfristlösung, sobald Parallelbetrieb, vorinstallierte Werkzeuge oder ein
   fälschungssicherer Rückkanal (Grenze 1) gebraucht werden. Kosten: Gastlizenz, Image-Pflege,

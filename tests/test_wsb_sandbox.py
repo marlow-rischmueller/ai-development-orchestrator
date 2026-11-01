@@ -1379,3 +1379,46 @@ def test_ids_found_by_an_interrupted_reconciliation_are_stopped_on_retry(root, p
             free_mb=lambda: 8000,
         )
     assert state["stops"] >= 2 and not launcher.vms
+
+
+# Raw guest answer of the live diagnosis 20261101-133424 (``facts.raw.adapters_all``).
+LIVE_ADAPTERS_ALL_STDOUT = (
+    '{"ok":true,"count":4,"names":["Ethernet (Kerneldebugger)|Microsoft Kernel Debug Network '
+    'Adapter|Not Present|True|True|False","Teredo Tunneling Pseudo-Interface||Not Present|True|'
+    'True|False","Microsoft IP-HTTPS Platform Interface||Not Present|True|True|False","6to4 '
+    'Adapter||Not Present|True|True|False"]}\n'
+)
+
+
+def test_the_live_hidden_adapter_answer_passes_only_with_the_other_channels_clean() -> None:
+    """The recorded live answer through the guest parser and the host boundary judgement:
+    accepted as approved not-present base devices, but never instead of the address, route,
+    probe or graphics checks."""
+    import subprocess as sp
+
+    from aido.sandbox import wsb_guest, wsb_pilot
+
+    records = wsb_guest._structured(sp.CompletedProcess([], 0, LIVE_ADAPTERS_ALL_STDOUT, ""))
+    assert records == list(wsb_pilot.HIDDEN_ADAPTER_ALLOWLIST)
+    spec = wsb_pilot.probe_spec("t" * 32, [Path("C:/a"), Path("C:/b")], None)
+    baseline = dict.fromkeys(wsb_pilot.mandatory_baseline(spec), "allowed")
+    guest = _complete_guest(spec)
+    guest["boundary"]["facts"]["adapters_all"] = records
+    verdict = wsb_pilot.judge_boundary(guest, baseline, spec)
+    assert verdict["ok"] is True
+    assert verdict["network"]["adapters_accepted"] == records
+    for key, value in (
+        ("default_routes", ["::/0|Teredo Tunneling Pseudo-Interface|::"]),
+        ("ip_addresses", ["127.0.0.1", "::1", "2001:0:53aa:64c::1"]),
+        ("adapters", ["6to4 Adapter"]),
+        ("adapters_all", [*records, records[0]]),
+        ("adapters_all", [r.replace("Not Present", "Up") for r in records]),
+    ):
+        changed = _complete_guest(spec)
+        changed["boundary"]["facts"]["adapters_all"] = list(records)
+        changed["boundary"]["facts"][key] = value
+        assert wsb_pilot.judge_boundary(changed, baseline, spec)["ok"] is False, (key, value)
+    probe = _complete_guest(spec)
+    probe["boundary"]["facts"]["adapters_all"] = list(records)
+    probe["boundary"]["probes"]["tcp_internet_https"] = {"outcome": "allowed"}
+    assert wsb_pilot.judge_boundary(probe, baseline, spec)["ok"] is False

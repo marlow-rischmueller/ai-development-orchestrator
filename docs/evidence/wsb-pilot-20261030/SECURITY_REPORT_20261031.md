@@ -28,6 +28,12 @@ Vorher müssen erfüllt sein:
 
 ## Was live nachgewiesen ist
 
+> **Korrektur 01.11.2026:** „keinen Netzwerkadapter“ beruhte am 31.10. nur auf der Abfrage
+> **sichtbarer** Adapter. Mit `-IncludeHidden` zeigt der Gast vier versteckte Windows-
+> Basisgeräte mit Status `Not Present` ([LIVE_DIAGNOSE_20261101.md](LIVE_DIAGNOSE_20261101.md)).
+> Korrekte Aussage: „Keine nutzbaren oder unbekannten Netzwerkadapter nachgewiesen; vier exakt
+> definierte, nicht vorhandene virtuelle Basisgeräte akzeptiert.“
+
 | Schutzziel | Nachweis (live) |
 |---|---|
 | Kein Netzwerk | Gast hat **keinen** Netzwerkadapter; DNS, Internet (TCP 443/53), Router, Host-SMB (445) und ein Host-Canary-Listener sind aus dem Gast und aus einem Kindprozess blockiert; der Listener zählte 0 Verbindungen; dieselben Ziele sind vom Host aus erreichbar (Gegenprobe) |

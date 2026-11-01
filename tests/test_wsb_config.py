@@ -380,7 +380,7 @@ HIDDEN_WAN = "LAN-Verbindung* 6|WAN Miniport (IP)|Up|True|True|False"
     ("change", "reason"),
     [
         ({"adapters": ["Ethernet"]}, "visible adapter"),
-        ({"adapters_all": [HIDDEN_WAN]}, "hidden adapter, allowlist empty"),
+        ({"adapters_all": [HIDDEN_WAN]}, "hidden adapter not approved"),
         ({"adapters_all": ["Ethernet|Intel(R) I219-LM|Disconnected|False|False|True"]}, "nic"),
         ({"adapters_all": ["broken record"]}, "malformed record"),
         ({"adapters_all": "error RuntimeError"}, "hidden query failed"),
@@ -403,17 +403,162 @@ def test_any_sign_of_a_usable_network_fails(change, reason) -> None:
     assert verdict["ok"] is False, reason
 
 
-def test_the_hidden_adapter_allowlist_is_empty_and_strict(monkeypatch) -> None:
+# Live guest data of report 20261101-133424 (identical on the host image), approved by the
+# user on 01.11.2026 as exact six-field records.
+KDNET = (
+    "Ethernet (Kerneldebugger)|Microsoft Kernel Debug Network Adapter|Not Present|True|True|False"
+)
+TEREDO = "Teredo Tunneling Pseudo-Interface||Not Present|True|True|False"
+IPHTTPS = "Microsoft IP-HTTPS Platform Interface||Not Present|True|True|False"
+SIXTOFOUR = "6to4 Adapter||Not Present|True|True|False"
+LIVE_HIDDEN = [KDNET, TEREDO, IPHTTPS, SIXTOFOUR]
+NETWORK_LIVE = {**NETWORK_OK, "adapters_all": list(LIVE_HIDDEN)}
+
+
+def test_the_approved_reference_is_exactly_the_four_live_records() -> None:
     from aido.sandbox import wsb_pilot
 
-    assert frozenset() == wsb_pilot.HIDDEN_ADAPTER_ALLOWLIST  # no exception without approval
-    monkeypatch.setattr(wsb_pilot, "HIDDEN_ADAPTER_ALLOWLIST", frozenset({"WAN Miniport (IP)"}))
-    facts = {**NETWORK_OK, "adapters_all": [HIDDEN_WAN]}
-    assert wsb_pilot.judge_network(facts)["ok"] is True  # mechanism for an approved entry
-    for record in (
-        "x|WAN Miniport (IP)|Up|False|True|False",  # not hidden
-        "x|WAN Miniport (IP)|Up|True|False|False",  # not virtual
-        "x|WAN Miniport (IP)|Up|True|True|True",  # hardware interface
-        "x|WAN Miniport (IPv6)|Up|True|True|False",  # other description
-    ):
-        assert not wsb_pilot.judge_network({**NETWORK_OK, "adapters_all": [record]})["ok"]
+    assert tuple(LIVE_HIDDEN) == wsb_pilot.HIDDEN_ADAPTER_ALLOWLIST
+    assert isinstance(wsb_pilot.HIDDEN_ADAPTER_ALLOWLIST, tuple)  # fixed, not a mutable set
+    assert len(set(wsb_pilot.HIDDEN_ADAPTER_ALLOWLIST)) == 4
+    for record in wsb_pilot.HIDDEN_ADAPTER_ALLOWLIST:
+        name, _description, *rest = record.split("|")
+        assert name
+        assert rest == ["Not Present", "True", "True", "False"]
+
+
+def test_the_live_guest_enumeration_passes_and_is_reported() -> None:
+    from aido.sandbox import wsb_pilot
+
+    verdict = wsb_pilot.judge_network(NETWORK_LIVE)
+    assert verdict["ok"] is True
+    assert verdict["adapters_accepted"] == LIVE_HIDDEN
+    assert verdict["adapters_unknown"] == []
+    for subset in ([], [TEREDO], [KDNET, SIXTOFOUR], list(reversed(LIVE_HIDDEN))):
+        assert wsb_pilot.judge_network({**NETWORK_OK, "adapters_all": subset})["ok"] is True
+
+
+def _variants(record: str) -> list[str]:
+    """Every single-field change of a record, plus spelling and separator tricks."""
+    parts = record.split("|")
+    alternatives = {
+        0: ["", parts[0] + " ", parts[0].upper(), parts[0][:-1], "Ethernet", "x"],
+        1: ["", "x", " ", "WAN Miniport (IP)", "Microsoft Kernel Debug Network Adapter"],
+        2: ["Up", "Disconnected", "Disabled", "Not present", "", "Unknown", "NotPresent"],
+        3: ["False", "true", "", "1"],
+        4: ["False", "true", "", "1"],
+        5: ["True", "false", "", "0"],
+    }
+    out = []
+    for i, values in alternatives.items():
+        for value in values:
+            if value != parts[i]:
+                out.append("|".join([*parts[:i], value, *parts[i + 1 :]]))
+    out += [
+        record + "|",  # seventh field
+        "|".join(parts[:-1]),  # five fields
+        record.replace("|", "||", 1),
+        " " + record,
+        record + " ",
+        record + "\n",
+        record.replace("|", ";"),
+    ]
+    return out
+
+
+@pytest.mark.parametrize("record", LIVE_HIDDEN)
+def test_any_change_of_a_single_field_is_refused(record) -> None:
+    from aido.sandbox import wsb_pilot
+
+    variants = _variants(record)
+    assert len(variants) > 30
+    others = [r for r in LIVE_HIDDEN if r != record]
+    for variant in variants:
+        verdict = wsb_pilot.judge_network({**NETWORK_OK, "adapters_all": [*others, variant]})
+        assert verdict["ok"] is False, variant
+        assert verdict["adapters_unknown"] == [variant]
+
+
+@pytest.mark.parametrize(
+    ("adapters_all", "reason"),
+    [
+        ([*LIVE_HIDDEN, KDNET], "duplicate"),
+        ([TEREDO, TEREDO], "duplicate only"),
+        ([*LIVE_HIDDEN, HIDDEN_WAN], "additional hidden adapter"),
+        (
+            [*LIVE_HIDDEN, "LAN-Verbindung* 6|WAN Miniport (IP)|Not Present|True|True|False"],
+            "additional not-present adapter",
+        ),
+        ([*LIVE_HIDDEN, "Ethernet|Intel(R) I219-LM|Disconnected|False|False|True"], "nic"),
+        (
+            [*LIVE_HIDDEN, "Ethernet|Microsoft Hyper-V Network Adapter|Up|False|True|False"],
+            "virtual nic",
+        ),
+        ([*LIVE_HIDDEN, "Unknown||Not Present|True|True|False"], "other empty description"),
+        (
+            [*LIVE_HIDDEN, "Teredo Tunneling Pseudo-Interface 2||Not Present|True|True|False"],
+            "name prefix",
+        ),
+        ([*LIVE_HIDDEN, ""], "empty record"),
+        ([*LIVE_HIDDEN, None], "null record"),
+        ([*LIVE_HIDDEN, 1], "number record"),
+        ([*LIVE_HIDDEN, LIVE_HIDDEN], "nested list"),
+        ([*LIVE_HIDDEN, {"Name": "6to4 Adapter"}], "object record"),
+        (tuple(LIVE_HIDDEN), "tuple instead of list"),
+        ("|".join(LIVE_HIDDEN), "string instead of list"),
+        ({"names": LIVE_HIDDEN}, "object instead of list"),
+        ("error RuntimeError", "query failed"),
+        (None, "query missing"),
+    ],
+)
+def test_unknown_duplicate_or_malformed_adapters_are_refused(adapters_all, reason) -> None:
+    from aido.sandbox import wsb_pilot
+
+    verdict = wsb_pilot.judge_network({**NETWORK_OK, "adapters_all": adapters_all})
+    assert verdict["ok"] is False, reason
+    checks = verdict["checks"]
+    assert not (checks["all_adapters_allowed"] and checks["no_duplicate_adapters"]), reason
+
+
+def test_a_missing_adapter_query_fails_even_with_the_approved_list() -> None:
+    from aido.sandbox import wsb_pilot
+
+    facts = {k: v for k, v in NETWORK_LIVE.items() if k != "adapters_all"}
+    assert wsb_pilot.judge_network(facts)["ok"] is False
+
+
+@pytest.mark.parametrize(
+    ("change", "reason"),
+    [
+        ({"adapters": ["Teredo Tunneling Pseudo-Interface"]}, "approved adapter visible"),
+        ({"adapters": ["Ethernet"]}, "visible adapter"),
+        ({"adapters": None}, "visible query missing"),
+        ({"ip_addresses": ["127.0.0.1", "::1", "2001:0:53aa:64c::1"]}, "teredo address"),
+        ({"ip_addresses": ["127.0.0.1", "::1", "2002:c0a8:b232::c0a8:b232"]}, "6to4 address"),
+        ({"ip_addresses": ["127.0.0.1", "::1", "169.254.10.1"]}, "link-local address"),
+        ({"ip_addresses": ["127.0.0.1", "192.168.178.50"]}, "lan address"),
+        ({"ip_addresses": ["::1"]}, "ipv4 loopback missing"),
+        ({"ip_addresses": None}, "address query missing"),
+        ({"default_routes": ["::/0|Teredo Tunneling Pseudo-Interface|::"]}, "teredo route"),
+        ({"default_routes": ["::/0|6to4 Adapter|2002:c058:6301::c058:6301"]}, "6to4 route"),
+        ({"default_routes": ["0.0.0.0/0|Ethernet|192.168.178.1"]}, "default route"),
+        ({"default_routes": "error RuntimeError"}, "route query failed"),
+    ],
+)
+def test_addresses_and_routes_still_fail_with_all_four_approved_adapters(change, reason) -> None:
+    from aido.sandbox import wsb_pilot
+
+    assert wsb_pilot.judge_network(NETWORK_LIVE)["ok"] is True
+    verdict = wsb_pilot.judge_network({**NETWORK_LIVE, **change})
+    assert verdict["ok"] is False, reason
+    assert verdict["checks"]["all_adapters_allowed"] is True  # failed on its own channel
+
+
+def test_the_reference_is_never_extended_from_guest_data() -> None:
+    from aido.sandbox import wsb_pilot
+
+    before = wsb_pilot.HIDDEN_ADAPTER_ALLOWLIST
+    for _ in range(2):
+        wsb_pilot.judge_network({**NETWORK_OK, "adapters_all": [HIDDEN_WAN]})
+    assert wsb_pilot.HIDDEN_ADAPTER_ALLOWLIST is before
+    assert not wsb_pilot.judge_network({**NETWORK_OK, "adapters_all": [HIDDEN_WAN]})["ok"]
