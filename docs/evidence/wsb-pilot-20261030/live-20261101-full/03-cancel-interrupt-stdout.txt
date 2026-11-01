@@ -1,0 +1,4 @@
+cancel: cancelled True 106.8 ['started 1e49d420-6f88-455b-b7f4-6c2e77fb827f', 'guest runner launched (wsb exec)', "stopped and verified: ['1e49d420-6f88-455b-b7f4-6c2e77fb827f']"]
+list after cancel: []
+interrupt: {'raised_after_cleanup': True, 'seconds': 107.5}
+list after interrupt: []

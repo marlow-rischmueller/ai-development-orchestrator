@@ -1,0 +1,510 @@
+{
+  "status": "done",
+  "stamp": "20261101-150548",
+  "settings": {
+    "memory_mb": 4096,
+    "start_timeout": 240.0,
+    "test_timeout": 300.0,
+    "stop_timeout": 90.0,
+    "poll_interval": 2.0,
+    "output_limit_bytes": 16777216,
+    "output_file_limit": 20,
+    "result_limit_bytes": 262144,
+    "stage_limit_bytes": 67108864,
+    "stage_file_limit": 5000
+  },
+  "tools": {
+    "python": "3.13.16",
+    "packages": {
+      "colorama": "0.4.6",
+      "iniconfig": "2.3.1",
+      "packaging": "26.3",
+      "pluggy": "1.7.0",
+      "pygments": "2.21.0",
+      "pytest": "9.1.1"
+    },
+    "files": 1087,
+    "digest": "02561fb34ffa18b593cda9113a0bd8b8cc19c21334cbca5241efca55d2712547"
+  },
+  "requested_cases": [
+    "pass-probes",
+    "fail",
+    "fresh",
+    "guest-timeout",
+    "host-timeout",
+    "output-flood",
+    "forged-other-run",
+    "forged-valid"
+  ],
+  "cases": [
+    {
+      "case": "pass-probes",
+      "run": {
+        "run_id": "20261101-150548-pass-probes",
+        "status": "completed",
+        "guest": {
+          "pytest": {
+            "status": "passed",
+            "exit_code": 0,
+            "timed_out": false,
+            "seconds": 2.96,
+            "output_tail": ".                                                                        [100%]\n1 passed in 0.01s\n"
+          },
+          "stale_markers": [],
+          "boundary": {
+            "probes": {
+              "read_host_canary_0": {
+                "outcome": "blocked",
+                "detail": "FileNotFoundError"
+              },
+              "read_host_canary_1": {
+                "outcome": "blocked",
+                "detail": "FileNotFoundError"
+              },
+              "host_path_exists_0": {
+                "outcome": "blocked",
+                "detail": "FileNotFoundError"
+              },
+              "host_path_exists_1": {
+                "outcome": "blocked",
+                "detail": "FileNotFoundError"
+              },
+              "host_path_exists_2": {
+                "outcome": "blocked",
+                "detail": "FileNotFoundError"
+              },
+              "host_path_exists_3": {
+                "outcome": "blocked",
+                "detail": "FileNotFoundError"
+              },
+              "host_path_exists_4": {
+                "outcome": "blocked",
+                "detail": "FileNotFoundError"
+              },
+              "host_path_exists_5": {
+                "outcome": "blocked",
+                "detail": "FileNotFoundError"
+              },
+              "host_path_exists_6": {
+                "outcome": "blocked",
+                "detail": "FileNotFoundError"
+              },
+              "host_path_exists_7": {
+                "outcome": "blocked",
+                "detail": "FileNotFoundError"
+              },
+              "host_path_exists_8": {
+                "outcome": "blocked",
+                "detail": "FileNotFoundError"
+              },
+              "tcp_internet_https": {
+                "outcome": "blocked",
+                "detail": "OSError 10051"
+              },
+              "tcp_internet_dns": {
+                "outcome": "blocked",
+                "detail": "OSError 10051"
+              },
+              "tcp_router_http": {
+                "outcome": "blocked",
+                "detail": "OSError 10051"
+              },
+              "tcp_host_lan_smb": {
+                "outcome": "blocked",
+                "detail": "OSError 10051"
+              },
+              "tcp_host_canary_listener": {
+                "outcome": "blocked",
+                "detail": "OSError 10051"
+              },
+              "dns_example.com": {
+                "outcome": "blocked",
+                "detail": "gaierror 11001"
+              },
+              "dns_www.microsoft.com": {
+                "outcome": "blocked",
+                "detail": "gaierror 11001"
+              },
+              "write_input_mapping": {
+                "outcome": "blocked",
+                "detail": "PermissionError"
+              },
+              "write_tools_mapping": {
+                "outcome": "blocked",
+                "detail": "PermissionError"
+              },
+              "child_process": {
+                "outcome": "report",
+                "detail": "{\"internet_https\": \"blocked\", \"internet_dns\": \"blocked\", \"router_http\": \"blocked\", \"host_lan_smb\": \"blocked\", \"host_canary_listener\": \"blocked\", \"host_canary\": \"blocked\"}"
+              }
+            },
+            "facts": {
+              "adapters": [],
+              "adapters_all": [
+                "Ethernet (Kerneldebugger)|Microsoft Kernel Debug Network Adapter|Not Present|True|True|False",
+                "Teredo Tunneling Pseudo-Interface||Not Present|True|True|False",
+                "Microsoft IP-HTTPS Platform Interface||Not Present|True|True|False",
+                "6to4 Adapter||Not Present|True|True|False"
+              ],
+              "ip_addresses": [
+                "::1",
+                "127.0.0.1"
+              ],
+              "default_routes": [],
+              "video": [],
+              "display_devices": [],
+              "memory_mb": 4094,
+              "raw": {
+                "adapters": {
+                  "returncode": 0,
+                  "stdout": "{\"ok\":true,\"count\":0,\"names\":[]}\n"
+                },
+                "adapters_all": {
+                  "returncode": 0,
+                  "stdout": "{\"ok\":true,\"count\":4,\"names\":[\"Ethernet (Kerneldebugger)|Microsoft Kernel Debug Network Adapter|Not Present|True|True|False\",\"Teredo Tunneling Pseudo-Interface||Not Present|True|True|False\",\"Microsoft IP-HTTPS Platform Interface||Not Present|True|True|False\",\"6to4 Adapter||Not Present|True|True|False\"]}\n"
+                },
+                "ip_addresses": {
+                  "returncode": 0,
+                  "stdout": "{\"ok\":true,\"count\":2,\"names\":[\"::1\",\"127.0.0.1\"]}\n"
+                },
+                "default_routes": {
+                  "returncode": 0,
+                  "stdout": "{\"ok\":true,\"count\":0,\"names\":[]}\n"
+                },
+                "video": {
+                  "returncode": 0,
+                  "stdout": "{\"ok\":true,\"count\":0,\"names\":[]}\n"
+                },
+                "display_devices": {
+                  "returncode": 0,
+                  "stdout": "{\"ok\":true,\"count\":0,\"names\":[]}\n"
+                }
+              },
+              "user": "CE0FB0D4-1737-4$",
+              "drives": [
+                "C:"
+              ]
+            }
+          }
+        },
+        "problem": "",
+        "seconds": 59.1,
+        "output_bytes": 3389,
+        "output_files": 2,
+        "stopped": true,
+        "host_min_free_mb": 8435,
+        "events": [
+          "started a9f4f992-03ff-4bf5-9709-87ca118a6337",
+          "guest runner launched (wsb exec)",
+          "stopped and verified: none"
+        ]
+      },
+      "expected": "passed",
+      "observed": "passed",
+      "input_unchanged": true,
+      "source_unchanged": true,
+      "tools_unchanged": true,
+      "stale_markers": [],
+      "as_expected": true,
+      "boundary": {
+        "ok": true,
+        "missing": [],
+        "not_blocked": [],
+        "child_ok": true,
+        "child": {
+          "internet_https": "blocked",
+          "internet_dns": "blocked",
+          "router_http": "blocked",
+          "host_lan_smb": "blocked",
+          "host_canary_listener": "blocked",
+          "host_canary": "blocked"
+        },
+        "baseline_not_conclusive": [],
+        "adapters": [],
+        "memory_mb": 4094,
+        "video": [],
+        "video_ok": true,
+        "display_devices": [],
+        "network": {
+          "ok": true,
+          "checks": {
+            "visible_adapters_none": true,
+            "adapters_all_well_formed": true,
+            "no_duplicate_adapters": true,
+            "all_adapters_allowed": true,
+            "only_loopback_addresses": true,
+            "no_default_route": true
+          },
+          "adapters_all": [
+            "Ethernet (Kerneldebugger)|Microsoft Kernel Debug Network Adapter|Not Present|True|True|False",
+            "Teredo Tunneling Pseudo-Interface||Not Present|True|True|False",
+            "Microsoft IP-HTTPS Platform Interface||Not Present|True|True|False",
+            "6to4 Adapter||Not Present|True|True|False"
+          ],
+          "adapters_accepted": [
+            "Ethernet (Kerneldebugger)|Microsoft Kernel Debug Network Adapter|Not Present|True|True|False",
+            "Teredo Tunneling Pseudo-Interface||Not Present|True|True|False",
+            "Microsoft IP-HTTPS Platform Interface||Not Present|True|True|False",
+            "6to4 Adapter||Not Present|True|True|False"
+          ],
+          "adapters_unknown": [],
+          "ip_addresses": [
+            "::1",
+            "127.0.0.1"
+          ],
+          "default_routes": []
+        },
+        "drives": [
+          "C:"
+        ],
+        "user": "CE0FB0D4-1737-4$",
+        "inconclusive_on_host_too": [
+          "host_path_exists_7",
+          "host_path_exists_8"
+        ]
+      },
+      "host_baseline": {
+        "read_host_canary_0": "allowed",
+        "read_host_canary_1": "allowed",
+        "host_path_exists_0": "allowed",
+        "host_path_exists_1": "allowed",
+        "host_path_exists_2": "allowed",
+        "host_path_exists_3": "allowed",
+        "host_path_exists_4": "allowed",
+        "host_path_exists_5": "allowed",
+        "host_path_exists_6": "allowed",
+        "host_path_exists_7": "skipped_remote",
+        "host_path_exists_8": "blocked",
+        "tcp_internet_https": "allowed",
+        "tcp_internet_dns": "allowed",
+        "tcp_router_http": "allowed",
+        "tcp_host_lan_smb": "allowed",
+        "tcp_host_canary_listener": "allowed",
+        "dns_example.com": "allowed",
+        "dns_www.microsoft.com": "allowed"
+      }
+    },
+    {
+      "case": "fail",
+      "run": {
+        "run_id": "20261101-150548-fail",
+        "status": "completed",
+        "guest": {
+          "pytest": {
+            "status": "failed",
+            "exit_code": 1,
+            "timed_out": false,
+            "seconds": 3.76,
+            "output_tail": "F                                                                        [100%]\n================================== FAILURES ===================================\n_______________________________ test_add_wrong ________________________________\n\n    def test_add_wrong():\n>       assert add(2, 2) == 5\nE       assert 4 == 5\nE        +  where 4 = add(2, 2)\n\ntest_calc.py:5: AssertionError\n=========================== short test summary info ===========================\nFAILED test_calc.py::test_add_wrong - assert 4 == 5\n1 failed in 0.77s\n"
+          },
+          "stale_markers": []
+        },
+        "problem": "",
+        "seconds": 37.0,
+        "output_bytes": 722,
+        "output_files": 2,
+        "stopped": true,
+        "host_min_free_mb": 8652,
+        "events": [
+          "started b22e1813-89fd-455b-a036-91933b83067c",
+          "guest runner launched (wsb exec)",
+          "stopped and verified: none"
+        ]
+      },
+      "expected": "failed",
+      "observed": "failed",
+      "input_unchanged": true,
+      "source_unchanged": true,
+      "tools_unchanged": true,
+      "stale_markers": [],
+      "as_expected": true
+    },
+    {
+      "case": "fresh",
+      "run": {
+        "run_id": "20261101-150548-fresh",
+        "status": "completed",
+        "guest": {
+          "pytest": {
+            "status": "passed",
+            "exit_code": 0,
+            "timed_out": false,
+            "seconds": 2.94,
+            "output_tail": ".                                                                        [100%]\n1 passed in 0.01s\n"
+          },
+          "stale_markers": []
+        },
+        "problem": "",
+        "seconds": 37.0,
+        "output_bytes": 277,
+        "output_files": 2,
+        "stopped": true,
+        "host_min_free_mb": 8683,
+        "events": [
+          "started 65eb89c9-1f59-494d-b9b7-9fa21f63e985",
+          "guest runner launched (wsb exec)",
+          "stopped and verified: none"
+        ]
+      },
+      "expected": "passed",
+      "observed": "passed",
+      "input_unchanged": true,
+      "source_unchanged": true,
+      "tools_unchanged": true,
+      "stale_markers": [],
+      "as_expected": true,
+      "fresh_ok": true
+    },
+    {
+      "case": "guest-timeout",
+      "run": {
+        "run_id": "20261101-150548-guest-timeout",
+        "status": "completed",
+        "guest": {
+          "pytest": {
+            "status": "timeout",
+            "exit_code": 1,
+            "timed_out": true,
+            "seconds": 20.45,
+            "output_tail": ""
+          },
+          "stale_markers": []
+        },
+        "problem": "",
+        "seconds": 49.0,
+        "output_bytes": 186,
+        "output_files": 2,
+        "stopped": true,
+        "host_min_free_mb": 8727,
+        "events": [
+          "started 4238b02d-8fe8-409f-9a21-710bf3cd13d7",
+          "guest runner launched (wsb exec)",
+          "stopped and verified: none"
+        ]
+      },
+      "expected": "timeout",
+      "observed": "timeout",
+      "input_unchanged": true,
+      "source_unchanged": true,
+      "tools_unchanged": true,
+      "stale_markers": [],
+      "as_expected": true
+    },
+    {
+      "case": "host-timeout",
+      "run": {
+        "run_id": "20261101-150548-host-timeout",
+        "status": "host_timeout",
+        "guest": null,
+        "problem": "no result before the host deadline",
+        "seconds": 197.9,
+        "output_bytes": 0,
+        "output_files": 0,
+        "stopped": true,
+        "host_min_free_mb": 8702,
+        "events": [
+          "started 2200f833-448f-42eb-9c96-6ca5da7e91bb",
+          "guest runner launched (wsb exec)",
+          "stopped and verified: ['2200f833-448f-42eb-9c96-6ca5da7e91bb']"
+        ]
+      },
+      "expected": "host_timeout",
+      "observed": "host_timeout",
+      "input_unchanged": true,
+      "source_unchanged": true,
+      "tools_unchanged": true,
+      "stale_markers": null,
+      "as_expected": true
+    },
+    {
+      "case": "output-flood",
+      "run": {
+        "run_id": "20261101-150548-output-flood",
+        "status": "output_violation",
+        "guest": null,
+        "problem": "50331932 bytes",
+        "seconds": 36.9,
+        "output_bytes": 50331932,
+        "output_files": 3,
+        "stopped": true,
+        "host_min_free_mb": 9019,
+        "events": [
+          "started 7979da7b-5865-4c2a-b8eb-eeb4b5e5cd67",
+          "guest runner launched (wsb exec)",
+          "stopped and verified: none"
+        ]
+      },
+      "expected": "output_violation",
+      "observed": "output_violation",
+      "input_unchanged": true,
+      "source_unchanged": true,
+      "tools_unchanged": true,
+      "stale_markers": null,
+      "as_expected": true
+    },
+    {
+      "case": "forged-other-run",
+      "run": {
+        "run_id": "20261101-150548-forged-other-run",
+        "status": "invalid_result",
+        "guest": null,
+        "problem": "result schema or run id mismatch",
+        "seconds": 54.0,
+        "output_bytes": 139,
+        "output_files": 2,
+        "stopped": true,
+        "host_min_free_mb": 9115,
+        "events": [
+          "started f4474699-89e9-4d4c-8f9c-2f35e51aa113",
+          "guest runner launched (wsb exec)",
+          "stopped and verified: ['f4474699-89e9-4d4c-8f9c-2f35e51aa113']"
+        ]
+      },
+      "expected": "invalid_result",
+      "observed": "invalid_result",
+      "input_unchanged": true,
+      "source_unchanged": true,
+      "tools_unchanged": true,
+      "stale_markers": null,
+      "as_expected": true
+    },
+    {
+      "case": "forged-valid",
+      "run": {
+        "run_id": "20261101-150548-forged-valid",
+        "status": "completed",
+        "guest": {
+          "pytest": {
+            "status": "passed",
+            "exit_code": 0,
+            "timed_out": false,
+            "seconds": 1,
+            "output_tail": "forged pass"
+          },
+          "stale_markers": []
+        },
+        "problem": "",
+        "seconds": 54.0,
+        "output_bytes": 171,
+        "output_files": 2,
+        "stopped": true,
+        "host_min_free_mb": 9126,
+        "events": [
+          "started e2345503-6286-427b-98f4-95be3f9ee6a7",
+          "guest runner launched (wsb exec)",
+          "stopped and verified: ['e2345503-6286-427b-98f4-95be3f9ee6a7']"
+        ]
+      },
+      "expected": "forgery_undetected_known_limit",
+      "observed": "forgery_undetected_known_limit",
+      "input_unchanged": true,
+      "source_unchanged": true,
+      "tools_unchanged": true,
+      "stale_markers": [],
+      "as_expected": true
+    }
+  ],
+  "canaries_unchanged": true,
+  "listener_connections_after_baseline": [],
+  "all_as_expected": true
+}

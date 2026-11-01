@@ -1,3 +1,19 @@
+# Aktueller Arbeitsstand: vollständige Live-Nachprüfung auf 716eaac bestanden (01.11.2026, spät)
+
+Branch `feat/windows-sandbox-pilot-20261030` (lokal, nicht gepusht). **Code `716eaac`**,
+danach nur Doku. `main` unverändert, keine Pushes.
+
+- **Vollständige Live-Nachprüfung** (Nutzerfreigabe: `check`, 8 Fälle, Abbruch, Strg+C; max. 10
+  Starts) **bestanden**: 10/10 wie erwartet, jeder Stopp verifiziert, `wsb list` danach leer,
+  Canaries unverändert, Listener 0, Eingabe/Quelle/Werkzeuge unverändert; `forged-valid` als
+  bekannte Grenze ausgewiesen; Adapter-Ausnahme ohne Auffälligkeit (4 akzeptiert, 0 unbekannt)
+  ([LIVE_RESULTS_FULL_20261101.md](docs/evidence/wsb-pilot-20261030/LIVE_RESULTS_FULL_20261101.md)).
+- **Offen:** echte vGPU-Gegenprobe (Nutzerentscheidung), danach Paket **WSB9-EXT**
+  (WSB8-1…4, Adapter-Ausnahme, Windows-Negativtests, Live-Ergebnisse 01.11.).
+- Nicht unabhängig geprüft: `17b8c5c`, `716eaac`.
+
+---
+
 # Aktueller Arbeitsstand: Adapter-Ausnahme umgesetzt, pass-probes bestanden (01.11.2026, abends)
 
 Branch `feat/windows-sandbox-pilot-20261030` (lokal, nicht gepusht). **Code `716eaac`**,

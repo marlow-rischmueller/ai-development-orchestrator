@@ -1,0 +1,24 @@
+{
+  "captured": "2026-11-01 ~15:04 UTC before the series, HEAD e6b6c8c (code 716eaac); wsb_pilot check exit 0",
+  "check": {
+    "windows_sandbox_exe": true,
+    "wsb_cli": "C:\\Users\\Darts\\AppData\\Local\\Microsoft\\WindowsApps\\wsb.exe",
+    "available": true,
+    "running_sandbox": false,
+    "pilot_root": "C:\\Users\\Darts\\AppData\\Local\\AIDO-WSB-Pilot",
+    "tools_ready": true,
+    "note": "feature state needs an elevated query; without WindowsSandbox.exe the optional feature Containers-DisposableClientVM is not enabled; without wsb.exe the Store app 'Windows Sandbox' is not updated yet (start it once from the Start menu)"
+  },
+  "supplementary": {
+    "wsb_list": "",
+    "sandbox_processes": [
+      "vmmemCmZygote (PID 12260, 8 K)",
+      "WindowsSandboxServer.exe (broker)"
+    ],
+    "profile_canaries": 0,
+    "host_canary_files": 0,
+    "host_free_mb": 9272,
+    "tools_digest": "02561fb34ffa18b593cda9113a0bd8b8cc19c21334cbca5241efca55d2712547 (= manifest, 1087 files)",
+    "rendered_config_offline": "vGPU/Networking/AudioInput/VideoInput/Printer/Clipboard Disable, ProtectedClient Enable, MemoryInMB 4096, 3 mapped folders, no LogonCommand, no lexical problems"
+  }
+}
