@@ -1,0 +1,15 @@
+Host comparison, read-only, 2026-11-01 after the run (PowerShell 5.1, non-elevated):
+Get-NetAdapter -IncludeHidden | Where-Object { <the four names seen in the guest> } |
+  Select-Object Name, InterfaceDescription, Status, Hidden, Virtual, HardwareInterface, ifIndex, MediaType
+
+Name                                  InterfaceDescription                   Status      Hidden Virtual HardwareInterface ifIndex MediaType
+----                                  --------------------                   ------      ------ ------- ----------------- ------- ---------
+Ethernet (Kerneldebugger)             Microsoft Kernel Debug Network Adapter Not Present   True    True             False      19 802.3
+Teredo Tunneling Pseudo-Interface                                            Not Present   True    True             False      12 Tunnel
+Microsoft IP-HTTPS Platform Interface                                        Not Present   True    True             False       7 Tunnel
+6to4 Adapter                                                                 Not Present   True    True             False       2 Tunnel
+
+(Get-NetAdapter -IncludeHidden | Measure-Object).Count on the host: 18 (visible + hidden).
+The guest enumerated exactly these four, with identical Name/Description/Status/Hidden/
+Virtual/HardwareInterface values; the other host adapters (WAN miniports, Wi-Fi Direct,
+Bluetooth, Hyper-V switches, physical NICs etc.) were not present in the guest.

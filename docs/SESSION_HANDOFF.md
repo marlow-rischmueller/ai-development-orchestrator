@@ -1,3 +1,23 @@
+# Aktueller Arbeitsstand: Live-Diagnose nach WSB8-Korrekturen (01.11.2026, nachmittags)
+
+Branch `feat/windows-sandbox-pilot-20261030` (lokal, nicht gepusht). Code `17b8c5c`, danach
+nur Doku. `main` unverändert, keine Pushes.
+
+- **Live-Diagnose** (Nutzerfreigabe nur Schritte A+B,
+  [LIVE_DIAGNOSE_20261101.md](docs/evidence/wsb-pilot-20261030/LIVE_DIAGNOSE_20261101.md)): `check` bestanden
+  (Werkzeug-Digest = Manifest, Konfiguration 4096 MB/Netz aus/vGPU aus, `wsb list` leer).
+  Genau ein `pass-probes`-Lauf (`20261101-133424`): **abgelehnt, einziger Grund
+  `all_adapters_allowed`** – 4 versteckte `Not Present`-Adapter im Gast (Kernel-Debug,
+  Teredo, IP-HTTPS, 6to4; identisch mit dem Host-Image). Keine sichtbaren Adapter, nur
+  Loopback-Adressen, keine Standardroute, alle aktiven Proben blockiert, Grafik `[]`,
+  Stopp verifiziert, Canaries vorher/nachher 0, Eingabe/Quelle/Werkzeuge unverändert.
+- **Ausnahmeliste unverändert leer.** Vorschlag (nicht umgesetzt): exakte 6-Feld-Datensätze
+  dieser vier Adapter, nur mit Status `Not Present`; Entscheidung des Nutzers offen.
+- Keine weiteren Läufe; 8 Fälle, Abbruch/Strg+C, vGPU-Gegenprobe nicht freigegeben.
+- Danach: Nutzerentscheidung → ggf. Korrektur + Tests → freigegebene Live-Läufe → **WSB9-EXT**.
+
+---
+
 # Aktueller Arbeitsstand: WSB8-EXT-Befunde behoben (01.11.2026)
 
 Branch `feat/windows-sandbox-pilot-20261030` (lokal, nicht gepusht). **Code `17b8c5c`**,
