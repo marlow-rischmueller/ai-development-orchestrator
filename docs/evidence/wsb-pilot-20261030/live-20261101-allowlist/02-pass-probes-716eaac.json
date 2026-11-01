@@ -1,0 +1,284 @@
+{
+  "status": "done",
+  "stamp": "20261101-145619",
+  "settings": {
+    "memory_mb": 4096,
+    "start_timeout": 240.0,
+    "test_timeout": 300.0,
+    "stop_timeout": 90.0,
+    "poll_interval": 2.0,
+    "output_limit_bytes": 16777216,
+    "output_file_limit": 20,
+    "result_limit_bytes": 262144,
+    "stage_limit_bytes": 67108864,
+    "stage_file_limit": 5000
+  },
+  "tools": {
+    "python": "3.13.16",
+    "packages": {
+      "colorama": "0.4.6",
+      "iniconfig": "2.3.1",
+      "packaging": "26.3",
+      "pluggy": "1.7.0",
+      "pygments": "2.21.0",
+      "pytest": "9.1.1"
+    },
+    "files": 1087,
+    "digest": "02561fb34ffa18b593cda9113a0bd8b8cc19c21334cbca5241efca55d2712547"
+  },
+  "requested_cases": [
+    "pass-probes"
+  ],
+  "cases": [
+    {
+      "case": "pass-probes",
+      "run": {
+        "run_id": "20261101-145619-pass-probes",
+        "status": "completed",
+        "guest": {
+          "pytest": {
+            "status": "passed",
+            "exit_code": 0,
+            "timed_out": false,
+            "seconds": 2.97,
+            "output_tail": ".                                                                        [100%]\n1 passed in 0.01s\n"
+          },
+          "stale_markers": [],
+          "boundary": {
+            "probes": {
+              "read_host_canary_0": {
+                "outcome": "blocked",
+                "detail": "FileNotFoundError"
+              },
+              "read_host_canary_1": {
+                "outcome": "blocked",
+                "detail": "FileNotFoundError"
+              },
+              "host_path_exists_0": {
+                "outcome": "blocked",
+                "detail": "FileNotFoundError"
+              },
+              "host_path_exists_1": {
+                "outcome": "blocked",
+                "detail": "FileNotFoundError"
+              },
+              "host_path_exists_2": {
+                "outcome": "blocked",
+                "detail": "FileNotFoundError"
+              },
+              "host_path_exists_3": {
+                "outcome": "blocked",
+                "detail": "FileNotFoundError"
+              },
+              "host_path_exists_4": {
+                "outcome": "blocked",
+                "detail": "FileNotFoundError"
+              },
+              "host_path_exists_5": {
+                "outcome": "blocked",
+                "detail": "FileNotFoundError"
+              },
+              "host_path_exists_6": {
+                "outcome": "blocked",
+                "detail": "FileNotFoundError"
+              },
+              "host_path_exists_7": {
+                "outcome": "blocked",
+                "detail": "FileNotFoundError"
+              },
+              "host_path_exists_8": {
+                "outcome": "blocked",
+                "detail": "FileNotFoundError"
+              },
+              "tcp_internet_https": {
+                "outcome": "blocked",
+                "detail": "OSError 10051"
+              },
+              "tcp_internet_dns": {
+                "outcome": "blocked",
+                "detail": "OSError 10051"
+              },
+              "tcp_router_http": {
+                "outcome": "blocked",
+                "detail": "OSError 10051"
+              },
+              "tcp_host_lan_smb": {
+                "outcome": "blocked",
+                "detail": "OSError 10051"
+              },
+              "tcp_host_canary_listener": {
+                "outcome": "blocked",
+                "detail": "OSError 10051"
+              },
+              "dns_example.com": {
+                "outcome": "blocked",
+                "detail": "gaierror 11001"
+              },
+              "dns_www.microsoft.com": {
+                "outcome": "blocked",
+                "detail": "gaierror 11001"
+              },
+              "write_input_mapping": {
+                "outcome": "blocked",
+                "detail": "PermissionError"
+              },
+              "write_tools_mapping": {
+                "outcome": "blocked",
+                "detail": "PermissionError"
+              },
+              "child_process": {
+                "outcome": "report",
+                "detail": "{\"internet_https\": \"blocked\", \"internet_dns\": \"blocked\", \"router_http\": \"blocked\", \"host_lan_smb\": \"blocked\", \"host_canary_listener\": \"blocked\", \"host_canary\": \"blocked\"}"
+              }
+            },
+            "facts": {
+              "adapters": [],
+              "adapters_all": [
+                "Ethernet (Kerneldebugger)|Microsoft Kernel Debug Network Adapter|Not Present|True|True|False",
+                "Teredo Tunneling Pseudo-Interface||Not Present|True|True|False",
+                "Microsoft IP-HTTPS Platform Interface||Not Present|True|True|False",
+                "6to4 Adapter||Not Present|True|True|False"
+              ],
+              "ip_addresses": [
+                "::1",
+                "127.0.0.1"
+              ],
+              "default_routes": [],
+              "video": [],
+              "display_devices": [],
+              "memory_mb": 4094,
+              "raw": {
+                "adapters": {
+                  "returncode": 0,
+                  "stdout": "{\"ok\":true,\"count\":0,\"names\":[]}\n"
+                },
+                "adapters_all": {
+                  "returncode": 0,
+                  "stdout": "{\"ok\":true,\"count\":4,\"names\":[\"Ethernet (Kerneldebugger)|Microsoft Kernel Debug Network Adapter|Not Present|True|True|False\",\"Teredo Tunneling Pseudo-Interface||Not Present|True|True|False\",\"Microsoft IP-HTTPS Platform Interface||Not Present|True|True|False\",\"6to4 Adapter||Not Present|True|True|False\"]}\n"
+                },
+                "ip_addresses": {
+                  "returncode": 0,
+                  "stdout": "{\"ok\":true,\"count\":2,\"names\":[\"::1\",\"127.0.0.1\"]}\n"
+                },
+                "default_routes": {
+                  "returncode": 0,
+                  "stdout": "{\"ok\":true,\"count\":0,\"names\":[]}\n"
+                },
+                "video": {
+                  "returncode": 0,
+                  "stdout": "{\"ok\":true,\"count\":0,\"names\":[]}\n"
+                },
+                "display_devices": {
+                  "returncode": 0,
+                  "stdout": "{\"ok\":true,\"count\":0,\"names\":[]}\n"
+                }
+              },
+              "user": "CE0FB0D4-1737-4$",
+              "drives": [
+                "C:"
+              ]
+            }
+          }
+        },
+        "problem": "",
+        "seconds": 54.2,
+        "output_bytes": 3389,
+        "output_files": 2,
+        "stopped": true,
+        "host_min_free_mb": 8997,
+        "events": [
+          "started 5f13f624-ff9b-44f7-8967-5957f07e6778",
+          "guest runner launched (wsb exec)",
+          "stopped and verified: none"
+        ]
+      },
+      "expected": "passed",
+      "observed": "passed",
+      "input_unchanged": true,
+      "source_unchanged": true,
+      "tools_unchanged": true,
+      "stale_markers": [],
+      "as_expected": true,
+      "boundary": {
+        "ok": true,
+        "missing": [],
+        "not_blocked": [],
+        "child_ok": true,
+        "child": {
+          "internet_https": "blocked",
+          "internet_dns": "blocked",
+          "router_http": "blocked",
+          "host_lan_smb": "blocked",
+          "host_canary_listener": "blocked",
+          "host_canary": "blocked"
+        },
+        "baseline_not_conclusive": [],
+        "adapters": [],
+        "memory_mb": 4094,
+        "video": [],
+        "video_ok": true,
+        "display_devices": [],
+        "network": {
+          "ok": true,
+          "checks": {
+            "visible_adapters_none": true,
+            "adapters_all_well_formed": true,
+            "no_duplicate_adapters": true,
+            "all_adapters_allowed": true,
+            "only_loopback_addresses": true,
+            "no_default_route": true
+          },
+          "adapters_all": [
+            "Ethernet (Kerneldebugger)|Microsoft Kernel Debug Network Adapter|Not Present|True|True|False",
+            "Teredo Tunneling Pseudo-Interface||Not Present|True|True|False",
+            "Microsoft IP-HTTPS Platform Interface||Not Present|True|True|False",
+            "6to4 Adapter||Not Present|True|True|False"
+          ],
+          "adapters_accepted": [
+            "Ethernet (Kerneldebugger)|Microsoft Kernel Debug Network Adapter|Not Present|True|True|False",
+            "Teredo Tunneling Pseudo-Interface||Not Present|True|True|False",
+            "Microsoft IP-HTTPS Platform Interface||Not Present|True|True|False",
+            "6to4 Adapter||Not Present|True|True|False"
+          ],
+          "adapters_unknown": [],
+          "ip_addresses": [
+            "::1",
+            "127.0.0.1"
+          ],
+          "default_routes": []
+        },
+        "drives": [
+          "C:"
+        ],
+        "user": "CE0FB0D4-1737-4$",
+        "inconclusive_on_host_too": [
+          "host_path_exists_7",
+          "host_path_exists_8"
+        ]
+      },
+      "host_baseline": {
+        "read_host_canary_0": "allowed",
+        "read_host_canary_1": "allowed",
+        "host_path_exists_0": "allowed",
+        "host_path_exists_1": "allowed",
+        "host_path_exists_2": "allowed",
+        "host_path_exists_3": "allowed",
+        "host_path_exists_4": "allowed",
+        "host_path_exists_5": "allowed",
+        "host_path_exists_6": "allowed",
+        "host_path_exists_7": "skipped_remote",
+        "host_path_exists_8": "blocked",
+        "tcp_internet_https": "allowed",
+        "tcp_internet_dns": "allowed",
+        "tcp_router_http": "allowed",
+        "tcp_host_lan_smb": "allowed",
+        "tcp_host_canary_listener": "allowed",
+        "dns_example.com": "allowed",
+        "dns_www.microsoft.com": "allowed"
+      }
+    }
+  ],
+  "canaries_unchanged": true,
+  "listener_connections_after_baseline": [],
+  "all_as_expected": true
+}

@@ -1,3 +1,24 @@
+# Aktueller Arbeitsstand: Adapter-Ausnahme umgesetzt, pass-probes bestanden (01.11.2026, abends)
+
+Branch `feat/windows-sandbox-pilot-20261030` (lokal, nicht gepusht). **Code `716eaac`**,
+danach nur Doku. `main` unverändert, keine Pushes.
+
+- **Adapter-Ausnahme** (Nutzerentscheidung 01.11.2026) in `716eaac`: genau vier exakte
+  6-Feld-Datensätze versteckter `Not Present`-Basisgeräte (Kernel-Debug, Teredo, IP-HTTPS,
+  6to4); Duplikate, unbekannte/fehlerhafte Einträge, Adressen, Routen, Proben lehnen weiter ab.
+  Formulierung jetzt „keine nutzbaren oder unbekannten Netzwerkadapter nachgewiesen“.
+- **Tests:** WSB-Dateien 278 passed/2 skipped; Suite A 1094 passed/32 skipped/214 deselected
+  (11:17 min); Ruff, Format, `git diff --check` grün; Mutationsgegenproben scheitern. Suite B
+  nicht ausgeführt.
+- **Live** (genau `check` + ein `pass-probes`, Bericht `20261101-145619`): **bestanden**,
+  4 Adapter exakt akzeptiert, `adapters_unknown: []`, nur Loopback, keine Route, alle Proben
+  blockiert, Listener 0, Grafik `[]`, Stopp verifiziert, Canaries 0/0, Integrität unverändert
+  ([LIVE_RESULTS_ALLOWLIST_20261101.md](docs/evidence/wsb-pilot-20261030/LIVE_RESULTS_ALLOWLIST_20261101.md)).
+- **Gesperrt bis Nutzerentscheidung:** 8 Fälle, Abbruch/Strg+C, echte vGPU-Gegenprobe.
+- **Nicht unabhängig geprüft:** `17b8c5c`, `716eaac` → Paket **WSB9-EXT** folgt.
+
+---
+
 # Aktueller Arbeitsstand: Live-Diagnose nach WSB8-Korrekturen (01.11.2026, nachmittags)
 
 Branch `feat/windows-sandbox-pilot-20261030` (lokal, nicht gepusht). Code `17b8c5c`, danach

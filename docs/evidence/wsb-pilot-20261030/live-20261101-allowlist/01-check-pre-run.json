@@ -1,0 +1,23 @@
+{
+  "captured": "2026-11-01 ~14:55 UTC before the run, HEAD 716eaac; wsb_pilot check exit 0",
+  "check": {
+    "windows_sandbox_exe": true,
+    "wsb_cli": "C:\\Users\\Darts\\AppData\\Local\\Microsoft\\WindowsApps\\wsb.exe",
+    "available": true,
+    "running_sandbox": false,
+    "pilot_root": "C:\\Users\\Darts\\AppData\\Local\\AIDO-WSB-Pilot",
+    "tools_ready": true,
+    "note": "feature state needs an elevated query; without WindowsSandbox.exe the optional feature Containers-DisposableClientVM is not enabled; without wsb.exe the Store app 'Windows Sandbox' is not updated yet (start it once from the Start menu)"
+  },
+  "supplementary": {
+    "wsb_list": "",
+    "sandbox_processes": [
+      "vmmemCmZygote (PID 12260, 8 K)",
+      "WindowsSandboxServer.exe (broker)"
+    ],
+    "profile_canaries": 0,
+    "host_canary_files": 0,
+    "host_free_mb": 9838,
+    "precheck_excerpt": "{\n  \"tools_digest\": \"02561fb34ffa18b593cda9113a0bd8b8cc19c21334cbca5241efca55d2712547\",\n  \"manifest_digest\": \"02561fb34ffa18b593cda9113a0bd8b8cc19c21334cbca5241efca55d2712547\",\n  \"tools_match_manifest\": true,\n  \"manifest_files\": 1087,\n  \"sources_digest\": \"2619e3817f36cdff41fb96ab549f237a903d72b81441837beb19cfc0e47e613b\",\n  \"memory_mb\": 4096,\n  \"approved_memory_mb\": 4096,\n  \"hidden_adapter_allowlist\": [\n    \"6to4 Adapter||Not Present|True|True|False\",\n    \"Ethernet (Kerneldebugger)|Microsoft Kernel Debug Network Adapter|Not Present|True|True|False\",\n    \"Microsoft IP-HTTPS Platform Interface||Not Present|True|True|False\",\n    \"Teredo Tunneling Pseudo-Interface||Not Present|True|True|False\"\n  ],\n  \"loopback_addresses\": [\n    \"127.0.0.1\",\n    \"::1\"\n  ],\n  \"config_has\": {\n    \"vGPU\": true,\n    \"Networking\": true,\n    \"AudioInput\": true,\n    \"VideoInput\": true,\n    \"ProtectedClient\": true,\n    \"PrinterRedirection\": true,\n    \"ClipboardRedirection\": true\n  },\n  \"config_memory\": true,\n"
+  }
+}
