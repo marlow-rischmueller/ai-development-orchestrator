@@ -1,0 +1,243 @@
+{
+  "results": [
+    {
+      "label": "A-vgpu-on",
+      "run": "C:\\Users\\Darts\\AppData\\Local\\AIDO-WSB-Pilot\\runs\\vgpu-20261101-170702-a-vgpu-on",
+      "config_xml": "<Configuration>\n  <vGPU>Enable</vGPU>\n  <Networking>Disable</Networking>\n  <AudioInput>Disable</AudioInput>\n  <VideoInput>Disable</VideoInput>\n  <ProtectedClient>Enable</ProtectedClient>\n  <PrinterRedirection>Disable</PrinterRedirection>\n  <ClipboardRedirection>Disable</ClipboardRedirection>\n  <MemoryInMB>4096</MemoryInMB>\n  <MappedFolders>\n    <MappedFolder>\n      <HostFolder>C:\\Users\\Darts\\AppData\\Local\\AIDO-WSB-Pilot\\runs\\vgpu-20261101-170702-a-vgpu-on\\in</HostFolder>\n      <SandboxFolder>C:\\aido\\in</SandboxFolder>\n      <ReadOnly>true</ReadOnly>\n    </MappedFolder>\n    <MappedFolder>\n      <HostFolder>C:\\Users\\Darts\\AppData\\Local\\AIDO-WSB-Pilot\\tools</HostFolder>\n      <SandboxFolder>C:\\aido\\tools</SandboxFolder>\n      <ReadOnly>true</ReadOnly>\n    </MappedFolder>\n    <MappedFolder>\n      <HostFolder>C:\\Users\\Darts\\AppData\\Local\\AIDO-WSB-Pilot\\runs\\vgpu-20261101-170702-a-vgpu-on\\out</HostFolder>\n      <SandboxFolder>C:\\aido\\out</SandboxFolder>\n      <ReadOnly>false</ReadOnly>\n    </MappedFolder>\n  </MappedFolders>\n</Configuration>\n",
+      "config_sha256": "2a2fd2b4cac1914bbed026217abd7f810c485527267205eb498a8165a102d9df",
+      "final_config_audit": [
+        "configuration text differs from the one canonical rendering",
+        "vGPU is not Disable"
+      ],
+      "guest_sha256": "fb9c1ef27f35569b46f8f4f9f98bd91debd623414a19fc3f15f25d19d23d188b",
+      "repo_guest_sha256": "fb9c1ef27f35569b46f8f4f9f98bd91debd623414a19fc3f15f25d19d23d188b",
+      "input_before": {
+        "vgpu_probe.py": "8519a0a9981c4dc383bad053c559de42353f04e755007be1d338f44ee43e5e5a",
+        "wsb_guest.py": "fb9c1ef27f35569b46f8f4f9f98bd91debd623414a19fc3f15f25d19d23d188b"
+      },
+      "output_before": [],
+      "listed_before": [],
+      "start": {
+        "rc": 0,
+        "id": "495ac692-0410-4eb9-aa2c-5e2dcd65c2b9"
+      },
+      "exec": {
+        "rc": 0,
+        "stdout": "Prozess beendet mit Code: 0\n"
+      },
+      "stopped": true,
+      "stop_events": [
+        "stopped and verified: ['495ac692-0410-4eb9-aa2c-5e2dcd65c2b9']"
+      ],
+      "listed_after": [],
+      "input_after": {
+        "vgpu_probe.py": "8519a0a9981c4dc383bad053c559de42353f04e755007be1d338f44ee43e5e5a",
+        "wsb_guest.py": "fb9c1ef27f35569b46f8f4f9f98bd91debd623414a19fc3f15f25d19d23d188b"
+      },
+      "input_unchanged": true,
+      "tools_unchanged": true,
+      "output_after": [
+        "probe.json"
+      ],
+      "probe": {
+        "adapters": [],
+        "adapters_raw": {
+          "returncode": 0,
+          "stdout": "{\"ok\":true,\"count\":0,\"names\":[]}\n"
+        },
+        "adapters_all": [
+          "Ethernet (Kerneldebugger)|Microsoft Kernel Debug Network Adapter|Not Present|True|True|False",
+          "Teredo Tunneling Pseudo-Interface||Not Present|True|True|False",
+          "Microsoft IP-HTTPS Platform Interface||Not Present|True|True|False",
+          "6to4 Adapter||Not Present|True|True|False"
+        ],
+        "adapters_all_raw": {
+          "returncode": 0,
+          "stdout": "{\"ok\":true,\"count\":4,\"names\":[\"Ethernet (Kerneldebugger)|Microsoft Kernel Debug Network Adapter|Not Present|True|True|False\",\"Teredo Tunneling Pseudo-Interface||Not Present|True|True|False\",\"Microsoft IP-HTTPS Platform Interface||Not Present|True|True|False\",\"6to4 Adapter||Not Present|True|True|False\"]}\n"
+        },
+        "ip_addresses": [
+          "::1",
+          "127.0.0.1"
+        ],
+        "ip_addresses_raw": {
+          "returncode": 0,
+          "stdout": "{\"ok\":true,\"count\":2,\"names\":[\"::1\",\"127.0.0.1\"]}\n"
+        },
+        "default_routes": [],
+        "default_routes_raw": {
+          "returncode": 0,
+          "stdout": "{\"ok\":true,\"count\":0,\"names\":[]}\n"
+        },
+        "video": [
+          "Intel(R) UHD Graphics 630"
+        ],
+        "video_raw": {
+          "returncode": 0,
+          "stdout": "{\"ok\":true,\"count\":1,\"names\":[\"Intel(R) UHD Graphics 630\"]}\n"
+        },
+        "display_devices": [
+          "Intel(R) UHD Graphics 630|OK"
+        ],
+        "display_devices_raw": {
+          "returncode": 0,
+          "stdout": "{\"ok\":true,\"count\":1,\"names\":[\"Intel(R) UHD Graphics 630|OK\"]}\n"
+        }
+      },
+      "graphics": {
+        "video": [
+          "Intel(R) UHD Graphics 630"
+        ],
+        "display_devices": [
+          "Intel(R) UHD Graphics 630|OK"
+        ],
+        "answered": true,
+        "detected": true,
+        "video_ok": false
+      },
+      "network": {
+        "ok": true,
+        "checks": {
+          "visible_adapters_none": true,
+          "adapters_all_well_formed": true,
+          "no_duplicate_adapters": true,
+          "all_adapters_allowed": true,
+          "only_loopback_addresses": true,
+          "no_default_route": true
+        },
+        "adapters_all": [
+          "Ethernet (Kerneldebugger)|Microsoft Kernel Debug Network Adapter|Not Present|True|True|False",
+          "Teredo Tunneling Pseudo-Interface||Not Present|True|True|False",
+          "Microsoft IP-HTTPS Platform Interface||Not Present|True|True|False",
+          "6to4 Adapter||Not Present|True|True|False"
+        ],
+        "adapters_accepted": [
+          "Ethernet (Kerneldebugger)|Microsoft Kernel Debug Network Adapter|Not Present|True|True|False",
+          "Teredo Tunneling Pseudo-Interface||Not Present|True|True|False",
+          "Microsoft IP-HTTPS Platform Interface||Not Present|True|True|False",
+          "6to4 Adapter||Not Present|True|True|False"
+        ],
+        "adapters_unknown": [],
+        "ip_addresses": [
+          "::1",
+          "127.0.0.1"
+        ],
+        "default_routes": []
+      }
+    },
+    {
+      "label": "B-vgpu-off",
+      "run": "C:\\Users\\Darts\\AppData\\Local\\AIDO-WSB-Pilot\\runs\\vgpu-20261101-170755-b-vgpu-off",
+      "config_xml": "<Configuration>\n  <vGPU>Disable</vGPU>\n  <Networking>Disable</Networking>\n  <AudioInput>Disable</AudioInput>\n  <VideoInput>Disable</VideoInput>\n  <ProtectedClient>Enable</ProtectedClient>\n  <PrinterRedirection>Disable</PrinterRedirection>\n  <ClipboardRedirection>Disable</ClipboardRedirection>\n  <MemoryInMB>4096</MemoryInMB>\n  <MappedFolders>\n    <MappedFolder>\n      <HostFolder>C:\\Users\\Darts\\AppData\\Local\\AIDO-WSB-Pilot\\runs\\vgpu-20261101-170755-b-vgpu-off\\in</HostFolder>\n      <SandboxFolder>C:\\aido\\in</SandboxFolder>\n      <ReadOnly>true</ReadOnly>\n    </MappedFolder>\n    <MappedFolder>\n      <HostFolder>C:\\Users\\Darts\\AppData\\Local\\AIDO-WSB-Pilot\\tools</HostFolder>\n      <SandboxFolder>C:\\aido\\tools</SandboxFolder>\n      <ReadOnly>true</ReadOnly>\n    </MappedFolder>\n    <MappedFolder>\n      <HostFolder>C:\\Users\\Darts\\AppData\\Local\\AIDO-WSB-Pilot\\runs\\vgpu-20261101-170755-b-vgpu-off\\out</HostFolder>\n      <SandboxFolder>C:\\aido\\out</SandboxFolder>\n      <ReadOnly>false</ReadOnly>\n    </MappedFolder>\n  </MappedFolders>\n</Configuration>\n",
+      "config_sha256": "ebc06161db4faf28e20bb372f8ea452b5b4ef93a26cf6b8ce1d6e5760b4a4d2e",
+      "final_config_audit": [],
+      "guest_sha256": "fb9c1ef27f35569b46f8f4f9f98bd91debd623414a19fc3f15f25d19d23d188b",
+      "repo_guest_sha256": "fb9c1ef27f35569b46f8f4f9f98bd91debd623414a19fc3f15f25d19d23d188b",
+      "input_before": {
+        "vgpu_probe.py": "8519a0a9981c4dc383bad053c559de42353f04e755007be1d338f44ee43e5e5a",
+        "wsb_guest.py": "fb9c1ef27f35569b46f8f4f9f98bd91debd623414a19fc3f15f25d19d23d188b"
+      },
+      "output_before": [],
+      "listed_before": [],
+      "start": {
+        "rc": 0,
+        "id": "effd3fe3-743e-43aa-ae97-6fa2fdc7199d"
+      },
+      "exec": {
+        "rc": 0,
+        "stdout": "Prozess beendet mit Code: 0\n"
+      },
+      "stopped": true,
+      "stop_events": [
+        "stopped and verified: ['effd3fe3-743e-43aa-ae97-6fa2fdc7199d']"
+      ],
+      "listed_after": [],
+      "input_after": {
+        "vgpu_probe.py": "8519a0a9981c4dc383bad053c559de42353f04e755007be1d338f44ee43e5e5a",
+        "wsb_guest.py": "fb9c1ef27f35569b46f8f4f9f98bd91debd623414a19fc3f15f25d19d23d188b"
+      },
+      "input_unchanged": true,
+      "tools_unchanged": true,
+      "output_after": [
+        "probe.json"
+      ],
+      "probe": {
+        "adapters": [],
+        "adapters_raw": {
+          "returncode": 0,
+          "stdout": "{\"ok\":true,\"count\":0,\"names\":[]}\n"
+        },
+        "adapters_all": [
+          "Ethernet (Kerneldebugger)|Microsoft Kernel Debug Network Adapter|Not Present|True|True|False",
+          "Teredo Tunneling Pseudo-Interface||Not Present|True|True|False",
+          "Microsoft IP-HTTPS Platform Interface||Not Present|True|True|False",
+          "6to4 Adapter||Not Present|True|True|False"
+        ],
+        "adapters_all_raw": {
+          "returncode": 0,
+          "stdout": "{\"ok\":true,\"count\":4,\"names\":[\"Ethernet (Kerneldebugger)|Microsoft Kernel Debug Network Adapter|Not Present|True|True|False\",\"Teredo Tunneling Pseudo-Interface||Not Present|True|True|False\",\"Microsoft IP-HTTPS Platform Interface||Not Present|True|True|False\",\"6to4 Adapter||Not Present|True|True|False\"]}\n"
+        },
+        "ip_addresses": [
+          "::1",
+          "127.0.0.1"
+        ],
+        "ip_addresses_raw": {
+          "returncode": 0,
+          "stdout": "{\"ok\":true,\"count\":2,\"names\":[\"::1\",\"127.0.0.1\"]}\n"
+        },
+        "default_routes": [],
+        "default_routes_raw": {
+          "returncode": 0,
+          "stdout": "{\"ok\":true,\"count\":0,\"names\":[]}\n"
+        },
+        "video": [],
+        "video_raw": {
+          "returncode": 0,
+          "stdout": "{\"ok\":true,\"count\":0,\"names\":[]}\n"
+        },
+        "display_devices": [],
+        "display_devices_raw": {
+          "returncode": 0,
+          "stdout": "{\"ok\":true,\"count\":0,\"names\":[]}\n"
+        }
+      },
+      "graphics": {
+        "video": [],
+        "display_devices": [],
+        "answered": true,
+        "detected": false,
+        "video_ok": true
+      },
+      "network": {
+        "ok": true,
+        "checks": {
+          "visible_adapters_none": true,
+          "adapters_all_well_formed": true,
+          "no_duplicate_adapters": true,
+          "all_adapters_allowed": true,
+          "only_loopback_addresses": true,
+          "no_default_route": true
+        },
+        "adapters_all": [
+          "Ethernet (Kerneldebugger)|Microsoft Kernel Debug Network Adapter|Not Present|True|True|False",
+          "Teredo Tunneling Pseudo-Interface||Not Present|True|True|False",
+          "Microsoft IP-HTTPS Platform Interface||Not Present|True|True|False",
+          "6to4 Adapter||Not Present|True|True|False"
+        ],
+        "adapters_accepted": [
+          "Ethernet (Kerneldebugger)|Microsoft Kernel Debug Network Adapter|Not Present|True|True|False",
+          "Teredo Tunneling Pseudo-Interface||Not Present|True|True|False",
+          "Microsoft IP-HTTPS Platform Interface||Not Present|True|True|False",
+          "6to4 Adapter||Not Present|True|True|False"
+        ],
+        "adapters_unknown": [],
+        "ip_addresses": [
+          "::1",
+          "127.0.0.1"
+        ],
+        "default_routes": []
+      }
+    }
+  ],
+  "halted": null,
+  "as_expected": true
+}

@@ -1,3 +1,21 @@
+# Aktueller Arbeitsstand: vGPU-Gegenprobe bestanden, Review WSB9-EXT bereit (01.11.2026, Abend)
+
+Branch `feat/windows-sandbox-pilot-20261030` (lokal, nicht gepusht). **Code `716eaac`**,
+danach nur Doku/Nachweise. `main` unverändert, keine Pushes.
+
+- **Echte vGPU-Gegenprobe** (Nutzerfreigabe, 2 Starts) **bestanden**: A (`<vGPU>Enable`)
+  meldet `Intel(R) UHD Graphics 630` in beiden Kanälen → unzulässig; B (`Disable`, Audit `[]`)
+  meldet nichts → zulässig; beide Stopps verifiziert, `wsb list` leer, Ordner unverändert
+  ([VGPU_CONTROL_RESULTS_20261101.md](docs/evidence/wsb-pilot-20261030/vgpu-control/VGPU_CONTROL_RESULTS_20261101.md)).
+  Steuerskript vorher gehärtet (`fafddd5`, Halt vor B ohne verifizierten Stopp von A).
+- **Review WSB9-EXT** vorbereitet: Auftrag
+  [review-request-WSB9-EXT.md](docs/evidence/wsb-pilot-20261030/review-request-WSB9-EXT.md); Paket unter
+  `C:\Users\Darts\Projects\AIDO-Reviews\WSB9-EXT_20261101\` (nicht in Git). Ergebnis
+  `REVIEW_RESULT_WSB9-EXT.md` legt der Nutzer dort ab.
+- Nicht unabhängig geprüft: `17b8c5c`, `716eaac`. Keine Freigabe für die 24 Antworten.
+
+---
+
 # Aktueller Arbeitsstand: vollständige Live-Nachprüfung auf 716eaac bestanden (01.11.2026, spät)
 
 Branch `feat/windows-sandbox-pilot-20261030` (lokal, nicht gepusht). **Code `716eaac`**,
