@@ -10,7 +10,10 @@ danach nur Doku/Nachweise. `main` unverändert, keine Pushes.
   Steuerskript vorher gehärtet (`fafddd5`, Halt vor B ohne verifizierten Stopp von A).
 - **Review WSB9-EXT** vorbereitet: Auftrag
   [review-request-WSB9-EXT.md](docs/evidence/wsb-pilot-20261030/review-request-WSB9-EXT.md); Paket unter
-  `C:\Users\Darts\Projects\AIDO-Reviews\WSB9-EXT_20261101\` (nicht in Git). Ergebnis
+  `C:\Users\Darts\Projects\AIDO-Reviews\WSB9-EXT_20261101\` (nicht in Git):
+  `AIDO_review_WSB9-EXT_768de8a.zip`, sha256
+  `e4850037a1fdbc4ac8a419cf563a625c98427813ddc1c7f6dc45e3d71e0cac82`, REVIEWED_SHA `768de8a`,
+  178 Dateien, Manifest geprüft, Tests aus dem Paket 278 passed/2 skipped. Ergebnis
   `REVIEW_RESULT_WSB9-EXT.md` legt der Nutzer dort ab.
 - Nicht unabhängig geprüft: `17b8c5c`, `716eaac`. Keine Freigabe für die 24 Antworten.
 
