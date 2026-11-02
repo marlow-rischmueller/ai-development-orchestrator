@@ -1,0 +1,3 @@
+cancel: cancelled True [{'verified': True, 'completed': True, 'quiet_window_s': 20.0, 'poll_interval_s': 2.0, 'limit_s': 90.0, 'list_queries_ok': 11, 'list_queries_failed': 0, 'stop_calls': 1, 'stop_errors': 0, 'stopped_ids': ['647ca874-fba4-441b-bfd7-75f724765199'], 'last_listed': [], 'quiet_s': 22.2, 'elapsed_s': 25.6}]
+interrupt: True True
+report: C:\Users\Darts\AppData\Local\AIDO-WSB-Pilot\reports\20261102-201952-cancel-live-wsb9.json exit 0

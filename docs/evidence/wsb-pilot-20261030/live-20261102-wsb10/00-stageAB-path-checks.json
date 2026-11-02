@@ -1,0 +1,233 @@
+{
+  "results": [
+    {
+      "check": "drive_facts C:",
+      "facts": [
+        3,
+        [
+          "\\Device\\HarddiskVolume3"
+        ],
+        true
+      ],
+      "ok": true
+    },
+    {
+      "check": "A1 default pilot root accepted",
+      "expected": "accepted",
+      "outcome": "accepted",
+      "detail": "C:\\Users\\Darts\\AppData\\Local\\AIDO-WSB-Pilot",
+      "calls_to_refused_locations": [],
+      "ok": true
+    },
+    {
+      "check": "A2 lab pilot root accepted",
+      "expected": "accepted",
+      "outcome": "accepted",
+      "detail": "C:\\Users\\Darts\\Projects\\AIDO-Reviews\\WSB10-LIVE_20261102\\stageAB\\lab\\pilot",
+      "calls_to_refused_locations": [],
+      "ok": true
+    },
+    {
+      "check": "A3 unassigned letter Q: refused",
+      "expected": "refused",
+      "outcome": "refused",
+      "detail": "pilot root must be on a local fixed drive; Q: is not a drive",
+      "calls_to_refused_locations": [],
+      "ok": true
+    },
+    {
+      "check": "A4.0 share/device spelling refused untouched: \\\\localhost\\C$\\Users\\Dar",
+      "expected": "refused",
+      "outcome": "refused",
+      "detail": "pilot root must not be a network (UNC) path",
+      "calls_to_refused_locations": [],
+      "ok": true
+    },
+    {
+      "check": "A5.0 canonical refuses it untouched",
+      "expected": "refused",
+      "outcome": "refused",
+      "detail": "network (UNC) paths are never resolved: \\\\localhost\\C$\\Users\\Darts\\AppData\\Local\\AIDO-WSB-Pilot",
+      "calls_to_refused_locations": [],
+      "ok": true
+    },
+    {
+      "check": "A4.1 share/device spelling refused untouched: //localhost/C$/Users/Dar",
+      "expected": "refused",
+      "outcome": "refused",
+      "detail": "pilot root must not be a network (UNC) path",
+      "calls_to_refused_locations": [],
+      "ok": true
+    },
+    {
+      "check": "A5.1 canonical refuses it untouched",
+      "expected": "refused",
+      "outcome": "refused",
+      "detail": "network (UNC) paths are never resolved: //localhost/C$/Users/Darts/AppData/Local/AIDO-WSB-Pilot",
+      "calls_to_refused_locations": [],
+      "ok": true
+    },
+    {
+      "check": "A4.2 share/device spelling refused untouched: \\/localhost\\C$\\Users\\Dar",
+      "expected": "refused",
+      "outcome": "refused",
+      "detail": "pilot root must not be a network (UNC) path",
+      "calls_to_refused_locations": [],
+      "ok": true
+    },
+    {
+      "check": "A5.2 canonical refuses it untouched",
+      "expected": "refused",
+      "outcome": "refused",
+      "detail": "network (UNC) paths are never resolved: \\/localhost\\C$\\Users\\Darts\\AppData\\Local\\AIDO-WSB-Pilot",
+      "calls_to_refused_locations": [],
+      "ok": true
+    },
+    {
+      "check": "A4.3 share/device spelling refused untouched: \\\\127.0.0.1\\C$\\Users\\Dar",
+      "expected": "refused",
+      "outcome": "refused",
+      "detail": "pilot root must not be a network (UNC) path",
+      "calls_to_refused_locations": [],
+      "ok": true
+    },
+    {
+      "check": "A5.3 canonical refuses it untouched",
+      "expected": "refused",
+      "outcome": "refused",
+      "detail": "network (UNC) paths are never resolved: \\\\127.0.0.1\\C$\\Users\\Darts\\AppData\\Local\\AIDO-WSB-Pilot",
+      "calls_to_refused_locations": [],
+      "ok": true
+    },
+    {
+      "check": "A4.4 share/device spelling refused untouched: \\\\?\\UNC\\localhost\\C$\\Use",
+      "expected": "refused",
+      "outcome": "refused",
+      "detail": "pilot root must not be a device or extended-length path",
+      "calls_to_refused_locations": [],
+      "ok": true
+    },
+    {
+      "check": "A5.4 canonical refuses it untouched",
+      "expected": "refused",
+      "outcome": "refused",
+      "detail": "device or extended-length paths are refused: \\\\?\\UNC\\localhost\\C$\\Users\\Darts\\AppData\\Local\\AIDO-WSB-Pilot",
+      "calls_to_refused_locations": [],
+      "ok": true
+    },
+    {
+      "check": "A4.5 share/device spelling refused untouched: \\\\.\\C:\\Users\\Darts\\AppDa",
+      "expected": "refused",
+      "outcome": "refused",
+      "detail": "pilot root must not be a device or extended-length path",
+      "calls_to_refused_locations": [],
+      "ok": true
+    },
+    {
+      "check": "A5.5 canonical refuses it untouched",
+      "expected": "refused",
+      "outcome": "refused",
+      "detail": "device or extended-length paths are refused: \\\\.\\C:\\Users\\Darts\\AppData\\Local\\AIDO-WSB-Pilot",
+      "calls_to_refused_locations": [],
+      "ok": true
+    },
+    {
+      "check": "A4.6 share/device spelling refused untouched: \\\\?\\C:\\Users\\Darts\\AppDa",
+      "expected": "refused",
+      "outcome": "refused",
+      "detail": "pilot root must not be a device or extended-length path",
+      "calls_to_refused_locations": [],
+      "ok": true
+    },
+    {
+      "check": "A5.6 canonical refuses it untouched",
+      "expected": "refused",
+      "outcome": "refused",
+      "detail": "device or extended-length paths are refused: \\\\?\\C:\\Users\\Darts\\AppData\\Local\\AIDO-WSB-Pilot",
+      "calls_to_refused_locations": [],
+      "ok": true
+    },
+    {
+      "check": "A6 pilot root through a junction refused, nothing behind it touched",
+      "expected": "refused",
+      "outcome": "refused",
+      "detail": "path contains a link or junction: C:\\Users\\Darts\\Projects\\AIDO-Reviews\\WSB10-LIVE_20261102\\stageAB\\lab\\jroot",
+      "calls_to_refused_locations": [],
+      "ok": true
+    },
+    {
+      "check": "A7 protected folder junctioned into the pilot root refused (identity)",
+      "expected": "refused",
+      "outcome": "refused",
+      "detail": "pilot root overlaps a protected folder: C:\\Users\\Darts\\Projects\\AIDO-Reviews\\WSB10-LIVE_20261102\\stageAB\\lab\\jprot",
+      "calls_to_refused_locations": [],
+      "ok": true
+    },
+    {
+      "check": "A8 case variant of the lab root accepted as the same folder",
+      "expected": "accepted",
+      "outcome": "accepted",
+      "detail": "True",
+      "calls_to_refused_locations": [],
+      "ok": true
+    },
+    {
+      "check": "A9 mixed separators and .. normalised, then accepted",
+      "expected": "accepted",
+      "outcome": "accepted",
+      "detail": "C:\\Users\\Darts\\Projects\\AIDO-Reviews\\WSB10-LIVE_20261102\\stageAB\\lab\\pilot",
+      "calls_to_refused_locations": [],
+      "ok": true
+    },
+    {
+      "check": "B1 SUBST L: pilot root refused",
+      "expected": "refused",
+      "outcome": "refused",
+      "detail": "pilot root: L: is not a plain local volume (SUBST alias, redirection or an unknown mapping)",
+      "calls_to_refused_locations": [],
+      "ok": true
+    },
+    {
+      "check": "B2 local_fixed_path on L: refused",
+      "expected": "refused",
+      "outcome": "refused",
+      "detail": "path: L: is not a plain local volume (SUBST alias, redirection or an unknown mapping)",
+      "calls_to_refused_locations": [],
+      "ok": true
+    },
+    {
+      "check": "B3 check_chain on L: refused",
+      "expected": "refused",
+      "outcome": "refused",
+      "detail": "path: L: is not a plain local volume (SUBST alias, redirection or an unknown mapping)",
+      "calls_to_refused_locations": [],
+      "ok": true
+    },
+    {
+      "check": "B4 canonical on L: refused",
+      "expected": "refused",
+      "outcome": "refused",
+      "detail": "L:\\pilot: L: is not a plain local volume (SUBST alias, redirection or an unknown mapping)",
+      "calls_to_refused_locations": [],
+      "ok": true
+    }
+  ],
+  "stage_b": {
+    "letter": "L:",
+    "subst_before": "",
+    "letter_type_before": 1,
+    "create_exit": 0,
+    "facts": [
+      3,
+      [
+        "\\??\\C:\\Users\\Darts\\Projects\\AIDO-Reviews\\WSB10-LIVE_20261102\\stageAB\\lab\\subst-target"
+      ],
+      null
+    ],
+    "remove_exit": 0,
+    "subst_after": "",
+    "letter_type_after": 1,
+    "restored": true
+  },
+  "all_ok": true
+}

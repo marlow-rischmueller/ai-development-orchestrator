@@ -1,0 +1,9 @@
+{
+  "windows_sandbox_exe": true,
+  "wsb_cli": "C:\\Users\\Darts\\AppData\\Local\\Microsoft\\WindowsApps\\wsb.exe",
+  "available": true,
+  "running_sandbox": false,
+  "pilot_root": "C:\\Users\\Darts\\AppData\\Local\\AIDO-WSB-Pilot",
+  "tools_ready": true,
+  "note": "feature state needs an elevated query; without WindowsSandbox.exe the optional feature Containers-DisposableClientVM is not enabled; without wsb.exe the Store app 'Windows Sandbox' is not updated yet (start it once from the Start menu)"
+}

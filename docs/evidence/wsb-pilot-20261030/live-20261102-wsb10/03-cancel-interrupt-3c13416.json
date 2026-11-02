@@ -1,0 +1,174 @@
+{
+  "script": "wsb9-live-plan/wsb_cancel_live.py",
+  "root": "C:\\Users\\Darts\\AppData\\Local\\AIDO-WSB-Pilot",
+  "cancel": {
+    "run_id": "20261102-201530-live-cancel",
+    "status": "cancelled",
+    "guest": null,
+    "problem": "cancelled by the host",
+    "seconds": 107.6,
+    "output_bytes": 0,
+    "output_files": 0,
+    "stopped": true,
+    "host_min_free_mb": 8834,
+    "events": [
+      "started 647ca874-fba4-441b-bfd7-75f724765199",
+      "guest runner launched (wsb exec)",
+      "stopped and verified: ['647ca874-fba4-441b-bfd7-75f724765199']",
+      "stop verification: quiet 22.2s >= 20.0s, 11 ok / 0 failed list queries, 25.6s"
+    ],
+    "stop_checks": [
+      {
+        "verified": true,
+        "completed": true,
+        "quiet_window_s": 20.0,
+        "poll_interval_s": 2.0,
+        "limit_s": 90.0,
+        "list_queries_ok": 11,
+        "list_queries_failed": 0,
+        "stop_calls": 1,
+        "stop_errors": 0,
+        "stopped_ids": [
+          "647ca874-fba4-441b-bfd7-75f724765199"
+        ],
+        "last_listed": [],
+        "quiet_s": 22.2,
+        "elapsed_s": 25.6
+      }
+    ]
+  },
+  "cancel_window": {
+    "verified": true,
+    "quiet_s": 21.8,
+    "answers": [
+      {
+        "t_s": 0.0,
+        "ids": []
+      },
+      {
+        "t_s": 2.4,
+        "ids": []
+      },
+      {
+        "t_s": 4.8,
+        "ids": []
+      },
+      {
+        "t_s": 7.2,
+        "ids": []
+      },
+      {
+        "t_s": 9.6,
+        "ids": []
+      },
+      {
+        "t_s": 12.0,
+        "ids": []
+      },
+      {
+        "t_s": 14.5,
+        "ids": []
+      },
+      {
+        "t_s": 16.9,
+        "ids": []
+      },
+      {
+        "t_s": 19.3,
+        "ids": []
+      },
+      {
+        "t_s": 21.8,
+        "ids": []
+      }
+    ]
+  },
+  "interrupt_raised": true,
+  "interrupt_seconds": 108.7,
+  "interrupt_results_handed_over": 1,
+  "interrupt": {
+    "run_id": "20261102-201741-live-interrupt",
+    "status": "cancelled",
+    "guest": null,
+    "problem": "interrupted: KeyboardInterrupt",
+    "seconds": 107.5,
+    "output_bytes": 0,
+    "output_files": 0,
+    "stopped": true,
+    "host_min_free_mb": 8838,
+    "events": [
+      "started 63e9bb52-6a98-4a87-a8fc-fc4c7065a3f9",
+      "guest runner launched (wsb exec)",
+      "interrupted in start/watch: KeyboardInterrupt",
+      "stopped and verified: ['63e9bb52-6a98-4a87-a8fc-fc4c7065a3f9']",
+      "stop verification: quiet 22.2s >= 20.0s, 11 ok / 0 failed list queries, 25.6s"
+    ],
+    "stop_checks": [
+      {
+        "verified": true,
+        "completed": true,
+        "quiet_window_s": 20.0,
+        "poll_interval_s": 2.0,
+        "limit_s": 90.0,
+        "list_queries_ok": 11,
+        "list_queries_failed": 0,
+        "stop_calls": 1,
+        "stop_errors": 0,
+        "stopped_ids": [
+          "63e9bb52-6a98-4a87-a8fc-fc4c7065a3f9"
+        ],
+        "last_listed": [],
+        "quiet_s": 22.2,
+        "elapsed_s": 25.6
+      }
+    ]
+  },
+  "interrupt_window": {
+    "verified": true,
+    "quiet_s": 21.7,
+    "answers": [
+      {
+        "t_s": 0.0,
+        "ids": []
+      },
+      {
+        "t_s": 2.4,
+        "ids": []
+      },
+      {
+        "t_s": 4.8,
+        "ids": []
+      },
+      {
+        "t_s": 7.2,
+        "ids": []
+      },
+      {
+        "t_s": 9.6,
+        "ids": []
+      },
+      {
+        "t_s": 12.0,
+        "ids": []
+      },
+      {
+        "t_s": 14.5,
+        "ids": []
+      },
+      {
+        "t_s": 16.9,
+        "ids": []
+      },
+      {
+        "t_s": 19.3,
+        "ids": []
+      },
+      {
+        "t_s": 21.7,
+        "ids": []
+      }
+    ]
+  },
+  "all_as_expected": true,
+  "exit_code": 0
+}

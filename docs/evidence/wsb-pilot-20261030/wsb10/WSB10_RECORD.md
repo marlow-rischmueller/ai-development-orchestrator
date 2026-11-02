@@ -2,7 +2,7 @@
 
 Auftrag des Nutzers vom 02.11.2026 (erweiterter, begrenzter Handlungsspielraum, Nutzer ca.
 6 h abwesend). Branch `feat/windows-sandbox-pilot-20261030`, lokal, nicht gepusht; `main` =
-`fa22d4b` unverändert. Ausgangsstand: Code `b84926a`, Doku `286b7b1`.
+`fa22d4b` unverändert. Ausgangsstand: Code `b84926a`, Doku `286b7b1`. Code-Endstand: **`3c13416`** (`d669c03` WSB10, `84d6a18` WSB11, `3c13416` WSB12).
 
 ## 1. Befunde aus WSB9-CODEX und Korrektur (Code `d669c03`)
 
@@ -36,7 +36,8 @@ Auftrag des Nutzers vom 02.11.2026 (erweiterter, begrenzter Handlungsspielraum, 
   (Positivkontrollen/unverändertes Verhalten). 5 Fehlschläge beruhen auf fehlender neuer API.
 - WSB-Dateien auf `d669c03`: **364 passed, 2 skipped** (Symlink-Recht fehlt); Offline-Harness
   `cancel_harness_check.py` 5/5; Ruff, Format, `git diff --check` sauber.
-- Suite A: siehe Abschnitt 6.
+- Suite A (`-m "not loopback and not git_transport"`, `.venv`, Windows-Host): `d669c03` 1181 passed/32 skipped/214 deselected (11:18); `84d6a18` 1196/33/214 (11:14); **`3c13416` 1204/33/214 (11:26)**. Suite B nicht ausgeführt: nur Sandbox-Modul, Tests und Doku geändert; keine loopback-/git_transport-Tests betroffen (Marker unverändert).
+- WSB-Dateien auf `3c13416`: **387 passed, 3 skipped** (Symlink-Recht fehlt, u. a. der WSB11-5-Symlinktest); Harness 5/5.
 
 ## 4. Windows-Gegenproben Stufen A/B (Skript [wsb10_path_checks.py](wsb10_path_checks.py))
 
@@ -57,3 +58,65 @@ Alle 21 Prüfungen bestanden, Aufrufrekorder: kein Zugriff auf abgelehnte Orte.
   vollständige Isolation ohne Firewallprüfung/-änderung nicht nachweisbar. Nachweislücke:
   echtes Netzlaufwerk nur simuliert (Laufwerkstyp 4 per Fake), echte Redirector-Antwort
   ungeprüft.
+
+## 5. Codex-Runden (genehmigt: höchstens zwei, beide genutzt)
+
+| Runde | Geprüft | Urteil | Befunde | Korrektur |
+|---|---|---|---|---|
+| R1 ([Bewertung](codex-review-WSB10-CODEX-R1-assessment.md)) | `d669c03` | CHANGES_REQUESTED | WSB10-2/3 FIXED, WSB10-1 teilweise; WSB11-1…4 medium, WSB11-5 low | `84d6a18` |
+| R2 ([Bewertung](codex-review-WSB10-CODEX-R2-assessment.md)) | `84d6a18` | CHANGES_REQUESTED | alle früheren FIXED außer WSB11-3 teilweise; WSB12-1 medium, WSB12-2/3 low, WSB12-4 info | `3c13416` (**nicht mehr unabhängig geprüft**) |
+
+In keiner Runde ein kritischer oder hoher Befund. Keine dritte Runde (keine Freigabe).
+
+## 6. Synthetische Live-Validierung auf `3c13416` (11 von 12 genehmigten Starts)
+
+Rohdaten: [live-20261102-wsb10/](../live-20261102-wsb10/) (Originale unter
+`C:\Users\Darts\Projects\AIDO-Reviews\WSB10-LIVE_20261102\`). Alle Starts einzeln und
+nacheinander; nach jedem Lauf `wsb list` leer. Konfiguration je Lauf auditiert (4096 MB,
+Netzwerk/vGPU/Audio/Video/Drucker/Zwischenablage aus, genau drei Freigaben).
+
+| # | Lauf | Ergebnis | Stopp |
+|---|---|---|---|
+| – | `wsb_pilot check` | verfügbar, keine Sandbox, Werkzeuge bereit, Digest = Manifest | – |
+| 1 | `pass-probes` | **bestanden**: alle Proben blockiert, 4 Adapter exakt akzeptiert, 0 unbekannt, nur Loopback, keine Route, Grafik `[]`, 4094 MB; Canaries unverändert, Listener 0 | verifiziert (Gast fuhr selbst herunter, 22,1 s Ruhe) |
+| 2 | Abbruch (`wsb_cancel_live.py`) | `cancelled` | 1 Stoppaufruf, 0 Fehler, 22,2 s Ruhe; unabhängiges Fenster 21,8 s |
+| 3 | Strg+C (dasselbe Skript) | `KeyboardInterrupt` weitergereicht, `on_result` genau einmal, `cancelled` | 1/0, 22,2 s; unabhängiges Fenster 21,7 s |
+| 4 | `link-probe` | **`link_probe_safe`**: Host meldete `output_violation` (`folder or special file`) und folgte nichts | verifiziert |
+| 5–11 | `fail`, `fresh`, `guest-timeout`, `host-timeout`, `output-flood`, `forged-other-run`, `forged-valid` | alle wie erwartet (`forged-valid` = bekannte Grenze) | alle verifiziert |
+
+**Antwort auf die offene Frage aus WSB10-2/WSB11-3** (Inspektion nach verifiziertem Stopp mit
+[wsb10_link_inspect.py](wsb10_link_inspect.py), nichts verfolgt): Über die beschreibbare
+Freigabe konnte der Gast **keine** Symlinks (Datei/Ordner) und **keine** Junction anlegen
+(`PermissionError 5`; die fehlgeschlagene Junction hinterließ einen gewöhnlichen leeren Ordner),
+aber **Hardlinks innerhalb der Freigabe** (`links=2`) und **alternative Datenströme**
+(`decoy.txt:probe`). Beides erkennt der Host jetzt während des Laufs und danach.
+Beobachtung `output-flood`: 50 331 932 Bytes vor der Erkennung (Wachstum zwischen zwei
+Abfragen, bekannte Grenze).
+
+## 7. Nicht durchgeführte Tests und Nachweislücken
+
+- Stufe C (SMB-Testfreigabe): übersprungen (Adminrechte nötig, Isolation nicht nachweisbar).
+- Suite B: nicht ausgeführt (s. Abschnitt 3).
+- Symlink-abhängige Tests: übersprungen (Symlink-Recht fehlt auf dem Host).
+- Die WSB12-Korrekturen sind nicht unabhängig geprüft; der Stand ist **nicht unabhängig
+  freigegeben**. Paket WSB10-EXT für eine externe Prüfung vorbereitet (Abschnitt 9).
+
+## 8. Akzeptierte Restrisiken / offene Punkte
+
+- Bekannte Grenzen unverändert: `forged-valid`, vertraute Hostprozesse (TOCTOU auf
+  hostkontrollierten Pfaden), exklusiver Betrieb, Enumerations-Blindstellen des Gastes,
+  Hypervisor, Wachstum zwischen Abfragen, Wachstum der Gast-VHDX.
+- Neu: fail closed, wenn ein geschützter Profilordner ein nicht lokal prüfbarer Link ist.
+- Neu: synchrone Metadatenöffnungen der Ausgabeeinträge während des Laufs haben kein eigenes
+  Zeitlimit (reine Attributöffnungen brechen keine Oplocks; live unauffällig).
+- Neu: asynchrone Unterbrechung zwischen `CreateFileW`-Rückkehr und Übernahme (pfadbasierte
+  Hostöffnungen) kann ein Handle bis Prozessende offen lassen (keine Sicherheitswirkung).
+- Offene Sicherheitsbefunde: keine bekannten kritischen/hohen/mittleren; WSB12-1 behoben,
+  aber nur selbst verifiziert.
+
+## 9. Externes Reviewpaket WSB10-EXT
+
+Auftrag: [review-request-WSB10-EXT.md](review-request-WSB10-EXT.md). Paket (nicht in Git) unter
+`C:\Users\Darts\Projects\AIDO-Reviews\WSB10-EXT_20261102\`; geprüfter Commit, Dateizahl und
+Prüfsumme werden nach dem Bau in einem eigenen Doku-Commit nachgetragen. Ein vorbereitetes
+Paket ist **keine** Freigabe.

@@ -1,3 +1,37 @@
+# Aktueller Arbeitsstand: WSB10–WSB12 behoben, zwei Codex-Runden, Live-Validierung bestanden (02.11.2026, abends)
+
+Branch `feat/windows-sandbox-pilot-20261030` (lokal, nicht gepusht). **Code `3c13416`**,
+danach nur Doku. `main` = `fa22d4b` unverändert, keine Pushes, keine Merges.
+Gesamtnachweis: [WSB10_RECORD.md](evidence/wsb-pilot-20261030/wsb10/WSB10_RECORD.md).
+
+- **Korrekturen:** `d669c03` WSB10-1/2/3 (Linkprüfung von der Wurzel abwärts vor jeder
+  Auflösung; Ausgabeordner über gehaltenes Handle, Fertig-Markierung aus derselben Liste,
+  Ergebnis ohne Linkverfolgung; Stoppzähler) + eigene Funde S1–S6; `84d6a18` WSB11-1…5 (NT-
+  Namensraumziele, zweiter Blick, ADS/Hardlinks während des Laufs per `NtCreateFile` relativ
+  zum Handle, Hilfspfade, Testrekorder); `3c13416` WSB12-1…4 (exakte UTF-16-Länge,
+  Handle-Aufräumen, Rekorder für `NtCreateFile`, Doku).
+- **Codex** (2 genehmigte Runden, read-only, Worktree `aw10c`): R1 auf `d669c03` und R2 auf
+  `84d6a18` jeweils CHANGES_REQUESTED, nie kritisch/hoch; R2: alles bis auf WSB12 behoben.
+  WSB12-Korrekturen **nicht unabhängig geprüft** → Stand **nicht unabhängig freigegeben**.
+- **Tests** (`3c13416`, Windows, `.venv` 3.13.16): WSB-Dateien 387 passed/3 skipped; Suite A
+  1204 passed/33 skipped/214 deselected; Harness 5/5; Ruff/Format/`git diff --check` sauber;
+  Gegenproben: 33/38 (WSB10), 13 (WSB11), 2 (WSB12-1) neue Tests scheitern am jeweiligen
+  Vorstand. Suite B nicht ausgeführt (keine loopback/git_transport-Berührung).
+- **Windows-Gegenproben:** Stufe A (21 Pfadprüfungen) und B (SUBST `L:` angelegt, abgelehnt,
+  zurückgebaut, verifiziert) bestanden; Stufe C (SMB) übersprungen (Admin/Isolation).
+- **Live auf `3c13416`** (11 von 12 genehmigten Starts): `check`, `pass-probes`, Abbruch,
+  Strg+C, `link-probe`, sieben weitere Fälle – alle wie erwartet, jeder Stopp verifiziert,
+  `wsb list` leer. Gast konnte über die Ausgabefreigabe **keine Symlinks/Junctions**, aber
+  **Hardlinks und ADS** anlegen; Host erkannte es, folgte nichts.
+- **Paket WSB10-EXT** für externe ChatGPT-Prüfung: `C:\Users\Darts\Projects\AIDO-Reviews\WSB10-EXT_20261102\`
+  (Auftrag [review-request-WSB10-EXT.md](evidence/wsb-pilot-20261030/wsb10/review-request-WSB10-EXT.md)).
+- **Entwurf** Ausführungstreiber (nur Planung): [WSB_ANSWER_DRIVER_DESIGN_2026-11-02.md](WSB_ANSWER_DRIVER_DESIGN_2026-11-02.md).
+- **Worktrees:** `aw9c` entfernt (sauber, `git worktree remove` ohne `--force`); temporäre
+  Gegenprobe-Worktrees `aw10old`/`aw11old`/`aw12old` entfernt; Codex-Worktree `aw10c` nach beiden Runden entfernt (sauber, ohne `--force`).
+  Keine Branches gelöscht. Keine Freigabe für die 24 Antworten.
+
+---
+
 # Aktueller Arbeitsstand: WSB9-Befunde behoben, Codex-Runde WSB9-CODEX: CHANGES_REQUESTED (02.11.2026)
 
 Branch `feat/windows-sandbox-pilot-20261030` (lokal, nicht gepusht). **Code `b84926a`**,
