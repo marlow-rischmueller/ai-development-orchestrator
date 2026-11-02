@@ -15,7 +15,11 @@ Hard rules enforced here (see docs/WINDOWS_SANDBOX_PILOT.md):
 - only folders strictly inside the dedicated pilot root are mapped; the root must be a
   local path outside the repository, AIDO's config/data directories, private profile
   folders and network drives; no reparse point on the path to, or inside, a mapped folder
-  (checked when staging and again right before the launch);
+  (checked from the drive root downward, before anything is resolved, when staging and
+  again right before the launch - WSB10-1);
+- nothing the guest can write is followed: the output folder is listed through a handle
+  held since before the start, the completion marker comes from that same listing, and
+  entries are opened (never following) only after the verified stop (WSB10-2);
 - only ``wsb.exe`` is used: it starts a sandbox with an id and stops exactly that id. Without
   it, or while any sandbox runs, nothing is started; a sandbox we did not start is never
   stopped (review WSB1);
@@ -29,11 +33,12 @@ Not wired into AIDO's runtime test selection yet; ``aido.sandbox.wsb_pilot`` dri
 
 from __future__ import annotations
 
-import contextlib
+import functools
 import json
 import os
 import re
 import stat
+import struct
 import subprocess
 import time
 from collections.abc import Callable, Iterable, Sequence
@@ -100,14 +105,232 @@ class WsbSettings:
 # --- paths ---------------------------------------------------------------------------------
 
 
-def _is_reparse(path: Path) -> bool:
-    info = os.lstat(path)
-    attributes = getattr(info, "st_file_attributes", 0)
-    return stat.S_ISLNK(info.st_mode) or bool(attributes & stat.FILE_ATTRIBUTE_REPARSE_POINT)
-
-
 def _inside(child: Path, parent: Path) -> bool:
     return child == parent or parent in child.parents
+
+
+# --- file system access without following anything (WSB10) ---------------------------------
+# ``os.stat``, ``Path.exists``, ``os.open`` and ``realpath`` follow links and junctions - to a
+# share, too, where Windows answers with the user's credentials. So every reparse check reads
+# the entry *from its parent's directory listing* (``FindFirstFileExW`` with the exact name):
+# the entry itself is never opened. Paths are checked from the drive root downward, so a
+# component is only looked up after all of its ancestors passed (review WSB10-1). Files the
+# guest controls are listed through a handle of the output folder held since before the
+# start and opened only with ``FILE_FLAG_OPEN_REPARSE_POINT`` (review WSB10-2).
+
+REPARSE_SYMLINK = 0xA000000C
+REPARSE_MOUNT_POINT = 0xA0000003  # junctions and volume mount points
+_REPARSE = stat.FILE_ATTRIBUTE_REPARSE_POINT
+_DIRECTORY = stat.FILE_ATTRIBUTE_DIRECTORY
+_DEVICE = 0x40  # FILE_ATTRIBUTE_DEVICE
+_FIND_SPECIALS = frozenset('*?<>"')  # wildcards for FindFirstFileExW, never in a valid name
+_NOT_FOUND = (2, 3, 267)  # ERROR_FILE_NOT_FOUND, ERROR_PATH_NOT_FOUND, ERROR_DIRECTORY
+_MAX_LINKS = 32
+_VOLUME_PREFIX = re.compile(
+    r"\\\\\?\\Volume\{[0-9a-fA-F]{8}-(?:[0-9a-fA-F]{4}-){3}[0-9a-fA-F]{12}\}\\", re.IGNORECASE
+)
+GENERIC_READ = 0x80000000
+FILE_READ_ATTRIBUTES = 0x80
+FILE_LIST_DIRECTORY = 0x1
+SYNCHRONIZE = 0x00100000
+FILE_SHARE_ALL = 0x7  # read, write, delete: never blocks the guest
+OPEN_EXISTING = 3
+FILE_FLAG_BACKUP_SEMANTICS = 0x02000000
+FILE_FLAG_OPEN_REPARSE_POINT = 0x00200000
+_INFO_STANDARD, _INFO_STREAMS, _INFO_ATTRIBUTE_TAG, _INFO_ID = 1, 7, 9, 18
+_INFO_DIR_FULL, _INFO_DIR_FULL_RESTART = 14, 15
+_ERROR_NO_MORE_FILES = 18
+
+
+@functools.cache
+def _k32() -> Any:
+    """kernel32 with own prototypes (64-bit handles), separate from ``ctypes.windll``."""
+    import ctypes
+    from ctypes import wintypes
+
+    k = ctypes.WinDLL("kernel32", use_last_error=True)
+    k.FindFirstFileExW.argtypes = [
+        wintypes.LPCWSTR,
+        ctypes.c_int,
+        ctypes.c_void_p,
+        ctypes.c_int,
+        ctypes.c_void_p,
+        wintypes.DWORD,
+    ]
+    k.FindFirstFileExW.restype = wintypes.HANDLE
+    k.FindClose.argtypes = [wintypes.HANDLE]
+    k.FindClose.restype = wintypes.BOOL
+    k.CreateFileW.argtypes = [
+        wintypes.LPCWSTR,
+        wintypes.DWORD,
+        wintypes.DWORD,
+        ctypes.c_void_p,
+        wintypes.DWORD,
+        wintypes.DWORD,
+        wintypes.HANDLE,
+    ]
+    k.CreateFileW.restype = wintypes.HANDLE
+    k.CloseHandle.argtypes = [wintypes.HANDLE]
+    k.CloseHandle.restype = wintypes.BOOL
+    k.GetFileInformationByHandleEx.argtypes = [
+        wintypes.HANDLE,
+        ctypes.c_int,
+        ctypes.c_void_p,
+        wintypes.DWORD,
+    ]
+    k.GetFileInformationByHandleEx.restype = wintypes.BOOL
+    return k
+
+
+def _invalid(handle: int | None) -> bool:
+    return handle is None or handle == 2**64 - 1 or handle == 2**32 - 1 or handle == -1
+
+
+@dataclass(frozen=True)
+class EntryFacts:
+    """A directory entry as its parent lists it; the entry itself was not opened."""
+
+    attributes: int
+    reparse_tag: int  # 0 unless the entry is a reparse point
+
+    @property
+    def reparse(self) -> bool:
+        return bool(self.attributes & _REPARSE)
+
+    @property
+    def directory(self) -> bool:
+        return bool(self.attributes & _DIRECTORY)
+
+
+def entry_facts(path: str | Path) -> EntryFacts | None:
+    """Attributes of ``path`` from its parent's listing, None if it does not exist.
+
+    The parent folder is listed; ``path`` itself is never opened, so no link, junction or
+    other reparse point is followed. Any unclear answer raises ``WsbError`` (fail closed)."""
+    text = str(path)
+    name = PureWindowsPath(text).name if os.name == "nt" else Path(text).name
+    if not name or set(name) & _FIND_SPECIALS:
+        raise WsbError(f"path component cannot be checked without opening it: {text}")
+    if os.name != "nt":
+        try:
+            info = os.lstat(text)  # POSIX lstat never follows
+        except (FileNotFoundError, NotADirectoryError):
+            return None
+        except OSError as exc:
+            raise WsbError(f"entry {text} cannot be inspected ({type(exc).__name__})") from exc
+        link = stat.S_ISLNK(info.st_mode)
+        attributes = (_REPARSE if link else 0) | (_DIRECTORY if stat.S_ISDIR(info.st_mode) else 0)
+        return EntryFacts(attributes, REPARSE_SYMLINK if link else 0)
+    import ctypes
+    from ctypes import wintypes
+
+    data = wintypes.WIN32_FIND_DATAW()
+    k = _k32()
+    handle = k.FindFirstFileExW(text, 0, ctypes.byref(data), 0, None, 0)  # exact name match
+    if _invalid(handle):
+        error = ctypes.get_last_error()
+        if error in _NOT_FOUND:
+            return None
+        raise WsbError(f"entry {text} cannot be inspected (Windows error {error})")
+    k.FindClose(handle)
+    wanted = name.upper()
+    if wanted not in (data.cFileName.upper(), data.cAlternateFileName.upper()):
+        raise WsbError(f"entry {text} was not answered exactly")
+    attributes = int(data.dwFileAttributes)
+    return EntryFacts(attributes, int(data.dwReserved0) if attributes & _REPARSE else 0)
+
+
+def _split_local(full: str) -> tuple[str, list[str]]:
+    """``(anchor, names)`` of an absolute drive-letter or volume-GUID path; ``.``/``..`` are
+    applied lexically, as Windows does before any access."""
+    volume = _VOLUME_PREFIX.match(full)
+    if volume:
+        anchor, rest = full[: volume.end()], full[volume.end() :]
+    else:
+        pure = PureWindowsPath(full)
+        if not _LETTER_DRIVE.fullmatch(pure.drive) or not pure.root:
+            raise WsbError(f"not an absolute local path: {full}")
+        anchor, rest = pure.drive.upper() + "\\", full[len(pure.drive) + 1 :]
+    names: list[str] = []
+    for name in re.split(r"[\\/]+", rest):
+        if name in ("", "."):
+            continue
+        if name == "..":
+            if names:
+                names.pop()
+            continue
+        names.append(name)
+    return anchor, names
+
+
+def _components(anchor: str, names: list[str]) -> list[str]:
+    return [anchor + "\\".join(names[: i + 1]) for i in range(len(names))]
+
+
+def _link_target(link: str, what: str) -> str:
+    """Absolute, normalised target of a symlink or junction, read without following it.
+    Network, device and unclear targets raise ``WsbError`` - they are never resolved."""
+    try:
+        target = os.readlink(link)  # FSCTL_GET_REPARSE_POINT on the link itself
+    except (OSError, ValueError) as exc:
+        raise WsbError(f"{what}: link {link} cannot be read ({type(exc).__name__})") from exc
+    if target.startswith(("\\\\?\\", "\\??\\")):
+        body = target[4:]
+        if _LETTER_DRIVE.fullmatch(body[:2]) and (len(body) == 2 or body[2] in "\\/"):
+            target = body
+        elif _VOLUME_PREFIX.match("\\\\?\\" + body + ("\\" if body.endswith("}") else "")):
+            return "\\\\?\\" + body + ("\\" if body.endswith("}") else "")
+        else:
+            raise WsbError(f"{what}: link {link} points to a network or device location")
+    if _is_unc(target) or target.startswith(_DEVICE_PREFIXES):
+        raise WsbError(f"{what}: link {link} points to a network (UNC) or device location")
+    drive = PureWindowsPath(target).drive
+    if drive and not PureWindowsPath(target).root:
+        raise WsbError(f"{what}: link {link} has a drive-relative target")
+    if drive:
+        return target
+    anchor, names = _split_local(link)
+    if target.startswith(("\\", "/")):  # root-relative: same anchor as the link
+        return anchor + target.lstrip("\\/")
+    return anchor + "\\".join([*names[:-1], target])
+
+
+def _vet_resolution(full: str, what: str) -> None:
+    """Make ``realpath(full)`` safe before it runs (WSB10-1): from the root downward every
+    existing component is read from its parent's listing; a symlink or junction is accepted
+    only when its target - read without following - is a local drive or volume path that
+    passes the same check (bounded). Network, device, unknown reparse points and non-local
+    drives raise ``WsbError`` without being touched."""
+    links = 0
+    current = full
+    while True:
+        anchor, names = _split_local(current)
+        if not anchor.startswith("\\\\?\\"):
+            check_local_drive(anchor[:2], what)
+        redirected = None
+        for index, component in enumerate(_components(anchor, names)):
+            facts = entry_facts(component)
+            if facts is None:
+                return  # nothing below a missing component exists - nothing else is followed
+            if not facts.reparse:
+                continue
+            if facts.reparse_tag not in (REPARSE_SYMLINK, REPARSE_MOUNT_POINT):
+                raise WsbError(
+                    f"{what}: {component} is a reparse point of another kind "
+                    f"(tag {facts.reparse_tag:#x}); not followed"
+                )
+            links += 1
+            if links > _MAX_LINKS:
+                raise WsbError(f"{what}: too many links on the way")
+            target = _link_target(component, what)
+            rest = names[index + 1 :]
+            redirected = target.rstrip("\\") + ("\\" + "\\".join(rest) if rest else "")
+            if redirected.endswith("}"):
+                redirected += "\\"
+            break
+        if redirected is None:
+            return
+        current = redirected
 
 
 # --- filesystem identity (WSB8-2) ----------------------------------------------------------
@@ -120,16 +343,32 @@ _DEVICE_PREFIXES = ("\\\\?\\", "\\\\.\\", "//?/", "//./", "\\??\\")
 
 
 def canonical(path: str | Path) -> Path:
-    """Absolute long-name path with existing links and 8.3 aliases resolved."""
+    """Absolute long-name path with existing links and 8.3 aliases resolved.
+
+    Network (UNC) and device spellings are refused untouched; on Windows every link on the
+    way is vetted before ``realpath`` follows it (WSB10-1), so resolving never reaches a
+    share, a non-local drive or an unknown reparse point."""
     raw = str(path)
     if raw.startswith(_DEVICE_PREFIXES):
         raise WsbError(f"device or extended-length paths are refused: {raw}")
+    if _is_unc(raw):
+        raise WsbError(f"network (UNC) paths are never resolved: {raw}")
     try:
-        real = os.path.realpath(os.path.abspath(raw))
+        full = os.path.abspath(raw)
+    except (OSError, ValueError) as exc:
+        raise WsbError(f"path identity cannot be resolved: {raw} ({type(exc).__name__})") from exc
+    if full.startswith(_DEVICE_PREFIXES) or _is_unc(full):
+        raise WsbError(f"path is a network (UNC) or device path after abspath: {raw}")
+    if os.name == "nt":
+        _vet_resolution(full, raw)
+    try:
+        real = os.path.realpath(full)
     except (OSError, ValueError) as exc:
         raise WsbError(f"path identity cannot be resolved: {raw} ({type(exc).__name__})") from exc
     if real.startswith(_DEVICE_PREFIXES):
         raise WsbError(f"path resolves to a device or extended-length form: {raw}")
+    if _is_unc(real):
+        raise WsbError(f"path resolves to a network (UNC) path: {raw}")
     return Path(real)
 
 
@@ -282,22 +521,34 @@ def check_local_drive(drive: str, what: str) -> None:
         raise WsbError(f"{what}: {drive} has no local volume identity")
 
 
-def local_fixed_path(path: str | Path, what: str = "path") -> Path:
-    """Canonical path on a local fixed volume - judged before and after resolving (WSB9-1).
-
-    UNC and device spellings are refused as typed, after ``abspath`` and after resolving; the
-    spelled drive letter is checked before the path is resolved, so a mapped network drive is
-    never touched; the resolved path must stay on that letter."""
+def _spelled_local(path: str | Path, what: str, *, drive: bool = True) -> str:
+    """``abspath`` of a path spelled on a drive letter; UNC and device spellings are refused
+    as typed and after ``abspath``, the drive letter is judged before anything is touched."""
     raw = str(path)
     if raw.startswith(_DEVICE_PREFIXES):
         raise WsbError(f"{what} must not be a device or extended-length path")
     if _is_unc(raw):
         raise WsbError(f"{what} must not be a network (UNC) path")
-    spelled = os.path.abspath(raw)
+    try:
+        spelled = os.path.abspath(raw)
+    except (OSError, ValueError) as exc:
+        raise WsbError(f"{what} cannot be made absolute ({type(exc).__name__})") from exc
     if spelled.startswith(_DEVICE_PREFIXES) or _is_unc(spelled):
         raise WsbError(f"{what} must not be a network (UNC) or device path")
+    if drive:
+        check_local_drive(PureWindowsPath(spelled).drive, what)
+    return spelled
+
+
+def local_fixed_path(path: str | Path, what: str = "path") -> Path:
+    """Canonical path on a local fixed volume - judged before and after resolving (WSB9-1).
+
+    UNC and device spellings are refused as typed, after ``abspath`` and after resolving; the
+    spelled drive letter is checked before the path is resolved, so a mapped network drive is
+    never touched; links on the way are vetted before they are followed (WSB10-1); the
+    resolved path must stay on that letter."""
+    spelled = _spelled_local(path, what)
     spelled_drive = PureWindowsPath(spelled).drive
-    check_local_drive(spelled_drive, what)
     resolved = canonical(spelled)
     text = str(resolved)
     if _is_unc(text):
@@ -320,15 +571,32 @@ def private_roots(env: os._Environ[str] | dict[str, str] | None = None) -> list[
     return [Path(os.path.abspath(r)) for r in roots]
 
 
-def check_chain(path: Path) -> None:
-    """No existing component from the drive root down to ``path`` is a link or junction."""
-    probe = Path(os.path.abspath(path))
-    while True:
-        if os.path.lexists(probe) and _is_reparse(probe):
-            raise WsbError(f"path contains a link or junction: {probe}")
-        if probe.parent == probe:
+def check_chain(path: str | Path) -> None:
+    """No existing component from the drive root down to ``path`` is a link, junction, mount
+    point or other reparse point (WSB10-1).
+
+    UNC and device spellings are refused and the drive letter is judged first (WSB9-1). Then
+    the components are checked from the drive root *downward*, each read from its parent's
+    listing without being opened, and only after all of its ancestors passed - so nothing
+    behind a refused component is ever looked at. Checking ends at the first component that
+    does not exist."""
+    if os.name != "nt":
+        probe = Path(os.path.abspath(path))
+        for component in [*reversed(probe.parents), probe][1:]:
+            facts = entry_facts(component)
+            if facts is None:
+                return
+            if facts.reparse:
+                raise WsbError(f"path contains a link or junction: {component}")
+        return
+    spelled = _spelled_local(path, "path")
+    anchor, names = _split_local(spelled)
+    for component in _components(anchor, names):
+        facts = entry_facts(component)
+        if facts is None:
             return
-        probe = probe.parent
+        if facts.reparse:
+            raise WsbError(f"path contains a link or junction: {component}")
 
 
 def check_pilot_root(
@@ -388,17 +656,91 @@ def verify_tree(folder: Path, *, max_entries: int, max_bytes: int) -> tuple[int,
     return entries, total
 
 
+def _extended(path: str | Path) -> str:
+    """``\\\\?\\`` form of an absolute local path: Windows applies no name rewriting (trailing
+    dots/spaces, DOS device names such as ``CON``) to it."""
+    full = os.path.abspath(str(path))
+    return full if full.startswith("\\\\?\\") else "\\\\?\\" + full
+
+
+def _open_nofollow(path: str | Path, access: int, *, directory: bool = False) -> int:
+    """Windows handle of ``path`` itself: a link, junction or other reparse point is opened
+    as such and never followed (``FILE_FLAG_OPEN_REPARSE_POINT``). Raises OSError."""
+    import ctypes
+
+    flags = FILE_FLAG_OPEN_REPARSE_POINT | (FILE_FLAG_BACKUP_SEMANTICS if directory else 0)
+    handle = _k32().CreateFileW(
+        _extended(path), access, FILE_SHARE_ALL, None, OPEN_EXISTING, flags, None
+    )
+    if _invalid(handle):
+        error = ctypes.get_last_error()
+        raise OSError(None, f"cannot open {path}", str(path), error)
+    return int(handle)
+
+
+def _handle_info(handle: int, info_class: int, size: int) -> bytes:
+    import ctypes
+
+    buffer = ctypes.create_string_buffer(size)
+    if not _k32().GetFileInformationByHandleEx(handle, info_class, buffer, size):
+        error = ctypes.get_last_error()
+        raise OSError(None, "file information not available", None, error)
+    return buffer.raw
+
+
+def _attribute_tag(handle: int) -> tuple[int, int]:
+    attributes, tag = struct.unpack_from("<II", _handle_info(handle, _INFO_ATTRIBUTE_TAG, 8))
+    return attributes, tag
+
+
+def _close_handle(handle: int) -> None:
+    _k32().CloseHandle(handle)
+
+
+def open_regular_nofollow(path: str | Path) -> int:
+    """Read-only fd of the regular file ``path``; links, junctions, other reparse points,
+    folders and devices are refused without being followed (WSB10-2). Raises
+    FileNotFoundError, OSError or ``WsbError``."""
+    if os.name != "nt":
+        fd = os.open(path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | os.O_NONBLOCK)
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            os.close(fd)
+            raise WsbError(f"not a regular file: {path}")
+        return fd
+    import msvcrt
+
+    try:
+        handle = _open_nofollow(path, GENERIC_READ, directory=True)  # a folder: refused below
+    except OSError as exc:
+        if getattr(exc, "winerror", None) in _NOT_FOUND:
+            raise FileNotFoundError(str(path)) from exc
+        raise
+    try:
+        attributes, _ = _attribute_tag(handle)
+    except OSError:
+        _close_handle(handle)
+        raise
+    if attributes & (_REPARSE | _DIRECTORY | _DEVICE):
+        _close_handle(handle)
+        raise WsbError(f"not a regular file: {path}")
+    try:
+        fd = msvcrt.open_osfhandle(handle, os.O_RDONLY | getattr(os, "O_BINARY", 0))
+    except OSError:
+        _close_handle(handle)
+        raise
+    if not stat.S_ISREG(os.fstat(fd).st_mode):
+        os.close(fd)
+        raise WsbError(f"not a regular file: {path}")
+    return fd
+
+
 def _copy_file_bounded(source: Path, target: Path, budget: int) -> int:
     """Copy one regular file without following links; reads at most ``budget`` + 1 bytes."""
-    before = os.lstat(source)
-    attributes = getattr(before, "st_file_attributes", 0)
-    if not stat.S_ISREG(before.st_mode) or attributes & stat.FILE_ATTRIBUTE_REPARSE_POINT:
-        raise WsbError(f"not a regular file: {source}")
-    fd = os.open(source, os.O_RDONLY | getattr(os, "O_BINARY", 0))
     try:
-        after = os.fstat(fd)
-        if (after.st_ino, after.st_dev) != (before.st_ino, before.st_dev):
-            raise WsbError(f"file replaced while copying: {source}")
+        fd = open_regular_nofollow(source)
+    except OSError as exc:
+        raise WsbError(f"not a regular file: {source} ({type(exc).__name__})") from exc
+    try:
         data = b""
         while len(data) <= budget:
             chunk = os.read(fd, min(1024 * 1024, budget + 1 - len(data)))
@@ -651,13 +993,15 @@ def audit_config(
                     f"mapping {host!r} -> {guest!r} (ReadOnly={read_only!r}) is not the "
                     f"expected {str(want_host)!r} -> {want_guest!r} (ReadOnly={want_ro!r})"
                 )
+    chains_ok = True
     for want_host, _, _ in expected:
         host = Path(os.path.abspath(want_host))
         try:
-            check_chain(host)
+            check_chain(host)  # drive first, then root downward, before anything resolves
             if not is_within(host, allowed_root) or same_location(host, allowed_root):
                 problems.append(f"mapped folder outside the pilot root: {host}")
         except WsbError as exc:
+            chains_ok = False
             problems.append(str(exc))
     # Fixed layout by identity (WSB8-2): <root>\tools and <root>\runs\<id>\in|out.
     run_dir = Path(os.path.abspath(output_dir)).parent
@@ -672,6 +1016,8 @@ def audit_config(
         problems.append("tools folder is not <root>\\tools")
     if _same_path(str(input_dir), output_dir) or _same_path(str(tools_dir), output_dir):
         problems.append("the writable output folder is also mapped read-only")
+    if not chains_ok:  # never list a folder whose chain was refused (WSB10-1)
+        return problems
     try:
         with os.scandir(output_dir) as items:
             if any(True for _ in items):
@@ -715,10 +1061,10 @@ def stage_run(
     if not RUN_ID.match(run_id):
         raise WsbError("run id must be lowercase letters, digits and dashes")
     # WSB9-1: the tools folder by its own spelling too (a share of the same folder could
-    # match by file identity); the drive is judged before the folder is touched.
-    resolved_tools = local_fixed_path(tools_dir, "tools folder")
-    check_chain(Path(os.path.abspath(tools_dir)))
-    tools_dir = resolved_tools
+    # match by file identity); the drive is judged before the folder is touched. WSB10-1:
+    # its chain is checked from the drive root down *before* anything resolves it.
+    check_chain(_spelled_local(tools_dir, "tools folder"))
+    tools_dir = local_fixed_path(tools_dir, "tools folder")
     # Fixed layout at the public boundary (WSB8-2): the tools are exactly <root>\tools.
     if not same_location(tools_dir, root / "tools") or not tools_dir.is_dir():
         raise WsbError("tools folder must be the plain folder <pilot root>\\tools")
@@ -728,6 +1074,7 @@ def stage_run(
         if not PYTEST_ARGS.match(arg):
             raise WsbError(f"pytest argument refused: {arg!r}")
     runs = root / "runs"
+    check_chain(runs)  # before mkdir: an existing link is never followed by is_dir()
     runs.mkdir(exist_ok=True)
     check_chain(runs)
     run_dir = runs / run_id
@@ -792,6 +1139,7 @@ def recheck_staged(staged: StagedRun) -> None:
     if not same_location(root, staged.root):
         raise WsbError("pilot root changed its identity since staging")
     for folder in (staged.input_dir, staged.tools_dir, staged.output_dir):
+        check_chain(_spelled_local(folder, "mapped folder"))  # WSB10-1: before resolving
         local_fixed_path(folder, "mapped folder")
     problems = audit_config(
         staged.config_xml,
@@ -817,29 +1165,211 @@ class OutputState:
     bytes: int
     files: int
     violation: str  # '' = fine
+    done: bool = False  # the completion marker, from this same listing (WSB10-2)
 
 
-def output_usage(output_dir: Path, *, max_files: int) -> OutputState:
-    """Look at the writable folder without recursion or following anything.
+_RESERVED_NAMES = re.compile(r"(?:CON|PRN|AUX|NUL|COM[0-9¹²³]|LPT[0-9¹²³]|CONIN\$|CONOUT\$)", re.I)
 
-    Only regular files at the top level are allowed; any folder, link or junction is a
-    violation, and counting stops after ``max_files`` + 1 entries (review WSB1)."""
-    if _is_reparse(output_dir):
-        return OutputState(0, 0, "output folder became a link")
-    total = files = 0
-    with os.scandir(output_dir) as items:
-        for item in items:
+
+def _plain_name(name: str) -> bool:
+    """A name that means the same file to every Windows API: no control characters, no
+    stream or wildcard syntax, no trailing dot or space, no DOS device name."""
+    return (
+        0 < len(name) <= 255
+        and not any(ord(c) < 32 for c in name)
+        and not set(name) & set('\\/:*?"<>|')
+        and name[-1] not in ". "
+        and not _RESERVED_NAMES.fullmatch(name.split(".")[0].rstrip(" "))
+    )
+
+
+class OutputWatch:
+    """The writable output folder, opened once before the sandbox starts (WSB10-2).
+
+    Every look lists the entries of that very directory object through the held handle -
+    no path is resolved again and no entry is opened, so a link, junction or other reparse
+    point the guest creates or swaps in is reported, never followed. The completion marker
+    is taken from the same listing as the link check, so there is no check-then-use gap.
+    Entries are opened (only ``FILE_FLAG_OPEN_REPARSE_POINT``) solely by ``final_audit``,
+    which runs only after the sandbox is verified as stopped."""
+
+    def __init__(self, path: Path, handle: int | None, fd: int | None) -> None:
+        self.path, self._handle, self._fd = path, handle, fd
+
+    @classmethod
+    def open(cls, path: Path) -> OutputWatch:
+        check_chain(path)  # host side, before the start: no link from the root down
+        if os.name != "nt":
+            flags = os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | getattr(os, "O_NOFOLLOW", 0)
+            return cls(path, None, os.open(path, flags))
+        handle = _open_nofollow(
+            path, FILE_LIST_DIRECTORY | FILE_READ_ATTRIBUTES | SYNCHRONIZE, directory=True
+        )
+        watch = cls(path, handle, None)
+        try:
+            attributes, _ = _attribute_tag(handle)
+        except OSError:
+            watch.close()
+            raise
+        if attributes & _REPARSE or not attributes & _DIRECTORY:
+            watch.close()
+            raise WsbError(f"output folder is not a plain folder: {path}")
+        return watch
+
+    def __enter__(self) -> OutputWatch:
+        return self
+
+    def __exit__(self, *_: object) -> None:
+        self.close()
+
+    def close(self) -> None:
+        handle, fd, self._handle, self._fd = self._handle, self._fd, None, None
+        if handle is not None:
+            _close_handle(handle)
+        if fd is not None:
+            os.close(fd)
+
+    def _own_attributes(self) -> int:
+        if self._handle is None:
+            info = os.fstat(self._fd)  # type: ignore[arg-type]
+            return _DIRECTORY if stat.S_ISDIR(info.st_mode) else 0
+        return _attribute_tag(self._handle)[0]
+
+    def _entries(self, limit: int) -> list[tuple[str, int, int]]:
+        """Up to ``limit`` entries as (name, attributes, size of the unnamed stream)."""
+        if self._handle is None:
+            found = []
+            with os.scandir(self._fd) as items:  # type: ignore[arg-type]
+                for item in items:
+                    info = item.stat(follow_symlinks=False)
+                    link = stat.S_ISLNK(info.st_mode)
+                    kind = _DIRECTORY if stat.S_ISDIR(info.st_mode) else 0
+                    if not (link or kind or stat.S_ISREG(info.st_mode)):
+                        kind = _DEVICE
+                    found.append((item.name, (_REPARSE if link else 0) | kind, info.st_size))
+                    if len(found) >= limit:
+                        break
+            return found
+        import ctypes
+
+        found = []
+        info_class = _INFO_DIR_FULL_RESTART
+        size = 64 * 1024
+        buffer = ctypes.create_string_buffer(size)
+        while len(found) < limit:
+            if not _k32().GetFileInformationByHandleEx(self._handle, info_class, buffer, size):
+                error = ctypes.get_last_error()
+                if error == _ERROR_NO_MORE_FILES:
+                    break
+                raise OSError(None, "output folder cannot be listed", str(self.path), error)
+            info_class = _INFO_DIR_FULL
+            raw, offset = buffer.raw, 0
+            while True:
+                (step, _, _, _, _, _, end_of_file, _, attributes, name_bytes, _) = (
+                    struct.unpack_from("<IIqqqqqqIII", raw, offset)
+                )
+                name = raw[offset + 68 : offset + 68 + name_bytes].decode("utf-16-le", "replace")
+                if name not in (".", ".."):
+                    found.append((name, attributes, end_of_file))
+                    if len(found) >= limit:
+                        break
+                if step == 0:
+                    break
+                offset += step
+        return found
+
+    def still_at_path(self) -> bool:
+        """The output path still names the watched folder object: chain checked from the
+        root down (nothing followed), then the file ids of path and held handle compared."""
+        try:
+            check_chain(self.path)
+            if self._handle is None:
+                info = os.stat(self.path, follow_symlinks=False)
+                own = os.fstat(self._fd)  # type: ignore[arg-type]
+                return (info.st_dev, info.st_ino) == (own.st_dev, own.st_ino)
+            handle = _open_nofollow(self.path, FILE_READ_ATTRIBUTES, directory=True)
+            try:
+                return _handle_info(handle, _INFO_ID, 24) == _handle_info(
+                    self._handle, _INFO_ID, 24
+                )
+            finally:
+                _close_handle(handle)
+        except (WsbError, OSError):
+            return False
+
+    def usage(self, *, max_files: int) -> OutputState:
+        """Only regular files with plain names at the top level are allowed; any folder,
+        link, junction or other reparse point is a violation, and counting stops after
+        ``max_files`` + 1 entries (review WSB1). Nothing listed is opened or followed."""
+        own = self._own_attributes()
+        if own & _REPARSE or not own & _DIRECTORY:
+            return OutputState(0, 0, "output folder became a link")
+        total = files = 0
+        done = False
+        for name, attributes, size in self._entries(max_files + 1):
             files += 1
             if files > max_files:
                 return OutputState(total, files, f"more than {max_files} entries")
-            info = item.stat(follow_symlinks=False)
-            attributes = getattr(info, "st_file_attributes", 0)
-            if stat.S_ISLNK(info.st_mode) or attributes & stat.FILE_ATTRIBUTE_REPARSE_POINT:
+            if attributes & _REPARSE:
                 return OutputState(total, files, "link or junction in the output")
-            if not stat.S_ISREG(info.st_mode):
+            if attributes & (_DIRECTORY | _DEVICE):
                 return OutputState(total, files, "folder or special file in the output")
-            total += info.st_size
-    return OutputState(total, files, "")
+            if not _plain_name(name):
+                return OutputState(total, files, "unusual file name in the output")
+            total += size
+            done = done or name.upper() == DONE_FILE.upper()
+        return OutputState(total, files, "", done)
+
+    def final_audit(self, *, max_files: int, max_bytes: int) -> OutputState:
+        """After the verified stop only: the listing once more, then every entry opened as
+        itself (never followed): no reparse point, folder, hard link or alternate data stream,
+        and the size of *all* streams within the limit."""
+        if not self.still_at_path():
+            return OutputState(0, 0, "output folder was replaced")
+        state = self.usage(max_files=max_files)
+        if state.violation or os.name != "nt":
+            return state
+        total = 0
+        for name, _, _ in self._entries(max_files + 1):
+            try:
+                handle = _open_nofollow(self.path / name, FILE_READ_ATTRIBUTES)
+            except OSError as exc:
+                return OutputState(total, state.files, f"output entry not inspectable: {exc}")
+            try:
+                attributes, _ = _attribute_tag(handle)
+                standard = _handle_info(handle, _INFO_STANDARD, 24)
+                streams = _handle_info(handle, _INFO_STREAMS, 64 * 1024)
+            except OSError as exc:
+                return OutputState(total, state.files, f"output entry not inspectable: {exc}")
+            finally:
+                _close_handle(handle)
+            links, _, directory = struct.unpack_from("<IBB", standard, 16)
+            if attributes & (_REPARSE | _DIRECTORY | _DEVICE) or directory:
+                return OutputState(total, state.files, "link or junction in the output")
+            if links != 1:
+                return OutputState(total, state.files, "hard link in the output")
+            offset = 0
+            while True:
+                step, name_bytes, size, _ = struct.unpack_from("<IIqq", streams, offset)
+                stream = streams[offset + 24 : offset + 24 + name_bytes].decode("utf-16-le")
+                if stream != "::$DATA":
+                    return OutputState(total, state.files, "alternate data stream in the output")
+                total += size
+                if step == 0:
+                    break
+                offset += step
+            if total > max_bytes:
+                return OutputState(total, state.files, f"{total} bytes")
+        return OutputState(total, state.files, "", state.done)
+
+
+def output_usage(output_dir: Path, *, max_files: int) -> OutputState:
+    """One look at the writable folder through a fresh ``OutputWatch`` (nothing followed)."""
+    try:
+        with OutputWatch.open(output_dir) as watch:
+            return watch.usage(max_files=max_files)
+    except (WsbError, OSError):
+        return OutputState(0, 0, "output folder became a link")
 
 
 def _bounded_str(value: Any, limit: int) -> bool:
@@ -898,27 +1428,27 @@ def _clean_result(data: Any, run_id: str) -> tuple[dict | None, str]:
 def read_guest_result(output_dir: Path, run_id: str, limit: int) -> tuple[dict | None, str]:
     """Read ``result.json`` as untrusted data. Returns (result, problem); problem is ''.
 
-    Every malformed input becomes a problem string, never an exception (review WSB1)."""
+    Every malformed input becomes a problem string, never an exception (review WSB1). The
+    file is opened as itself - a link, junction or other reparse point is refused, never
+    followed (WSB10-2)."""
     path = output_dir / RESULT_FILE
     try:
-        before = os.lstat(path)
+        fd = open_regular_nofollow(path)
     except FileNotFoundError:
         return None, "no result file"
-    except OSError as exc:
-        return None, f"result not readable: {type(exc).__name__}"
-    if _is_reparse(path) or not stat.S_ISREG(before.st_mode):
+    except WsbError:
         return None, "result is not a regular file"
-    if before.st_size > limit:
-        return None, "result file too large"
-    try:
-        fd = os.open(path, os.O_RDONLY | getattr(os, "O_BINARY", 0))
     except OSError as exc:
         return None, f"result not readable: {type(exc).__name__}"
     try:
-        after = os.fstat(fd)
-        if (after.st_ino, after.st_dev) != (before.st_ino, before.st_dev):
-            return None, "result file changed while opening"
-        raw = os.read(fd, limit + 1)
+        if os.fstat(fd).st_size > limit:
+            return None, "result file too large"
+        raw = b""
+        while len(raw) <= limit:
+            chunk = os.read(fd, limit + 1 - len(raw))
+            if not chunk:
+                break
+            raw += chunk
     finally:
         os.close(fd)
     if len(raw) > limit:
@@ -1091,7 +1621,9 @@ class WindowsSandboxLauncher:
     def stop(self, handle: str) -> None:
         if self.wsb is None:
             raise LauncherError("wsb.exe is not available")
-        self._run([str(self.wsb), "stop", "--id", handle], 120)
+        done = self._run([str(self.wsb), "stop", "--id", handle], 120)
+        if done.returncode != 0:  # a failed stop is an error, never a success (WSB10-3)
+            raise LauncherError(f"wsb stop failed ({done.returncode})")
 
 
 # --- one run -------------------------------------------------------------------------------
@@ -1148,6 +1680,23 @@ def _running(launcher: Launcher, handle: str, run: SandboxRun) -> bool | None:
     except (LauncherError, OSError, subprocess.SubprocessError) as exc:
         run.events.append(f"status query failed: {type(exc).__name__}")
         return None
+
+
+def _stop_counted(
+    launcher: Launcher, handle: str, record: dict[str, Any], stopped: set[str], run: SandboxRun
+) -> None:
+    """One stop call with the same accounting in every branch (WSB10-3): the call is counted
+    before it runs, a failure is counted and logged, a call that returned without error is
+    listed in ``stopped_ids``. A returned call is not a verified stop - only the quiet window
+    of successful empty listings is (``verified``)."""
+    record["stop_calls"] += 1
+    try:
+        launcher.stop(handle)
+    except (LauncherError, OSError, subprocess.SubprocessError) as exc:
+        record["stop_errors"] += 1
+        run.events.append(f"stop error {type(exc).__name__}")
+        return
+    stopped.add(handle)
 
 
 def _reconcile(
@@ -1207,9 +1756,8 @@ def _reconcile(
             quiet_since = None
             note()
             for handle in sorted(owned):  # state unknown: stop what we know is ours anyway
-                with contextlib.suppress(LauncherError, OSError, subprocess.SubprocessError):
-                    record["stop_calls"] += 1
-                    launcher.stop(handle)
+                _stop_counted(launcher, handle, record, stopped, run)
+            note()
             sleep(settings.poll_interval)
             continue
         record["list_queries_ok"] += 1
@@ -1231,13 +1779,7 @@ def _reconcile(
             quiet_since = None
             note()
             for handle in sorted(new):
-                try:
-                    record["stop_calls"] += 1
-                    launcher.stop(handle)
-                    stopped.add(handle)
-                except (LauncherError, OSError, subprocess.SubprocessError) as exc:
-                    record["stop_errors"] += 1
-                    run.events.append(f"stop error {type(exc).__name__}")
+                _stop_counted(launcher, handle, record, stopped, run)
             note()
         sleep(settings.poll_interval)
     note()
@@ -1318,10 +1860,41 @@ def _run_staged(
         run.status, run.problem = "refused", str(exc)[:400]
         return run
     try:
-        before = launcher.ids()
-    except (LauncherError, OSError, subprocess.SubprocessError) as exc:
-        run.status, run.problem = "busy", f"sandbox state unknown ({exc}); nothing started"
+        # Opened before the start (WSB10-2): the guest can never redirect this handle.
+        watch = OutputWatch.open(staged.output_dir)
+    except (WsbError, OSError) as exc:
+        run.status, run.problem = "refused", f"output folder: {exc}"[:400]
         return run
+    try:
+        if watch.usage(max_files=1).files:
+            run.status, run.problem = "refused", "output folder is not empty before the launch"
+            return run
+        try:
+            before = launcher.ids()
+        except (LauncherError, OSError, subprocess.SubprocessError) as exc:
+            run.status, run.problem = "busy", f"sandbox state unknown ({exc}); nothing started"
+            return run
+        return _supervise(
+            staged, run, launcher, settings, clock, sleep, cancelled, free_mb, before, watch
+        )
+    finally:
+        watch.close()
+
+
+def _supervise(
+    staged: StagedRun,
+    run: SandboxRun,
+    launcher: Launcher,
+    settings: WsbSettings,
+    clock: Callable[[], float],
+    sleep: Callable[[float], None],
+    cancelled: Callable[[], bool],
+    free_mb: Callable[[], int | None],
+    before: set[str],
+    watch: OutputWatch,
+) -> SandboxRun:
+    """Start, watch through ``watch`` (nothing in the output is opened or followed while the
+    guest may run), always stop, then - only after a verified stop - audit and read."""
     started = clock()
     deadline = started + settings.test_timeout + settings.start_timeout
     handle: str | None = None
@@ -1340,7 +1913,7 @@ def _run_staged(
             free = free_mb()
             if free is not None:
                 run.host_min_free_mb = min(free, run.host_min_free_mb or free)
-            state = output_usage(staged.output_dir, max_files=settings.output_file_limit)
+            state = watch.usage(max_files=settings.output_file_limit)
             run.output_bytes, run.output_files = state.bytes, state.files
             if state.violation:
                 run.status, run.problem = "output_violation", state.violation
@@ -1348,12 +1921,13 @@ def _run_staged(
             if state.bytes > settings.output_limit_bytes:
                 run.status, run.problem = "output_violation", f"{state.bytes} bytes"
                 break
-            if (staged.output_dir / DONE_FILE).exists():
+            if state.done:  # same listing as the link check; the marker is never opened
                 run.status = "completed"
                 break
             code = guest_process.poll()
             if code not in (None, 0):
-                if (staged.output_dir / DONE_FILE).exists():  # finished just now
+                again = watch.usage(max_files=settings.output_file_limit)
+                if again.done or again.violation:  # finished just now: judged on the next look
                     continue
                 run.status, run.problem = "launch_error", f"wsb exec failed ({code})"
                 break
@@ -1408,6 +1982,19 @@ def _run_staged(
         run.status, run.problem = "stop_failed", "sandbox may still run; result not read"
         return run
     if run.status == "completed":
+        # The guest is verified as stopped: a last look at everything it left, every entry
+        # opened only as itself, before the one result file is read.
+        try:
+            final = watch.final_audit(
+                max_files=settings.output_file_limit, max_bytes=settings.output_limit_bytes
+            )
+        except (WsbError, OSError) as exc:
+            final = OutputState(0, 0, f"output not inspectable: {type(exc).__name__}")
+        run.output_bytes, run.output_files = final.bytes, final.files
+        if final.violation or not final.done:
+            run.status = "output_violation"
+            run.problem = final.violation or "completion marker gone after the stop"
+            return run
         guest, problem = read_guest_result(
             staged.output_dir, staged.run_id, settings.result_limit_bytes
         )

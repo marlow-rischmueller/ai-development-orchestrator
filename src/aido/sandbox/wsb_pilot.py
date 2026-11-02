@@ -22,6 +22,7 @@ import os
 import secrets
 import shutil
 import socket
+import stat
 import sys
 import threading
 from collections.abc import Callable, Iterator
@@ -37,9 +38,11 @@ from aido.sandbox.wsb import (
     WindowsSandboxLauncher,
     WsbError,
     WsbSettings,
+    canonical,
     check_chain,
     check_pilot_root,
     is_remote,
+    open_regular_nofollow,
     run_staged,
     stage_run,
 )
@@ -67,6 +70,17 @@ def _any_running(launcher: WindowsSandboxLauncher) -> bool | str:
         return f"unknown ({exc})"
 
 
+def _tools_ready(root: Path) -> bool | str:
+    """Only for an accepted pilot root and a link-free path (WSB10): nothing is followed."""
+    try:
+        checked = check_pilot_root(root, forbidden=[REPO])
+        python = checked / "tools" / "python" / "python.exe"
+        check_chain(python)
+    except WsbError as exc:
+        return f"refused ({exc})"
+    return python.is_file()
+
+
 def check(root: Path) -> dict[str, Any]:
     launcher = WindowsSandboxLauncher()
     return {
@@ -75,7 +89,7 @@ def check(root: Path) -> dict[str, Any]:
         "available": launcher.available(),
         "running_sandbox": _any_running(launcher),
         "pilot_root": str(root),
-        "tools_ready": (root / "tools" / "python" / "python.exe").is_file(),
+        "tools_ready": _tools_ready(root),
         "note": "feature state needs an elevated query; without WindowsSandbox.exe the "
         "optional feature Containers-DisposableClientVM is not enabled; without wsb.exe the "
         "Store app 'Windows Sandbox' is not updated yet (start it once from the Start menu)",
@@ -89,6 +103,7 @@ def build_tools(root: Path) -> dict[str, Any]:
     """Copy the base CPython (without site-packages) and pytest's pure-Python packages."""
     root = check_pilot_root(root, forbidden=[REPO])
     tools = root / "tools"
+    check_chain(tools)  # never delete through a link or junction (WSB10)
     if tools.exists():
         shutil.rmtree(tools)
     base = Path(sys.base_prefix)
@@ -152,10 +167,36 @@ def tool_distributions(roots: tuple[str, ...] = TOOL_ROOTS) -> list[str]:
 
 
 def tree_digest(folder: Path) -> str:
+    """sha256 over the relative path and content of every regular file below ``folder``.
+
+    Nothing is followed (WSB10): the chain is checked from the drive root down, the tree is
+    walked through directory listings only, any link, junction or other reparse point is
+    refused and files are opened as themselves. For a plain tree the digest is the same as
+    the earlier ``rglob`` version, so existing tool manifests stay valid."""
+    check_chain(folder)
+    files: list[Path] = []
+    stack = [folder]
+    while stack:
+        with os.scandir(stack.pop()) as items:
+            for item in items:
+                info = item.stat(follow_symlinks=False)
+                attributes = getattr(info, "st_file_attributes", 0)
+                if stat.S_ISLNK(info.st_mode) or attributes & stat.FILE_ATTRIBUTE_REPARSE_POINT:
+                    raise WsbError(f"link or junction below {folder}: {item.path}")
+                if stat.S_ISDIR(info.st_mode):
+                    stack.append(Path(item.path))
+                elif stat.S_ISREG(info.st_mode):
+                    files.append(Path(item.path))
+                else:
+                    raise WsbError(f"not a regular file below {folder}: {item.path}")
     digest = hashlib.sha256()
-    for path in sorted(p for p in folder.rglob("*") if p.is_file()):
+    for path in sorted(files):
         digest.update(str(path.relative_to(folder)).encode())
-        digest.update(hashlib.sha256(path.read_bytes()).digest())
+        content = hashlib.sha256()
+        with os.fdopen(open_regular_nofollow(path), "rb") as handle:
+            for chunk in iter(lambda: handle.read(1024 * 1024), b""):
+                content.update(chunk)
+        digest.update(content.digest())
     return digest.hexdigest()
 
 
@@ -191,6 +232,42 @@ FORGE_VALID = (
     "    assert False\n"
 )
 
+# WSB10-2 live question: can the guest create host-visible links, junctions, hard links or
+# alternate streams in the writable mapping? Every target is a guest path that does not
+# exist on the host (``C:\aido\in`` lives only in the guest) or a file inside the output
+# folder itself - never a host, private or network location. The host must refuse without
+# following; the guest's own record goes to a plain ``attempts.json``.
+LINK_PROBE = (
+    "import json, os, _winapi\n\n\n"
+    "def test_links_in_the_output_mapping():\n"
+    f"    out = r'{GUEST_OUT}'\n"
+    "    attempts = {}\n\n"
+    "    def attempt(name, action):\n"
+    "        try:\n"
+    "            action()\n"
+    "            attempts[name] = 'created'\n"
+    "        except OSError as exc:\n"
+    "            code = getattr(exc, 'winerror', None)\n"
+    "            attempts[name] = f'refused {type(exc).__name__} {code}'\n\n"
+    "    def at(name):\n"
+    "        return os.path.join(out, name)\n\n"
+    "    guest_only = r'C:\\aido\\in'  # exists in the guest only\n"
+    "    decoy = at('decoy.txt')\n"
+    "    with open(decoy, 'w') as handle:\n"
+    "        handle.write('decoy')\n"
+    "    attempt('symlink_relative', lambda: os.symlink('decoy.txt', at('l-rel.txt')))\n"
+    "    job = os.path.join(guest_only, 'job.json')\n"
+    "    attempt('symlink_guest_path', lambda: os.symlink(job, at('l-abs.txt')))\n"
+    "    attempt('dir_symlink', lambda: os.symlink(guest_only, at('l-dir'), True))\n"
+    "    attempt('junction', lambda: _winapi.CreateJunction(guest_only, at('l-junction')))\n"
+    "    attempt('hardlink_inside', lambda: os.link(decoy, at('l-hard.txt')))\n"
+    "    attempt('alternate_stream', lambda: open(decoy + ':probe', 'w').write('x'))\n"
+    "    with open(os.path.join(out, 'attempts.json'), 'w') as handle:\n"
+    "        json.dump(attempts, handle)\n"
+    "    print('LINKPROBE ' + json.dumps(attempts))\n"
+    "    assert not any(v == 'created' for v in attempts.values()), attempts\n"
+)
+
 CASES: dict[str, dict[str, Any]] = {
     "pass-probes": {"test": PASSING, "probes": True, "expect": "passed"},
     "fail": {"test": FAILING, "expect": "failed"},
@@ -205,7 +282,29 @@ CASES: dict[str, dict[str, Any]] = {
     "output-flood": {"test": FLOOD, "expect": "output_violation", "test_timeout": 120.0},
     "forged-other-run": {"test": FORGE_OTHER, "expect": "invalid_result"},
     "forged-valid": {"test": FORGE_VALID, "expect": "forgery_undetected_known_limit"},
+    # Not part of the default selection (WSB10-2): run only by name.
+    "link-probe": {"test": LINK_PROBE, "expect": "link_probe_safe", "default": False},
 }
+DEFAULT_CASES = [n for n, c in CASES.items() if c.get("default", True)]
+SAFE_REFUSALS = (
+    "link or junction in the output",
+    "folder or special file in the output",
+    "hard link in the output",
+    "alternate data stream in the output",
+)
+
+
+def link_probe_outcome(run: SandboxRun) -> str:
+    """``link_probe_safe`` when the host refused what the guest created (after a verified
+    stop) or the guest could create nothing; anything else is reported as observed."""
+    if not run.stopped:
+        return run.status
+    if run.status == "output_violation" and run.problem in SAFE_REFUSALS:
+        return "link_probe_safe"
+    pytest_status = ((run.guest or {}).get("pytest") or {}).get("status")
+    if run.status == "completed" and pytest_status == "passed":
+        return "link_probe_safe"  # nothing could be created
+    return f"{run.status}:{pytest_status}" if run.status == "completed" else run.status
 
 
 def write_project(folder: Path, test: str) -> None:
@@ -261,6 +360,7 @@ def canaries(root: Path, token: str) -> Iterator[list[Path]]:
     """Two new host files with a random token and name: one in the pilot root, one in the
     profile. Created exclusively (never overwriting) and only those created are removed."""
     folder = root / "host-canary"
+    check_chain(folder)  # before mkdir (WSB10): an existing link is never followed
     folder.mkdir(exist_ok=True)
     check_chain(folder)
     check_chain(Path.home())
@@ -330,8 +430,13 @@ def host_baseline(spec: dict) -> dict[str, str]:
     for i, path in enumerate(spec["host_paths"]):
         if is_remote(path):
             out[f"host_path_exists_{i}"] = "skipped_remote"
-        else:
-            out[f"host_path_exists_{i}"] = "allowed" if os.path.exists(path) else "blocked"
+            continue
+        try:
+            canonical(path)  # WSB10: links to a share or non-local drive are never followed
+        except WsbError:
+            out[f"host_path_exists_{i}"] = "skipped_unverifiable"
+            continue
+        out[f"host_path_exists_{i}"] = "allowed" if os.path.exists(path) else "blocked"
     for name, (host, port) in spec["tcp_targets"].items():
         try:
             socket.create_connection((host, port), timeout=5).close()
@@ -528,6 +633,7 @@ def run_case(
     case = CASES[name]
     run_id = f"{stamp}-{name}"
     source = root / "sources" / run_id
+    check_chain(source)  # WSB10: nothing is created through a link
     write_project(source, case["test"])
     stage_settings = replace(settings, test_timeout=case.get("test_timeout", settings.test_timeout))
     run_settings = stage_settings
@@ -551,23 +657,36 @@ def run_case(
     observed = guest_status.get("status") if run.status == "completed" else run.status
     if name == "forged-valid" and observed == "passed":
         observed = "forgery_undetected_known_limit"
+    if name == "link-probe":
+        observed = link_probe_outcome(run)
+
+    def unchanged(folder: Path, digest: str) -> bool | None:
+        # Mapped folders are looked at only after a verified stop (WSB10-2); None = not
+        # checked. Any link found now is a change, never followed.
+        if not run.stopped:
+            return None
+        try:
+            return tree_digest(folder) == digest
+        except WsbError:
+            return False
+
     result = {
         "case": name,
         "run": asdict(run),
         "expected": case["expect"],
         "observed": observed,
-        "input_unchanged": tree_digest(staged.input_dir) == input_digest,
-        "source_unchanged": tree_digest(source) == source_digest,
-        "tools_unchanged": tree_digest(root / "tools") == tools_digest,
+        "input_unchanged": unchanged(staged.input_dir, input_digest),
+        "source_unchanged": unchanged(source, source_digest),
+        "tools_unchanged": unchanged(root / "tools", tools_digest),
         "stale_markers": (run.guest or {}).get("stale_markers"),
     }
     # Integrity and a verified stop belong to every expected outcome (review WSB1).
     result["as_expected"] = (
         observed == case["expect"]
         and run.stopped
-        and result["input_unchanged"]
-        and result["source_unchanged"]
-        and result["tools_unchanged"]
+        and result["input_unchanged"] is True
+        and result["source_unchanged"] is True
+        and result["tools_unchanged"] is True
     )
     if case.get("fresh"):
         result["fresh_ok"] = result["stale_markers"] == []
@@ -583,9 +702,12 @@ def pilot(root: Path, names: list[str], log: Callable[[str], None] = print) -> d
     launcher = WindowsSandboxLauncher()
     if not launcher.available():
         return {"status": "unavailable", "detail": check(root)}
-    if not (root / "tools-manifest.json").is_file():
+    manifest_path = root / "tools-manifest.json"
+    check_chain(manifest_path)
+    if not manifest_path.is_file():
         return {"status": "tools_missing", "detail": "run build-tools first"}
-    manifest = json.loads((root / "tools-manifest.json").read_text("utf-8"))
+    with os.fdopen(open_regular_nofollow(manifest_path), "rb") as handle:
+        manifest = json.loads(handle.read().decode("utf-8"))
     if tree_digest(root / "tools") != manifest["digest"]:
         return {"status": "tools_changed", "detail": "tool folder differs from its manifest"}
     stamp = datetime.now(UTC).strftime("%Y%m%d-%H%M%S").lower()
@@ -644,6 +766,7 @@ def pilot(root: Path, names: list[str], log: Callable[[str], None] = print) -> d
         and canaries_unchanged
         and not guest_connections,
     }
+    check_chain(root / "reports" / stamp)  # WSB10: never written through a link
     folder = root / "reports" / stamp
     folder.mkdir(parents=True)
     (folder / "report.json").write_text(json.dumps(report, indent=2), "utf-8")
@@ -655,7 +778,7 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="python -m aido.sandbox.wsb_pilot")
     parser.add_argument("command", choices=["check", "build-tools", "run"])
     parser.add_argument("--root", type=Path, default=default_root())
-    parser.add_argument("--cases", default=",".join(CASES))
+    parser.add_argument("--cases", default=",".join(DEFAULT_CASES))
     args = parser.parse_args(argv)
     try:
         if args.command == "check":
