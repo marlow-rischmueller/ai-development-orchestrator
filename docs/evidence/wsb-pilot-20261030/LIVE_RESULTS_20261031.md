@@ -79,6 +79,12 @@ liegt nicht vor (externes Review WSB7-EXT, Aufgabe 4).
 13 echte Pilot-Starts nacheinander (Läufe 3–7: 1 + 1 + 1 + 8 + 2) plus drei Diagnose-Starts: jeder Start
 neue Id, jeder Stopp verifiziert, kein Altmarker im Fall `fresh`, keine hängenden Instanzen.
 
+> **Korrektur 02.11.2026 (WSB9-3):** Für den `KeyboardInterrupt`-Lauf ist kein lauf-intern
+> verifizierter Stopp gespeichert (nur `raised_after_cleanup: true` und eine leere `wsb list`
+> danach); „Stopp zuerst ausgeführt und verifiziert“ und „jeder Stopp verifiziert“ gelten
+> belegt nur für die übrigen Starts. Siehe
+> [CORRECTION_WSB9-3_STOP_EVIDENCE.md](CORRECTION_WSB9-3_STOP_EVIDENCE.md).
+
 ## 3. Was nicht live geprüft wurde
 
 - Zwischenablage, Drucker, Audio/Video: per Konfiguration aus; zusätzlich baut der Pilot nie

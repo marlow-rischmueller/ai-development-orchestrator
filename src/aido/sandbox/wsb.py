@@ -197,6 +197,117 @@ def is_remote(path: str | Path) -> bool:
     return text.startswith(("\\\\", "//")) or drive_type(text) == DRIVE_REMOTE
 
 
+# --- local fixed drives only (WSB9-1) ------------------------------------------------------
+# ``os.path.realpath`` turns a mapped network drive (``X:\`` -> SMB share) into a UNC path,
+# and ``GetDriveTypeW`` has no answer for UNC paths. So the drive is judged by its *spelled*
+# letter before anything below it is touched, and the resolved path must stay on that same
+# letter. A letter counts as local only when it is a fixed drive whose DOS device is exactly
+# one plain volume (``\Device\HarddiskVolumeN``) with a volume GUID: SUBST aliases
+# (``\??\C:\...``), network redirectors, removable/RAM/optical drives and anything that cannot
+# be queried are refused (fail closed).
+
+DRIVE_NAMES = {
+    0: "of unknown type",
+    1: "not a drive",
+    2: "removable",
+    3: "fixed",
+    4: "a network drive",
+    5: "an optical drive",
+    6: "a RAM disk",
+}
+_LETTER_DRIVE = re.compile(r"[A-Za-z]:")
+_VOLUME_DEVICE = re.compile(r"\\Device\\HarddiskVolume[0-9]{1,4}")
+_VOLUME_GUID = re.compile(
+    r"\\\\\?\\Volume\{[0-9a-fA-F]{8}-(?:[0-9a-fA-F]{4}-){3}[0-9a-fA-F]{12}\}\\"
+)
+
+
+@dataclass(frozen=True)
+class DriveFacts:
+    """What Windows reports about one drive letter; empty/None = not answered."""
+
+    kind: int | None  # GetDriveTypeW
+    targets: tuple[str, ...]  # QueryDosDeviceW
+    volume: str | None  # GetVolumeNameForVolumeMountPointW
+
+
+def drive_facts(drive: str) -> DriveFacts:
+    """Query the drive letter itself (``X:``); nothing below it is opened. Device and volume
+    are asked only for fixed drives."""
+    if os.name != "nt" or not _LETTER_DRIVE.fullmatch(drive):
+        return DriveFacts(None, (), None)
+    import ctypes
+    from ctypes import wintypes
+
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)  # own prototypes, not windll's
+    kernel32.GetDriveTypeW.argtypes = [wintypes.LPCWSTR]
+    kernel32.GetDriveTypeW.restype = wintypes.UINT
+    kernel32.QueryDosDeviceW.argtypes = [wintypes.LPCWSTR, wintypes.LPWSTR, wintypes.DWORD]
+    kernel32.QueryDosDeviceW.restype = wintypes.DWORD
+    kernel32.GetVolumeNameForVolumeMountPointW.argtypes = [
+        wintypes.LPCWSTR,
+        wintypes.LPWSTR,
+        wintypes.DWORD,
+    ]
+    kernel32.GetVolumeNameForVolumeMountPointW.restype = wintypes.BOOL
+    kind = int(kernel32.GetDriveTypeW(drive + "\\"))
+    if kind != DRIVE_FIXED:  # refused anyway; a network/removable drive is not queried further
+        return DriveFacts(kind, (), None)
+    buffer = ctypes.create_unicode_buffer(4096)
+    length = int(kernel32.QueryDosDeviceW(drive, buffer, len(buffer)))
+    targets = tuple(t for t in buffer[:length].split("\0") if t) if length else ()
+    volume_buffer = ctypes.create_unicode_buffer(64)
+    ok = kernel32.GetVolumeNameForVolumeMountPointW(drive + "\\", volume_buffer, len(volume_buffer))
+    return DriveFacts(kind, targets, volume_buffer.value if ok else None)
+
+
+def _is_unc(text: str) -> bool:
+    return len(text) >= 2 and text[0] in "\\/" and text[1] in "\\/"
+
+
+def check_local_drive(drive: str, what: str) -> None:
+    """``drive`` (``X:``) is provably a plain local fixed volume, else ``WsbError``."""
+    if not _LETTER_DRIVE.fullmatch(drive):
+        raise WsbError(f"{what} is not on a drive letter")
+    facts = drive_facts(drive.upper())
+    if facts.kind != DRIVE_FIXED:
+        name = DRIVE_NAMES.get(facts.kind, "unknown") if facts.kind is not None else "unknown"
+        raise WsbError(f"{what} must be on a local fixed drive; {drive} is {name}")
+    if len(facts.targets) != 1 or not _VOLUME_DEVICE.fullmatch(facts.targets[0]):
+        raise WsbError(
+            f"{what}: {drive} is not a plain local volume (SUBST alias, redirection or an "
+            "unknown mapping)"
+        )
+    if facts.volume is None or not _VOLUME_GUID.fullmatch(facts.volume):
+        raise WsbError(f"{what}: {drive} has no local volume identity")
+
+
+def local_fixed_path(path: str | Path, what: str = "path") -> Path:
+    """Canonical path on a local fixed volume - judged before and after resolving (WSB9-1).
+
+    UNC and device spellings are refused as typed, after ``abspath`` and after resolving; the
+    spelled drive letter is checked before the path is resolved, so a mapped network drive is
+    never touched; the resolved path must stay on that letter."""
+    raw = str(path)
+    if raw.startswith(_DEVICE_PREFIXES):
+        raise WsbError(f"{what} must not be a device or extended-length path")
+    if _is_unc(raw):
+        raise WsbError(f"{what} must not be a network (UNC) path")
+    spelled = os.path.abspath(raw)
+    if spelled.startswith(_DEVICE_PREFIXES) or _is_unc(spelled):
+        raise WsbError(f"{what} must not be a network (UNC) or device path")
+    spelled_drive = PureWindowsPath(spelled).drive
+    check_local_drive(spelled_drive, what)
+    resolved = canonical(spelled)
+    text = str(resolved)
+    if _is_unc(text):
+        raise WsbError(f"{what} resolves to a network (UNC) path")
+    resolved_drive = PureWindowsPath(text).drive
+    if resolved_drive.upper() != spelled_drive.upper():
+        raise WsbError(f"{what} resolves to another drive ({resolved_drive or 'none'})")
+    return resolved
+
+
 def private_roots(env: os._Environ[str] | dict[str, str] | None = None) -> list[Path]:
     """Folders that must neither contain nor be inside a mapped folder."""
     env = os.environ if env is None else env
@@ -230,19 +341,19 @@ def check_pilot_root(
     raw = str(root)
     if raw.startswith(_DEVICE_PREFIXES):
         raise WsbError("pilot root must not be a device or extended-length path")
-    if raw.startswith(("\\\\", "//")):
+    if _is_unc(raw):
         raise WsbError("pilot root must not be a network (UNC) path")
     if not root.is_absolute():
         raise WsbError("pilot root must be absolute")
     spelled = Path(os.path.abspath(root))
+    # The spelled drive letter first (WSB9-1): a mapped network drive is refused before
+    # check_chain or realpath touch anything on it.
+    check_local_drive(PureWindowsPath(spelled).drive, "pilot root")
     check_chain(spelled)  # links on the spelled path are refused before resolving them
-    resolved = canonical(spelled)
+    resolved = local_fixed_path(spelled, "pilot root")  # UNC / other drive after resolving
     drive = PureWindowsPath(resolved).drive
     if not drive or resolved == Path(drive + "\\"):
         raise WsbError("pilot root must be a folder below a drive root")
-    kind = drive_type(resolved)
-    if kind is not None and kind != DRIVE_FIXED:
-        raise WsbError(f"pilot root must be on a local fixed drive, {drive} is not")
     home = (env or os.environ).get("USERPROFILE") or str(Path.home())
     for other in [*private_roots(env), *(Path(os.path.abspath(f)) for f in forbidden)]:
         if overlaps(resolved, other):  # by identity, not spelling (WSB8-2)
@@ -440,6 +551,11 @@ def audit_config(
 
     if not isinstance(xml_text, str):
         return ["configuration is not text"]
+    # WSB9-1: a share is refused by its spelling, whatever its file identity, and is never
+    # resolved or listed (no network access from the audit).
+    shares = [p for p in (allowed_root, input_dir, tools_dir, output_dir) if _is_unc(str(p))]
+    if shares:
+        return [f"mapped folder or pilot root is a network (UNC) path: {p}" for p in shares]
     lexical = _lexical_problems(xml_text)
     if lexical:  # never hand DTDs or entities to the parser at all
         return lexical
@@ -527,6 +643,9 @@ def audit_config(
         for (host, guest, read_only), (want_host, want_guest, want_ro) in zip(
             mappings, expected, strict=False
         ):
+            if _is_unc(host) or host.startswith(_DEVICE_PREFIXES):  # WSB9-1: never resolved
+                problems.append(f"mapped folder is a network (UNC) or device path: {host!r}")
+                continue
             if not (_same_path(host, want_host) and guest == want_guest and read_only == want_ro):
                 problems.append(
                     f"mapping {host!r} -> {guest!r} (ReadOnly={read_only!r}) is not the "
@@ -576,6 +695,7 @@ class StagedRun:
     config_path: Path
     config_xml: str
     limits: tuple[int, int]  # entries, bytes of input and tools trees
+    forbidden: tuple[Path, ...] = ()  # protected folders, checked again before the launch
 
 
 def stage_run(
@@ -590,11 +710,15 @@ def stage_run(
     forbidden: Iterable[Path] = (),
 ) -> StagedRun:
     """Fresh per-run folders below ``root/runs``; the project is copied, never mapped."""
+    forbidden = tuple(Path(os.path.abspath(f)) for f in forbidden)
     root = check_pilot_root(root, forbidden=forbidden)
     if not RUN_ID.match(run_id):
         raise WsbError("run id must be lowercase letters, digits and dashes")
+    # WSB9-1: the tools folder by its own spelling too (a share of the same folder could
+    # match by file identity); the drive is judged before the folder is touched.
+    resolved_tools = local_fixed_path(tools_dir, "tools folder")
     check_chain(Path(os.path.abspath(tools_dir)))
-    tools_dir = canonical(tools_dir)
+    tools_dir = resolved_tools
     # Fixed layout at the public boundary (WSB8-2): the tools are exactly <root>\tools.
     if not same_location(tools_dir, root / "tools") or not tools_dir.is_dir():
         raise WsbError("tools folder must be the plain folder <pilot root>\\tools")
@@ -648,12 +772,27 @@ def stage_run(
     with open(config_path, "x", encoding="utf-8") as handle:
         handle.write(xml_text)
     return StagedRun(
-        run_id, root, tools_dir, run_dir, input_dir, output_dir, config_path, xml_text, limits
+        run_id,
+        root,
+        tools_dir,
+        run_dir,
+        input_dir,
+        output_dir,
+        config_path,
+        xml_text,
+        limits,
+        forbidden,
     )
 
 
 def recheck_staged(staged: StagedRun) -> None:
-    """Right before the launch: chains, trees and the configuration audit once more."""
+    """Right before the launch: root and drive identity, chains, trees and the configuration
+    audit once more (a drive letter can be remapped between staging and launch, WSB9-1)."""
+    root = check_pilot_root(staged.root, forbidden=staged.forbidden)
+    if not same_location(root, staged.root):
+        raise WsbError("pilot root changed its identity since staging")
+    for folder in (staged.input_dir, staged.tools_dir, staged.output_dir):
+        local_fixed_path(folder, "mapped folder")
     problems = audit_config(
         staged.config_xml,
         allowed_root=staged.root,
@@ -974,6 +1113,8 @@ class SandboxRun:
     stopped: bool = False
     host_min_free_mb: int | None = None
     events: list[str] = field(default_factory=list)
+    # One record per reconciliation attempt (WSB9-3): queries, quiet window, timing, ids.
+    stop_checks: list[dict[str, Any]] = field(default_factory=list)
 
 
 def _free_mb() -> int | None:
@@ -1021,10 +1162,39 @@ def _reconcile(
     """Stop every sandbox that appeared since ``before`` until successful queries show none
     for a quiet window (late, staggered ids are caught too). True only then (review WSB3).
 
-    ``before`` is empty in practice: nothing is started while any sandbox runs."""
-    end = clock() + max(settings.stop_timeout, RECONCILE_QUIET + 10.0)
+    ``before`` is empty in practice: nothing is started while any sandbox runs.
+
+    Every attempt leaves one record in ``run.stop_checks`` (WSB9-3): ``verified`` is True
+    only on a completed quiet window; ``completed`` stays False if the attempt was cut off
+    (interrupt), so a record never claims more than was observed."""
+    began = clock()
+    limit = max(settings.stop_timeout, RECONCILE_QUIET + 10.0)
+    end = began + limit
     quiet_since: float | None = None
     stopped: set[str] = set()
+    record: dict[str, Any] = {
+        "verified": False,
+        "completed": False,
+        "quiet_window_s": RECONCILE_QUIET,
+        "poll_interval_s": settings.poll_interval,
+        "limit_s": limit,
+        "list_queries_ok": 0,
+        "list_queries_failed": 0,
+        "stop_calls": 0,
+        "stop_errors": 0,
+        "stopped_ids": [],
+        "last_listed": None,  # our ids in the last successful query; None = none succeeded
+        "quiet_s": 0.0,
+        "elapsed_s": 0.0,
+    }
+    run.stop_checks.append(record)
+
+    def note() -> None:
+        now = clock()
+        record["elapsed_s"] = round(now - began, 1)
+        record["quiet_s"] = round(now - quiet_since, 1) if quiet_since is not None else 0.0
+        record["stopped_ids"] = sorted(stopped)
+
     # Shared with the caller (not a copy): ids found here survive an interrupted attempt
     # and are stopped again by the next one (review WSB5).
     owned = known if known is not None else set()
@@ -1032,28 +1202,51 @@ def _reconcile(
         try:
             new = launcher.ids() - before
         except (LauncherError, OSError, subprocess.SubprocessError) as exc:
+            record["list_queries_failed"] += 1
             run.events.append(f"status query failed: {type(exc).__name__}")
             quiet_since = None
+            note()
             for handle in sorted(owned):  # state unknown: stop what we know is ours anyway
                 with contextlib.suppress(LauncherError, OSError, subprocess.SubprocessError):
+                    record["stop_calls"] += 1
                     launcher.stop(handle)
             sleep(settings.poll_interval)
             continue
+        record["list_queries_ok"] += 1
+        record["last_listed"] = sorted(new)
         owned |= new  # recorded before any (interruptible) stop
         if not new:
             quiet_since = clock() if quiet_since is None else quiet_since
+            note()
             if clock() - quiet_since >= RECONCILE_QUIET:
+                record["verified"] = record["completed"] = True
                 run.events.append(f"stopped and verified: {sorted(stopped) or 'none'}")
+                run.events.append(
+                    f"stop verification: quiet {record['quiet_s']}s >= {RECONCILE_QUIET}s, "
+                    f"{record['list_queries_ok']} ok / {record['list_queries_failed']} failed "
+                    f"list queries, {record['elapsed_s']}s"
+                )
                 return True
         else:
             quiet_since = None
+            note()
             for handle in sorted(new):
                 try:
+                    record["stop_calls"] += 1
                     launcher.stop(handle)
                     stopped.add(handle)
                 except (LauncherError, OSError, subprocess.SubprocessError) as exc:
+                    record["stop_errors"] += 1
                     run.events.append(f"stop error {type(exc).__name__}")
+            note()
         sleep(settings.poll_interval)
+    note()
+    record["completed"] = True
+    run.events.append(
+        f"stop NOT verified within {limit}s: {record['list_queries_ok']} ok / "
+        f"{record['list_queries_failed']} failed list queries, last listed "
+        f"{record['last_listed']}"
+    )
     return False
 
 
@@ -1066,9 +1259,48 @@ def run_staged(
     sleep: Callable[[float], None] = time.sleep,
     cancelled: Callable[[], bool] = lambda: False,
     free_mb: Callable[[], int | None] = _free_mb,
+    on_result: Callable[[SandboxRun], None] | None = None,
 ) -> SandboxRun:
-    """Start, watch, always stop what we started, then read the result as untrusted data."""
+    """Start, watch, always stop what we started, then read the result as untrusted data.
+
+    ``on_result`` (evidence, WSB9-3) receives the final ``SandboxRun`` exactly once - also
+    when an interrupt is re-raised after the cleanup, where no return value exists. It runs
+    after the cleanup, can change nothing about it and never replaces the interrupt."""
     run = SandboxRun(staged.run_id, "launch_error")
+    try:
+        _run_staged(staged, run, launcher, settings, clock, sleep, cancelled, free_mb)
+    except BaseException:
+        _report(on_result, run, swallow_all=True)  # the original exception always wins
+        raise
+    _report(on_result, run, swallow_all=False)
+    return run
+
+
+def _report(
+    on_result: Callable[[SandboxRun], None] | None, run: SandboxRun, *, swallow_all: bool
+) -> None:
+    if on_result is None:
+        return
+    try:
+        on_result(run)
+    except Exception as exc:  # noqa: BLE001 - evidence hook only; never changes the outcome
+        run.events.append(f"result hook failed: {type(exc).__name__}")
+    except BaseException as exc:  # noqa: BLE001 - only swallowed while another one propagates
+        run.events.append(f"result hook interrupted: {type(exc).__name__}")
+        if not swallow_all:
+            raise
+
+
+def _run_staged(
+    staged: StagedRun,
+    run: SandboxRun,
+    launcher: Launcher,
+    settings: WsbSettings,
+    clock: Callable[[], float],
+    sleep: Callable[[float], None],
+    cancelled: Callable[[], bool],
+    free_mb: Callable[[], int | None],
+) -> SandboxRun:
     if not launcher.available():
         run.status, run.problem = "unavailable", "wsb.exe (Windows Sandbox) is not installed"
         return run

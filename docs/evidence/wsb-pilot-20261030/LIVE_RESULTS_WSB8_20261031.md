@@ -48,6 +48,11 @@ Zeitstempel der Pilotberichte sind UTC (`224248` = 23:42 MEZ), der Abbruchberich
    (107,2 s); `KeyboardInterrupt` erst nach verifiziertem Stopp weitergereicht (108,2 s);
    `wsb list` danach jeweils leer.
 
+   > **Korrektur 02.11.2026 (WSB9-3):** „erst nach verifiziertem Stopp weitergereicht“ ist zu
+   > stark – gespeichert sind nur `raised_after_cleanup: true` und die leere `wsb list` danach,
+   > kein lauf-interner Stoppnachweis. Siehe
+   > [CORRECTION_WSB9-3_STOP_EVIDENCE.md](CORRECTION_WSB9-3_STOP_EVIDENCE.md).
+
 ## vGPU: nur simuliert geprüft
 
 Die Erkennung einer **eingeschalteten** vGPU wurde **nicht live** geprüft (nicht

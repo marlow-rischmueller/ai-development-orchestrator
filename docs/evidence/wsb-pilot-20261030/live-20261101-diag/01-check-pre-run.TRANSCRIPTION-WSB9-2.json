@@ -1,0 +1,25 @@
+{
+  "captured": "2026-11-01T13:3x UTC, before the run, output of: .venv/Scripts/python.exe -m aido.sandbox.wsb_pilot check (exit 0)",
+  "windows_sandbox_exe": true,
+  "wsb_cli": "C:\\Users\\Darts\\AppData\\Local\\Microsoft\\WindowsApps\\wsb.exe",
+  "available": true,
+  "running_sandbox": false,
+  "pilot_root": "C:\\Users\\Darts\\AppData\\Local\\AIDO-WSB-Pilot",
+  "tools_ready": true,
+  "supplementary_pre_run": {
+    "wsb_list": "",
+    "sandbox_processes": ["vmmemCmZygote (Services, 8 K)", "WindowsSandboxServer.exe (broker)"],
+    "profile_canaries": 0,
+    "host_canary_files": 0,
+    "windows_sandbox_app": "0.8.107.0",
+    "os_build": "10.0.26200",
+    "host_free_mb": 9239,
+    "tools_digest": "02561fb34ffa18b593cda9113a0bd8b8cc19c21334cbca5241efca55d2712547",
+    "manifest_digest": "02561fb34ffa18b593cda9113a0bd8b8cc19c21334cbca5241efca55d2712547",
+    "manifest_files": 1087,
+    "sources_digest": "f168026dc99358032179b596e81e6c4de43da187e6edd3bc43d201bbecf0f0f8",
+    "memory_mb": 4096,
+    "hidden_adapter_allowlist": [],
+    "rendered_config_offline": "vGPU/Networking/AudioInput/VideoInput/Printer/Clipboard Disable, ProtectedClient Enable, MemoryInMB 4096, 3 mapped folders (in ro, tools ro, out rw), no LogonCommand, no lexical problems"
+  }
+}

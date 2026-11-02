@@ -12,6 +12,13 @@ Bash. Rohdaten: [live-20261101-full/](live-20261101-full/). Zeitstempel der Pilo
 **Ergebnis: 10 von 10 Starts wie erwartet, jeder Stopp verifiziert, `wsb list` nach jedem
 Teil leer, kein `stop_failed`.**
 
+> **Korrektur 02.11.2026 (WSB9-3):** „jeder Stopp verifiziert“ ist zu stark. Lauf-intern
+> verifiziert sind **9 von 10** Stopps (8 Fälle + Abbruch). Für den Strg+C-Lauf ist nur
+> gespeichert, dass die Ausnahme nach dem Bereinigungsversuch ankam und die anschließende
+> `wsb list` leer war; `stopped`, Ereignisse und Ruhefenster fehlen. Einordnung:
+> [CORRECTION_WSB9-3_STOP_EVIDENCE.md](CORRECTION_WSB9-3_STOP_EVIDENCE.md). Originaltext oben
+> unverändert.
+
 ## Vorprüfung
 
 `check` exit 0 (`available`, `running_sandbox: false`, `tools_ready`); `wsb list` leer; nur Broker
@@ -71,6 +78,10 @@ geblieben, wäre der Strg+C-Lauf **nicht** gestartet worden (`stop_failed`, manu
 |---|---|---|---|---|---|
 | Abbruch (`cancelled` nach 60 s) | `cancelled`, gestoppt | `cancelled`, `stopped: true`, Ereignis `stopped and verified: ['1e49d420…']` | 106,8 s | verifiziert | leer |
 | Strg+C (`KeyboardInterrupt` nach 60 s in der Überwachung) | Stopp zuerst, dann Weitergabe | `raised_after_cleanup: true` | 107,5 s | Liste leer | leer |
+
+> **WSB9-3:** In der Strg+C-Zeile ist „Liste leer“ die einzige gespeicherte Stoppbeobachtung –
+> kein lauf-intern verifizierter Stopp (siehe
+> [CORRECTION_WSB9-3_STOP_EVIDENCE.md](CORRECTION_WSB9-3_STOP_EVIDENCE.md)).
 
 Eingabeordner beider Läufe nach dem Lauf: Projekt = Quelle, `wsb_guest.py` = Repository-Stand;
 Ausgabeordner leer (kein Ergebnis gelesen). Diese beiden Läufe nutzen keine Canaries/Listener

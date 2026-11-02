@@ -354,6 +354,22 @@ def test_device_and_extended_length_spellings_are_refused(layout, spelling) -> N
     assert layout.audit(input_dir=Path(spelling(layout.input_dir)))
 
 
+@pytest.mark.parametrize("field", ["input_dir", "tools_dir", "output_dir"])
+@pytest.mark.parametrize(
+    "share", [r"\\fileserver.invalid\share\x", "//fileserver.invalid/share/x", r"\/fs\s\x"]
+)
+def test_a_mapped_folder_spelled_as_a_share_is_a_problem(layout, field, share) -> None:
+    # WSB9-1: a network path is refused by its spelling, whatever its file identity, and
+    # is never resolved (no network access from the audit).
+    host = str(getattr(layout, field))
+    xml = layout.xml.replace(
+        f"<HostFolder>{host}</HostFolder>", f"<HostFolder>{share}</HostFolder>"
+    )
+    assert xml != layout.xml
+    assert any("UNC" in p for p in layout.audit(xml))
+    assert any("UNC" in p for p in layout.audit(xml, **{field: Path(share)}))
+
+
 def test_the_tools_and_run_layout_is_fixed(layout) -> None:
     other_tools = layout.root / "tools2"
     other_tools.mkdir()

@@ -1422,3 +1422,343 @@ def test_the_live_hidden_adapter_answer_passes_only_with_the_other_channels_clea
     probe["boundary"]["facts"]["adapters_all"] = list(records)
     probe["boundary"]["probes"]["tcp_internet_https"] = {"outcome": "allowed"}
     assert wsb_pilot.judge_boundary(probe, baseline, spec)["ok"] is False
+
+
+# --- review WSB9-1: mapped network drives, UNC after resolving, other drive identities -----
+# No real network share, SUBST letter or drive mapping is used or created: remote letters
+# and UNC results are simulated (``drive_facts`` and ``realpath`` replaced). Every simulated
+# remote path is guarded - a real file-system access to it is recorded and answered with
+# "not found", so a missed check shows up as an accepted path, never as network traffic.
+
+FAKE_SHARE = r"\\fileserver.invalid\share"
+VOLUME = "\\\\?\\Volume{00000000-0000-0000-0000-000000000001}\\"
+_FACTS = getattr(wsb, "DriveFacts", None)  # None on the code before WSB9-1 (counter-check)
+LOCAL = _FACTS(3, (r"\Device\HarddiskVolume3",), VOLUME) if _FACTS else None
+REMOTE = _FACTS(4, (), None) if _FACTS else None
+
+
+def _real_drive_type(letter: str) -> int:
+    import ctypes
+
+    return int(ctypes.windll.kernel32.GetDriveTypeW(letter + "\\"))
+
+
+def _free_letters(count: int = 1) -> list[str]:
+    """Unassigned drive letters (GetDriveTypeW = no root directory); only metadata is read."""
+    free = [f"{c}:" for c in "QRSTUVWXYMNOPJKL" if _real_drive_type(f"{c}:") == 1]
+    if len(free) < count:
+        pytest.skip("not enough unassigned drive letters")
+    return free[:count]
+
+
+class RemoteGuard:
+    """Simulated remote locations: resolving maps spelled prefixes to them; any real file
+    system access below a remote prefix is recorded and fails with "not found"."""
+
+    def __init__(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        self.touched: list[str] = []
+        self.remote: list[str] = [FAKE_SHARE]
+        self.mapping: dict[str, str] = {}
+        real_realpath, real_stat, real_lstat = os.path.realpath, os.stat, os.lstat
+
+        def is_remote(path) -> bool:
+            text = os.path.normcase(os.fspath(path))
+            return any(text.startswith(os.path.normcase(p)) for p in self.remote)
+
+        def realpath(path, *args, **kwargs):
+            text = os.fspath(path)
+            for source, target in self.mapping.items():
+                if os.path.normcase(text).startswith(os.path.normcase(source)):
+                    return target + text[len(source) :]
+            if is_remote(text):
+                return text  # identity: never resolved through the network
+            return real_realpath(path, *args, **kwargs)
+
+        def guarded(real):
+            def call(path, *args, **kwargs):
+                if isinstance(path, (str, os.PathLike)) and is_remote(path):
+                    self.touched.append(os.fspath(path))
+                    raise FileNotFoundError(path)
+                return real(path, *args, **kwargs)
+
+            return call
+
+        monkeypatch.setattr(os.path, "realpath", realpath)
+        monkeypatch.setattr(os, "stat", guarded(real_stat))
+        monkeypatch.setattr(os, "lstat", guarded(real_lstat))
+
+    def drives(self, monkeypatch: pytest.MonkeyPatch, facts: dict) -> None:
+        real = getattr(wsb, "drive_facts", None)
+        monkeypatch.setattr(
+            wsb,
+            "drive_facts",
+            lambda d: facts[d.upper()] if d.upper() in facts else real(d),
+            raising=False,  # lets the old code (without drive_facts) run into the scenario
+        )
+
+
+@pytest.fixture
+def guard(monkeypatch: pytest.MonkeyPatch) -> RemoteGuard:
+    return RemoteGuard(monkeypatch)
+
+
+def test_a_local_root_that_resolves_to_a_unc_path_is_refused(tmp_path, env, guard) -> None:
+    # The finding: X:\folder of a mapped share resolves to \\server\share\folder.
+    spelled = tmp_path / "pilot"
+    guard.mapping[str(spelled)] = FAKE_SHARE + "\\pilot"
+    with pytest.raises(WsbError, match="UNC"):
+        check_pilot_root(spelled, env=env)
+    assert guard.touched == []
+
+
+def test_a_mapped_network_drive_is_refused_before_it_is_touched(env, guard, monkeypatch) -> None:
+    (letter,) = _free_letters()
+    guard.remote.append(letter)
+    guard.mapping[letter + "\\"] = FAKE_SHARE + "\\"
+    guard.drives(monkeypatch, {letter: REMOTE})
+    with pytest.raises(WsbError, match="network drive"):
+        check_pilot_root(Path(letter + "\\aido-pilot"), env=env)
+    assert guard.touched == []  # judged by the letter alone; nothing below it was opened
+
+
+def test_a_subst_alias_of_a_local_folder_is_refused(tmp_path, env, guard, monkeypatch) -> None:
+    (letter,) = _free_letters()
+    target = tmp_path / "substituted"
+    target.mkdir()
+    guard.mapping[letter + "\\"] = str(target) + "\\"  # what realpath reports for SUBST
+    subst = _FACTS(3, ("\\??\\" + str(target),), None) if _FACTS else None
+    guard.drives(monkeypatch, {letter: subst})
+    with pytest.raises(WsbError, match="plain local volume"):
+        check_pilot_root(Path(letter + "\\pilot"), env=env)
+
+
+def test_a_root_that_resolves_to_another_drive_is_refused(tmp_path, env, guard, monkeypatch):
+    (letter,) = _free_letters()
+    spelled = tmp_path / "pilot"
+    guard.mapping[str(spelled)] = letter + "\\pilot"
+    guard.drives(monkeypatch, {letter: LOCAL})  # even a "local" other letter: refused
+    with pytest.raises(WsbError, match="another drive"):
+        check_pilot_root(spelled, env=env)
+
+
+@pytest.mark.parametrize(
+    "facts",
+    [
+        (None, (), None),  # not answered
+        (0, (), None),  # unknown
+        (1, (), None),  # no root directory
+        (2, (r"\Device\HarddiskVolume9",), VOLUME),  # removable
+        (4, (), None),  # network
+        (5, (r"\Device\CdRom0",), VOLUME),  # optical
+        (6, (r"\Device\Ramdisk",), VOLUME),  # RAM disk
+        (3, (), VOLUME),  # device not answered
+        (3, (r"\Device\HarddiskVolume3", r"\Device\HarddiskVolume4"), VOLUME),  # two targets
+        (3, (r"\??\C:\somewhere",), VOLUME),  # SUBST
+        (3, (r"\Device\LanmanRedirector\;X:0\server\share",), VOLUME),  # SMB redirector
+        (3, (r"\Device\Mup\server\share",), VOLUME),  # MUP (UNC provider)
+        (3, (r"\Device\HarddiskVolume3\sub",), VOLUME),  # not exactly a volume
+        (3, (r"\Device\HarddiskVolume3",), None),  # no volume GUID (no mount point)
+        (3, (r"\Device\HarddiskVolume3",), "\\\\?\\Volume{bad}\\"),  # malformed GUID
+    ],
+)
+def test_only_a_plain_local_fixed_volume_is_accepted(env, guard, monkeypatch, facts) -> None:
+    (letter,) = _free_letters()
+    guard.remote.append(letter)
+    guard.drives(monkeypatch, {letter: _FACTS(*facts) if _FACTS else None})
+    with pytest.raises(WsbError):
+        check_pilot_root(Path(letter + "\\pilot"), env=env)
+    with pytest.raises(WsbError):
+        wsb.local_fixed_path(letter + "\\pilot")
+    assert guard.touched == []
+
+
+def test_an_unassigned_drive_letter_is_refused_by_the_real_query(env) -> None:
+    (letter,) = _free_letters()
+    with pytest.raises(WsbError, match="local fixed drive"):
+        check_pilot_root(Path(letter + "\\pilot"), env=env)
+
+
+def test_the_local_system_drive_is_a_plain_fixed_volume(root, env) -> None:
+    # Positive control with the real Windows answers for the drive holding the test folder.
+    drive = Path(os.path.abspath(root)).drive
+    facts = wsb.drive_facts(drive)
+    assert facts.kind == 3 and len(facts.targets) == 1
+    assert facts.targets[0].startswith("\\Device\\HarddiskVolume")
+    assert facts.volume and facts.volume.startswith("\\\\?\\Volume{")
+    wsb.check_local_drive(drive, "test")
+    assert check_pilot_root(root, env=env) == Path(os.path.abspath(root))
+
+
+@pytest.mark.parametrize(
+    "spelling",
+    [r"\\server\share\pilot", "//server/share/pilot", r"\/server/share", r"/\server\share"],
+)
+def test_every_unc_spelling_is_refused_untouched(env, guard, spelling) -> None:
+    guard.remote += [r"\\server", "//server", r"\/server", r"/\server"]
+    with pytest.raises(WsbError, match="UNC"):
+        check_pilot_root(Path(spelling), env=env)
+    with pytest.raises(WsbError, match="UNC"):
+        wsb.local_fixed_path(spelling)
+    assert guard.touched == []
+
+
+def test_a_tools_folder_spelled_as_a_share_is_refused(root, project, guard) -> None:
+    with pytest.raises(WsbError, match="UNC"):
+        stage_run(
+            root=root,
+            tools_dir=Path(FAKE_SHARE + "\\tools"),
+            run_id="r1",
+            project=project,
+            pytest_args=["-q"],
+            settings=SETTINGS,
+        )
+    assert guard.touched == []
+
+
+def test_a_drive_remapped_after_staging_is_refused_before_the_launch(
+    root, project, guard, monkeypatch
+) -> None:
+    staged = _staged(root, project)
+    guard.drives(monkeypatch, {Path(os.path.abspath(root)).drive.upper(): REMOTE})
+    launcher = FakeLauncher(_finish(GOOD))
+    run = _run(staged, launcher)
+    assert run.status == "refused" and "network drive" in run.problem
+    assert launcher.staged is None and launcher.stops == 0  # nothing was started
+
+
+def test_a_root_resolving_to_a_share_after_staging_is_refused_before_the_launch(
+    root, project, guard
+) -> None:
+    staged = _staged(root, project)
+    guard.mapping[str(staged.root)] = FAKE_SHARE + "\\pilot"
+    launcher = FakeLauncher(_finish(GOOD))
+    run = _run(staged, launcher)
+    assert run.status == "refused" and "UNC" in run.problem
+    assert launcher.staged is None and launcher.stops == 0
+
+
+def test_staging_keeps_the_protected_folders_for_the_launch_recheck(root, project) -> None:
+    protected = root.parent / "protected"
+    staged = stage_run(
+        root=root,
+        tools_dir=root / "tools",
+        run_id="r1",
+        project=project,
+        pytest_args=["-q"],
+        settings=SETTINGS,
+        forbidden=iter([protected]),  # a one-shot iterable is kept, not consumed away
+    )
+    assert staged.forbidden == (Path(os.path.abspath(protected)),)
+
+
+# --- review WSB9-3: the stop confirmation is evidence, also for an interrupted run --------
+
+
+def _collect() -> tuple[list, object]:
+    seen: list = []
+    return seen, seen.append
+
+
+def test_the_result_hook_gets_the_verified_stop_record(root, project) -> None:
+    seen, hook = _collect()
+    run = _run(_staged(root, project), FakeLauncher(_finish(GOOD)), on_result=hook)
+    assert seen == [run] and run.stopped
+    check = run.stop_checks[-1]
+    assert check["verified"] and check["completed"]
+    assert check["quiet_s"] >= check["quiet_window_s"] == wsb.RECONCILE_QUIET
+    assert check["list_queries_ok"] >= 1 and check["list_queries_failed"] == 0
+    assert check["poll_interval_s"] == SETTINGS.poll_interval
+    assert any(e.startswith("stop verification: quiet") for e in run.events)
+
+
+def _interrupting(base=FakeLauncher):
+    class Interrupting(base):
+        def running(self, handle):
+            if not self.stops and self.guest_process is not None:
+                raise KeyboardInterrupt("ctrl-c")
+            return super().running(handle)
+
+    return Interrupting
+
+
+def test_ctrl_c_hands_over_the_verified_stop_before_it_propagates(root, project) -> None:
+    seen, hook = _collect()
+    launcher = _interrupting()()
+    with pytest.raises(KeyboardInterrupt, match="ctrl-c"):
+        _run(_staged(root, project), launcher, on_result=hook)
+    (run,) = seen  # exactly once, although no value was returned
+    assert run.status == "cancelled" and run.stopped and not launcher.alive
+    assert "interrupted in start/watch: KeyboardInterrupt" in run.events
+    assert run.stop_checks and run.stop_checks[-1]["verified"]
+    assert run.stop_checks[-1]["stopped_ids"] == ["fake"]
+
+
+def test_ctrl_c_with_a_sandbox_that_will_not_stop_never_claims_a_stop(root, project) -> None:
+    seen, hook = _collect()
+
+    class Sticky(FakeLauncher):
+        def __init__(self):
+            super().__init__(sticky=True)
+
+    with pytest.raises(KeyboardInterrupt):
+        _run(_staged(root, project), _interrupting(Sticky)(), on_result=hook)
+    (run,) = seen
+    assert not run.stopped and run.stop_checks
+    assert all(not c["verified"] and c["completed"] for c in run.stop_checks)
+    assert run.stop_checks[-1]["last_listed"] == ["fake"]
+    assert any(e.startswith("stop NOT verified") for e in run.events)
+
+
+def test_failed_list_queries_are_counted_and_never_verify(root, project) -> None:
+    class Failing(FakeLauncher):
+        def ids(self):
+            if self.staged is not None:  # after our start every list query fails
+                raise wsb.LauncherError("wsb list failed (1)")
+            return super().ids()
+
+    seen, hook = _collect()
+    run = _run(_staged(root, project), Failing(), on_result=hook)
+    assert seen == [run] and not run.stopped and run.status == "stop_failed"
+    check = run.stop_checks[-1]
+    assert check["list_queries_ok"] == 0 and check["list_queries_failed"] >= 1
+    assert check["last_listed"] is None and not check["verified"]
+
+
+def test_a_cut_off_reconciliation_is_recorded_as_incomplete(root, project) -> None:
+    class Interrupting(FakeLauncher):
+        def stop(self, handle):
+            first = self.stops == 0
+            super().stop(handle)
+            if first:
+                raise SystemExit("during-stop")
+
+    seen, hook = _collect()
+    with pytest.raises(SystemExit):
+        _run(_staged(root, project), Interrupting(), on_result=hook)
+    (run,) = seen
+    assert len(run.stop_checks) >= 2
+    assert run.stop_checks[0]["completed"] is False and not run.stop_checks[0]["verified"]
+    assert run.stop_checks[-1]["verified"] and run.stopped
+
+
+@pytest.mark.parametrize("hook_error", [RuntimeError("hook"), SystemExit("hook")])
+def test_a_failing_result_hook_never_replaces_the_interrupt(root, project, hook_error) -> None:
+    calls = []
+
+    def hook(run):
+        calls.append(run)
+        raise hook_error
+
+    with pytest.raises(KeyboardInterrupt, match="ctrl-c"):
+        _run(_staged(root, project), _interrupting()(), on_result=hook)
+    assert len(calls) == 1 and calls[0].stopped
+    assert any(e.startswith("result hook") for e in calls[0].events)
+
+
+def test_a_failing_result_hook_does_not_change_a_normal_result(root, project) -> None:
+    def hook(run):
+        raise RuntimeError("hook")
+
+    run = _run(_staged(root, project), FakeLauncher(_finish(GOOD)), on_result=hook)
+    assert run.status == "completed" and run.stopped
+    assert "result hook failed: RuntimeError" in run.events

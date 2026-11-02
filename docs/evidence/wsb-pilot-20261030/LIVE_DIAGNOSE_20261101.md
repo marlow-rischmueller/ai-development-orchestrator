@@ -11,6 +11,13 @@ Rohdaten: [live-20261101-diag/](live-20261101-diag/) (Bericht = Kopie von
 `%LOCALAPPDATA%\AIDO-WSB-Pilot\reports\20261101-133424\report.json`). Zeitstempel UTC
 (`133424` = 14:34 MEZ).
 
+> **Korrektur 02.11.2026 (WSB9-2):** `live-20261101-diag/01-check-pre-run.json` ist **kein
+> gültiges JSON** (unmaskierte Backslashes) und keine Rohausgabe, sondern eine handschriftliche
+> Mitschrift der `check`-Ausgabe mit manuellen Ergänzungen. Original unverändert erhalten;
+> gekennzeichnete Transkription und Begründung:
+> [01-check-pre-run.CORRECTION-WSB9-2.md](live-20261101-diag/01-check-pre-run.CORRECTION-WSB9-2.md).
+> Der Pilotbericht `02-pass-probes-1220433.json` ist gültiges JSON und unverändert.
+
 ## Schritt A – Vorprüfung: bestanden
 
 | Prüfung | Ergebnis |
