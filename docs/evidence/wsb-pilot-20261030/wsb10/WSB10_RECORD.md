@@ -117,6 +117,10 @@ Abfragen, bekannte Grenze).
 ## 9. Externes Reviewpaket WSB10-EXT
 
 Auftrag: [review-request-WSB10-EXT.md](review-request-WSB10-EXT.md). Paket (nicht in Git) unter
-`C:\Users\Darts\Projects\AIDO-Reviews\WSB10-EXT_20261102\`; geprüfter Commit, Dateizahl und
-Prüfsumme werden nach dem Bau in einem eigenen Doku-Commit nachgetragen. Ein vorbereitetes
-Paket ist **keine** Freigabe.
+`C:\Users\Darts\Projects\AIDO-Reviews\WSB10-EXT_20261102\`:
+`AIDO_review_WSB10-EXT_4455537.zip`, sha256
+`a9f0aacb36d66919f0dbac487ddd2a0ba0f464153e102f7f04d76c96a8d1d36b`, REVIEWED_SHA
+`4455537f66b1d0b7e3b8fa6d0a9dd88e4601d688` (Code identisch mit `3c13416`), 151 Dateien
+(`git archive`), Manifest geprüft, Tests aus dem entpackten Paket 387 passed/3 skipped.
+Ergebnisdatei `REVIEW_RESULT_WSB10-EXT.md` legt der Nutzer dort ab. Ein vorbereitetes Paket
+ist **keine** Freigabe.
