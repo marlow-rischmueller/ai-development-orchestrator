@@ -124,12 +124,16 @@ unlesbares XML – ist ein Befund.
   reguläre Dateien auf oberster Ebene, höchstens 20 Einträge und 16 MB; Ordner, Links oder
   Junctions sind ein Verstoß. **WSB10-2:** Der Ausgabeordner wird vor dem Start einmal ohne
   Linkverfolgung geöffnet (`FILE_FLAG_OPEN_REPARSE_POINT`) und jede Abfrage listet die
-  Einträge **dieses Handles** – kein Eintrag wird geöffnet, kein Pfad neu aufgelöst. Die
-  Fertig-Markierung `done` stammt aus derselben Liste wie die Link-/Größenprüfung (keine
-  Lücke zwischen Prüfung und Verwendung). Erst nach verifiziertem Stopp: Identität des
-  Ordners erneut geprüft, jeder Eintrag als er selbst geöffnet (kein Reparse-Punkt, kein
-  Hardlink, kein alternativer Datenstrom, kein ungewöhnlicher Name wie `CON`/`x.`; alle
-  Datenströme zählen zum Limit), danach `result.json`. Abbruchsignal, freier Host-RAM (Minimum protokolliert). Bei
+  Einträge **dieses Handles** – kein Pfad wird neu aufgelöst. **WSB11-3:** Jeder gelistete
+  Eintrag wird bei jeder Abfrage nur **relativ zu diesem Handle** (`NtCreateFile` mit
+  `RootDirectory`, nur ein einfacher Name, exakte UTF-16-Länge – WSB12-1) und **als er
+  selbst** (`FILE_OPEN_REPARSE_POINT`) für Metadaten geöffnet: Reparse-Punkt, Ordner,
+  Hardlink, alternativer Datenstrom (auch am Ordner selbst) oder ungewöhnlicher Name
+  (`CON`, `x.`, Steuerzeichen, unpaarige Surrogate) sind sofort ein Verstoß; das Limit zählt
+  alle Datenströme. Die Fertig-Markierung `done` stammt aus derselben Abfrage (keine Lücke
+  zwischen Prüfung und Verwendung); ihr Inhalt wird nie gelesen. Erst nach verifiziertem
+  Stopp: Identität des Ordners erneut geprüft (Pfad und Handle), eine strenge Abfrage
+  (verschwundene Einträge = Verstoß), danach `result.json`. Abbruchsignal, freier Host-RAM (Minimum protokolliert). Bei
   jeder Abweichung: Sandbox stoppen.
 - Stopp **immer** (`finally`); fehlgeschlagene Statusabfragen gelten als „unbekannt“ und
   verhindern den Stopp nicht. „Gestoppt“ erst, wenn erfolgreiche Abfragen 20 s lang keine
@@ -140,7 +144,9 @@ unlesbares XML – ist ein Befund.
 - Ergebnis: nur `result.json`, nur reguläre Datei ohne Reparse-Punkt (geöffnet mit
   `FILE_FLAG_OPEN_REPARSE_POINT`, nie verfolgt), ≤ 256 KB, strenges Schema mit Lauf-Id, begrenzte
   Texte, begrenzte Verschachtelung; jede Fehlform wird zu einem Befund statt einer
-  Ausnahme. Alles andere im Ergebnisordner wird ignoriert. Kaputte/fehlende Ergebnisse sind
+  Ausnahme. Gelesen wird es relativ zum gehaltenen Ordner-Handle und über dasselbe Handle.
+  Weitere reguläre Dateien im Ergebnisordner werden nicht gelesen, aber geprüft und
+  mitgezählt (s. Überwachung). Kaputte/fehlende Ergebnisse sind
   Infrastrukturfehler, kein Testergebnis.
 
 ## 3. Geplante Live-Prüfungen (`python -m aido.sandbox.wsb_pilot run`)

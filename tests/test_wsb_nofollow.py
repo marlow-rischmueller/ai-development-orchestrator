@@ -67,6 +67,8 @@ class FsRecorder:
 
     def __init__(self, monkeypatch: pytest.MonkeyPatch) -> None:
         self.calls: list[tuple[str, str, bool]] = []
+        # NtCreateFile opens (WSB12-3): (name, root handle, follows, access, options)
+        self.native: list[tuple[str, int, bool, int, int]] = []
         self.readlink_override: dict[str, str] = {}
         self._paused = False
         self._mp = monkeypatch
@@ -158,6 +160,28 @@ class FsRecorder:
 
             proxy = Proxy()
             mp.setattr(wsb, "_k32", lambda: proxy)
+        real_nt = getattr(wsb, "_ntdll", None)
+        if real_nt is not None:
+            ntdll = real_nt()
+            native = self.native
+
+            class NtProxy:
+                def __getattr__(self, name):
+                    return getattr(ntdll, name)
+
+                def NtCreateFile(self, box, access, attributes, *rest):  # noqa: N802
+                    attrs = attributes._obj
+                    text = attrs.ObjectName.contents
+                    name = text.Buffer[: text.Length // 2] if text.Buffer else ""
+                    options = rest[5]
+                    follows = not options & 0x00200000  # FILE_OPEN_REPARSE_POINT
+                    if not self_._paused:
+                        native.append((name, attrs.RootDirectory or 0, follows, access, options))
+                    return ntdll.NtCreateFile(box, access, attributes, *rest)
+
+            self_ = self
+            nt_proxy = NtProxy()
+            mp.setattr(wsb, "_ntdll", lambda: nt_proxy)
         return self
 
     def through(self, link: Path) -> list[tuple[str, str, bool]]:
@@ -472,9 +496,29 @@ def test_no_output_entry_is_opened_while_the_guest_may_run(root, project, fs) ->
     assert run.status == "completed" and run.guest is not None
     out = _norm(staged.output_dir)
     during = [c for c in fs.before("STOP") if c[1].startswith(out + "\\")]
-    assert during == []
+    assert during == []  # no path below the output folder was used at all
     opened_out = [c for c in fs.before("STOP") if c[1] == out and c[0] == "create"]
-    assert all(not c[2] for c in opened_out)  # the folder handle: never following
+    assert opened_out and all(not c[2] for c in opened_out)  # the folder handle, not following
+    # Entries were opened only natively, relative to one held folder handle, as themselves,
+    # for metadata only (WSB12-3).
+    assert fs.native and len({root for _, root, _, _, _ in fs.native}) == 1
+    assert all(root != 0 and not follows for _, root, follows, _, _ in fs.native)
+    assert {name for name, *_ in fs.native} == {"result.json", "done"}
+
+
+def test_the_recorder_sees_a_following_native_open(root, project, fs, monkeypatch) -> None:
+    # Mutation control (WSB12-3): without FILE_OPEN_REPARSE_POINT the recorder must notice.
+    monkeypatch.setattr(wsb, "_FILE_OPEN_REPARSE_POINT", 0)
+
+    def guest(out: Path) -> None:
+        with fs.paused():
+            _result(out, GOOD)
+            (out / "done").write_text("done", "utf-8")
+
+    staged = _staged(root, project)
+    fs.start()
+    _run(staged, FakeLauncher(guest))
+    assert any(follows for _, _, follows, _, _ in fs.native)
 
 
 def test_an_output_folder_replaced_after_the_stop_is_never_read(
@@ -579,15 +623,116 @@ def test_watched_bytes_count_every_stream_of_a_file(tmp_path) -> None:
     (out / "a.bin").write_bytes(b"a" * 100)
     with wsb.OutputWatch.open(out) as watch:
         assert watch.usage(max_files=20).bytes == 100
-        handle = watch.open_entry("a.bin", wsb.FILE_READ_ATTRIBUTES)
-        assert handle is not None
-        try:
+        with watch.entry("a.bin", wsb.FILE_READ_ATTRIBUTES) as handle:
+            assert handle is not None
             assert watch._streams(handle, directory=False) == (100, False)
-        finally:
-            wsb._close_handle(handle)
-        assert watch.open_entry("missing", wsb.FILE_READ_ATTRIBUTES) is None
-        with pytest.raises(OSError):
-            watch.open_entry("..\\escape", wsb.FILE_READ_ATTRIBUTES)
+        with watch.entry("missing", wsb.FILE_READ_ATTRIBUTES) as handle:
+            assert handle is None
+        with pytest.raises(OSError), watch.entry("..\\escape", wsb.FILE_READ_ATTRIBUTES):
+            pass
+
+
+SUPPLEMENTARY = "\U0001f600"  # one Python character, two UTF-16 code units
+
+
+@pytest.mark.parametrize("kind", ["oversize", "stream"])
+def test_names_with_supplementary_characters_are_still_measured(root, project, kind) -> None:
+    # WSB12-1 counter-check: len(name) * 2 opened a shorter name; the file "vanished" and
+    # its bytes were dropped, so an oversize output ran into host_timeout.
+    def guest(out: Path) -> None:
+        name = out / f"{SUPPLEMENTARY}.bin"
+        if kind == "oversize":
+            name.write_bytes(b"x" * (SETTINGS.output_limit_bytes + 1))
+        else:
+            name.write_bytes(b"p")
+            with open(str(name) + ":hidden", "wb") as handle:
+                handle.write(b"x")
+
+    run = _run(_staged(root, project), FakeLauncher(guest))
+    expected = (
+        f"{SETTINGS.output_limit_bytes + 1} bytes"
+        if kind == "oversize"
+        else "alternate data stream in the output"
+    )
+    assert (run.status, run.problem) == ("output_violation", expected)
+
+
+def test_supplementary_names_are_opened_exactly(tmp_path) -> None:
+    out = tmp_path / "out"
+    out.mkdir()
+    (out / f"{SUPPLEMENTARY}.bin").write_bytes(b"a" * 7)
+    (out / f"{SUPPLEMENTARY}.bi").write_bytes(b"b")  # the old, too short name
+    with wsb.OutputWatch.open(out) as watch:
+        with watch.entry(f"{SUPPLEMENTARY}.bin", wsb.FILE_READ_ATTRIBUTES) as handle:
+            assert watch._streams(handle, directory=False) == (7, False)
+        assert watch.usage(max_files=20).bytes == 8
+
+
+def test_an_unpaired_surrogate_name_is_a_violation(tmp_path) -> None:
+    out = tmp_path / "out"
+    out.mkdir()
+    try:
+        with open("\\\\?\\" + str(out / "x\ud800y"), "w") as handle:
+            handle.write("x")
+    except (OSError, UnicodeError):
+        pytest.skip("this file system API refuses unpaired surrogates")
+    with wsb.OutputWatch.open(out) as watch:
+        assert watch.usage(max_files=20).violation == "unusual file name in the output"
+
+
+def test_entry_handles_are_closed_on_an_interrupt(tmp_path, monkeypatch) -> None:
+    # WSB12-2: the handle written into the caller's box is closed on every path.
+    out = tmp_path / "out"
+    out.mkdir()
+    (out / "a.bin").write_bytes(b"a")
+    closed: list[int] = []
+    real_close = wsb._close_handle
+    monkeypatch.setattr(wsb, "_close_handle", lambda h: (closed.append(h), real_close(h)))
+    with wsb.OutputWatch.open(out) as watch:
+        with pytest.raises(KeyboardInterrupt), watch.entry("a.bin", wsb.FILE_READ_ATTRIBUTES):
+            raise KeyboardInterrupt
+        assert len(closed) == 1
+        real_info = wsb._attribute_tag
+
+        def interrupted(handle):
+            if handle == watch._handle:  # the folder itself: answered normally
+                return real_info(handle)
+            raise KeyboardInterrupt  # while an entry handle is open
+
+        monkeypatch.setattr(wsb, "_attribute_tag", interrupted)
+        with pytest.raises(KeyboardInterrupt):
+            watch.usage(max_files=20)
+        monkeypatch.setattr(wsb, "_attribute_tag", real_info)
+        assert len(closed) == 2  # the entry opened by usage() was closed too
+
+
+@pytest.mark.parametrize("failure", ["attributes", "fstat"])
+def test_fd_conversion_cleans_up_on_failure(tmp_path, monkeypatch, failure) -> None:
+    path = tmp_path / "f.bin"
+    path.write_bytes(b"f")
+    handle = wsb._open_nofollow(path, wsb.GENERIC_READ, directory=True)
+    closed_handles: list[int] = []
+    closed_fds: list[int] = []
+    real_close, real_os_close = wsb._close_handle, os.close
+    monkeypatch.setattr(wsb, "_close_handle", lambda h: (closed_handles.append(h), real_close(h)))
+    monkeypatch.setattr(os, "close", lambda fd: (closed_fds.append(fd), real_os_close(fd)))
+    if failure == "attributes":
+        monkeypatch.setattr(
+            wsb, "_attribute_tag", lambda h: (_ for _ in ()).throw(KeyboardInterrupt)
+        )
+    else:
+        real_fstat = os.fstat
+        monkeypatch.setattr(
+            os,
+            "fstat",
+            lambda fd: (_ for _ in ()).throw(OSError("fstat")) if fd > 2 else real_fstat(fd),
+        )
+    with pytest.raises((KeyboardInterrupt, OSError)):
+        wsb._fd_of_regular(handle, path)
+    if failure == "attributes":
+        assert closed_handles == [handle] and closed_fds == []
+    else:
+        assert closed_handles == [] and len(closed_fds) == 1
 
 
 def test_entries_are_opened_relative_to_the_held_folder(tmp_path, fs) -> None:
