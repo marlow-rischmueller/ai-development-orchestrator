@@ -31,7 +31,9 @@ from aido.sandbox.wsb import (
     SandboxRun,
     WindowsSandboxLauncher,
     WsbSettings,
+    check_chain,
     check_pilot_root,
+    open_regular_nofollow,
     run_staged,
     stage_run,
 )
@@ -87,7 +89,10 @@ def main(
 ) -> int:
     root = check_pilot_root(root or wsb_pilot.default_root(), forbidden=[wsb_pilot.REPO])
     launcher = launcher or WindowsSandboxLauncher()
-    manifest = json.loads((root / "tools-manifest.json").read_text("utf-8"))
+    manifest_path = root / "tools-manifest.json"
+    check_chain(manifest_path)  # WSB11-4: never read through a link
+    with open(open_regular_nofollow(manifest_path), "rb") as handle:
+        manifest = json.loads(handle.read().decode("utf-8"))
     out: dict[str, Any] = {"script": "wsb9-live-plan/wsb_cancel_live.py", "root": str(root)}
     if wsb_pilot.tree_digest(root / "tools") != manifest["digest"]:
         out["halted"] = "tools folder differs from its manifest - nothing started"
@@ -96,6 +101,7 @@ def main(
     def stage(name: str):
         run_id = time.strftime("%Y%m%d-%H%M%S").lower() + f"-{name}"
         source = root / "sources" / run_id
+        check_chain(source)  # WSB11-4: nothing is created through a link
         wsb_pilot.write_project(source, wsb_pilot.SLEEPING)
         settings = WsbSettings(test_timeout=600.0)
         staged = stage_run(
@@ -175,9 +181,12 @@ def main(
 def _finish(root: Path, out: dict[str, Any], code: int) -> int:
     out["exit_code"] = code
     reports = root / "reports"
+    check_chain(reports)  # WSB11-4: before mkdir and before writing
     reports.mkdir(exist_ok=True)
     path = reports / (time.strftime("%Y%m%d-%H%M%S").lower() + "-cancel-live-wsb9.json")
-    path.write_text(json.dumps(out, indent=2), "utf-8")
+    check_chain(path)
+    with open(path, "x", encoding="utf-8") as handle:  # never an existing file/link
+        handle.write(json.dumps(out, indent=2))
     print("report:", path, "exit", code, flush=True)
     return code
 

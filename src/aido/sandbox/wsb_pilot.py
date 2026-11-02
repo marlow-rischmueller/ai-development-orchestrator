@@ -104,6 +104,7 @@ def build_tools(root: Path) -> dict[str, Any]:
     root = check_pilot_root(root, forbidden=[REPO])
     tools = root / "tools"
     check_chain(tools)  # never delete through a link or junction (WSB10)
+    check_chain(root / "tools-manifest.json")  # WSB11-4: refused before anything is copied
     if tools.exists():
         shutil.rmtree(tools)
     base = Path(sys.base_prefix)
@@ -143,7 +144,9 @@ def build_tools(root: Path) -> dict[str, Any]:
         "files": sum(1 for p in tools.rglob("*") if p.is_file()),
         "digest": tree_digest(tools),
     }
-    (root / "tools-manifest.json").write_text(json.dumps(manifest, indent=2), "utf-8")
+    manifest_path = root / "tools-manifest.json"
+    check_chain(manifest_path)  # WSB11-4: an existing link is refused, never written
+    manifest_path.write_text(json.dumps(manifest, indent=2), "utf-8")
     return manifest
 
 

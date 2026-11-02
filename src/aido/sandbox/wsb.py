@@ -140,6 +140,7 @@ FILE_FLAG_OPEN_REPARSE_POINT = 0x00200000
 _INFO_STANDARD, _INFO_STREAMS, _INFO_ATTRIBUTE_TAG, _INFO_ID = 1, 7, 9, 18
 _INFO_DIR_FULL, _INFO_DIR_FULL_RESTART = 14, 15
 _ERROR_NO_MORE_FILES = 18
+_ERROR_HANDLE_EOF = 38
 
 
 @functools.cache
@@ -289,9 +290,11 @@ def _link_target(link: str, what: str) -> str:
         raise WsbError(f"{what}: link {link} has a drive-relative target")
     if drive:
         return target
+    if target.startswith(("\\", "/")):
+        # Root-relative ("\\x") and native NT names ("\\Device\\Mup\\...") read alike
+        # from readlink(); the latter would name a redirector. Never guessed (WSB11-1).
+        raise WsbError(f"{what}: link {link} has a root-relative or NT namespace target")
     anchor, names = _split_local(link)
-    if target.startswith(("\\", "/")):  # root-relative: same anchor as the link
-        return anchor + target.lstrip("\\/")
     return anchor + "\\".join([*names[:-1], target])
 
 
@@ -697,6 +700,134 @@ def _close_handle(handle: int) -> None:
     _k32().CloseHandle(handle)
 
 
+@functools.cache
+def _ntdll() -> Any:
+    import ctypes
+    from ctypes import wintypes
+
+    class UnicodeString(ctypes.Structure):
+        _fields_ = [
+            ("Length", wintypes.USHORT),
+            ("MaximumLength", wintypes.USHORT),
+            ("Buffer", ctypes.c_wchar_p),
+        ]
+
+    class ObjectAttributes(ctypes.Structure):
+        _fields_ = [
+            ("Length", wintypes.ULONG),
+            ("RootDirectory", wintypes.HANDLE),
+            ("ObjectName", ctypes.POINTER(UnicodeString)),
+            ("Attributes", wintypes.ULONG),
+            ("SecurityDescriptor", ctypes.c_void_p),
+            ("SecurityQualityOfService", ctypes.c_void_p),
+        ]
+
+    class IoStatusBlock(ctypes.Structure):
+        _fields_ = [("Status", ctypes.c_void_p), ("Information", ctypes.c_size_t)]
+
+    nt = ctypes.WinDLL("ntdll")
+    nt.NtCreateFile.argtypes = [
+        ctypes.POINTER(wintypes.HANDLE),
+        wintypes.DWORD,
+        ctypes.POINTER(ObjectAttributes),
+        ctypes.POINTER(IoStatusBlock),
+        ctypes.c_void_p,
+        wintypes.ULONG,
+        wintypes.ULONG,
+        wintypes.ULONG,
+        wintypes.ULONG,
+        ctypes.c_void_p,
+        wintypes.ULONG,
+    ]
+    nt.NtCreateFile.restype = ctypes.c_long
+    nt.UnicodeString, nt.ObjectAttributes, nt.IoStatusBlock = (
+        UnicodeString,
+        ObjectAttributes,
+        IoStatusBlock,
+    )
+    return nt
+
+
+_OBJ_CASE_INSENSITIVE = 0x40
+_FILE_OPEN = 1
+_FILE_NON_DIRECTORY_FILE = 0x40
+_FILE_SYNCHRONOUS_IO_NONALERT = 0x20
+_FILE_OPEN_REPARSE_POINT = 0x00200000
+_STATUS_NOT_FOUND = (0xC0000034, 0xC000003A)  # OBJECT_NAME_NOT_FOUND, OBJECT_PATH_NOT_FOUND
+
+
+def _nt_open_child(root: int, name: str, access: int, *, regular: bool = False) -> int | None:
+    """``name`` opened *relative to the folder handle* ``root`` - the name is looked up in that
+    folder object, no path is parsed or resolved - with ``FILE_OPEN_REPARSE_POINT``: a link,
+    junction or other reparse point is opened as itself, never followed. ``name`` must be a
+    single plain entry name. None if it does not exist; any other failure raises OSError."""
+    import ctypes
+    from ctypes import wintypes
+
+    if not _plain_name(name):
+        raise OSError(None, "not a plain entry name", name)
+    nt = _ntdll()
+    text = nt.UnicodeString(len(name) * 2, len(name) * 2, name)
+    attributes = nt.ObjectAttributes(
+        ctypes.sizeof(nt.ObjectAttributes),
+        root,
+        ctypes.pointer(text),
+        _OBJ_CASE_INSENSITIVE,
+        None,
+        None,
+    )
+    handle = wintypes.HANDLE()
+    status_block = nt.IoStatusBlock()
+    options = _FILE_OPEN_REPARSE_POINT | _FILE_SYNCHRONOUS_IO_NONALERT
+    if regular:
+        options |= _FILE_NON_DIRECTORY_FILE
+    status = (
+        nt.NtCreateFile(
+            ctypes.byref(handle),
+            access | SYNCHRONIZE,
+            ctypes.byref(attributes),
+            ctypes.byref(status_block),
+            None,
+            0,
+            FILE_SHARE_ALL,
+            _FILE_OPEN,
+            options,
+            None,
+            0,
+        )
+        & 0xFFFFFFFF
+    )
+    if status in _STATUS_NOT_FOUND:
+        return None
+    if status != 0 or _invalid(handle.value):
+        raise OSError(None, f"entry cannot be opened (NTSTATUS {status:#010x})", name)
+    return int(handle.value)
+
+
+def _fd_of_regular(handle: int, what: str | Path) -> int:
+    """Read-only fd for a handle that must be a regular, non-reparse file; the handle is
+    consumed (closed on every failure)."""
+    import msvcrt
+
+    try:
+        attributes, _ = _attribute_tag(handle)
+    except OSError:
+        _close_handle(handle)
+        raise
+    if attributes & (_REPARSE | _DIRECTORY | _DEVICE):
+        _close_handle(handle)
+        raise WsbError(f"not a regular file: {what}")
+    try:
+        fd = msvcrt.open_osfhandle(handle, os.O_RDONLY | getattr(os, "O_BINARY", 0))
+    except OSError:
+        _close_handle(handle)
+        raise
+    if not stat.S_ISREG(os.fstat(fd).st_mode):
+        os.close(fd)
+        raise WsbError(f"not a regular file: {what}")
+    return fd
+
+
 def open_regular_nofollow(path: str | Path) -> int:
     """Read-only fd of the regular file ``path``; links, junctions, other reparse points,
     folders and devices are refused without being followed (WSB10-2). Raises
@@ -707,31 +838,13 @@ def open_regular_nofollow(path: str | Path) -> int:
             os.close(fd)
             raise WsbError(f"not a regular file: {path}")
         return fd
-    import msvcrt
-
     try:
         handle = _open_nofollow(path, GENERIC_READ, directory=True)  # a folder: refused below
     except OSError as exc:
         if getattr(exc, "winerror", None) in _NOT_FOUND:
             raise FileNotFoundError(str(path)) from exc
         raise
-    try:
-        attributes, _ = _attribute_tag(handle)
-    except OSError:
-        _close_handle(handle)
-        raise
-    if attributes & (_REPARSE | _DIRECTORY | _DEVICE):
-        _close_handle(handle)
-        raise WsbError(f"not a regular file: {path}")
-    try:
-        fd = msvcrt.open_osfhandle(handle, os.O_RDONLY | getattr(os, "O_BINARY", 0))
-    except OSError:
-        _close_handle(handle)
-        raise
-    if not stat.S_ISREG(os.fstat(fd).st_mode):
-        os.close(fd)
-        raise WsbError(f"not a regular file: {path}")
-    return fd
+    return _fd_of_regular(handle, path)
 
 
 def _copy_file_bounded(source: Path, target: Path, budget: int) -> int:
@@ -1297,70 +1410,121 @@ class OutputWatch:
         except (WsbError, OSError):
             return False
 
-    def usage(self, *, max_files: int) -> OutputState:
+    def open_entry(self, name: str, access: int, *, regular: bool = False) -> int | None:
+        """Handle of the entry ``name`` *inside the held folder object* (``NtCreateFile``
+        relative to the folder handle, ``FILE_OPEN_REPARSE_POINT``): no path is resolved, a
+        link is opened as itself and never followed (WSB11-3). None if it no longer exists."""
+        if self._handle is None:  # POSIX fallback: relative to the held folder, no follow
+            flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | os.O_NONBLOCK
+            try:
+                return os.open(name, flags, dir_fd=self._fd)
+            except FileNotFoundError:
+                return None
+        return _nt_open_child(self._handle, name, access, regular=regular)
+
+    def _streams(self, handle: int, *, directory: bool) -> tuple[int, bool]:
+        """(bytes of all data streams, any named stream) of an open handle."""
+        try:
+            raw = _handle_info(handle, _INFO_STREAMS, 64 * 1024)
+        except OSError as exc:
+            if directory and getattr(exc, "winerror", None) == _ERROR_HANDLE_EOF:
+                return 0, False  # a folder without any stream
+            raise
+        total, named, offset = 0, False, 0
+        while True:
+            step, name_bytes, size, _ = struct.unpack_from("<IIqq", raw, offset)
+            stream = raw[offset + 24 : offset + 24 + name_bytes].decode("utf-16-le", "replace")
+            named = named or stream != "::$DATA"
+            total += size
+            if step == 0:
+                return total, named
+            offset += step
+
+    def usage(self, *, max_files: int, strict: bool = False) -> OutputState:
         """Only regular files with plain names at the top level are allowed; any folder,
         link, junction or other reparse point is a violation, and counting stops after
-        ``max_files`` + 1 entries (review WSB1). Nothing listed is opened or followed."""
+        ``max_files`` + 1 entries (review WSB1). Every entry is then opened *relative to the
+        held folder* as itself (never followed): hard links and alternate data streams -
+        also on the folder itself - are violations, and ``bytes`` counts all streams
+        (WSB11-3), on every look, while the guest may still run. ``strict`` (after the stop):
+        an entry that vanished between listing and opening is a violation."""
         own = self._own_attributes()
         if own & _REPARSE or not own & _DIRECTORY:
             return OutputState(0, 0, "output folder became a link")
-        total = files = 0
+        listed: list[tuple[str, int, int]] = []
         done = False
         for name, attributes, size in self._entries(max_files + 1):
-            files += 1
-            if files > max_files:
-                return OutputState(total, files, f"more than {max_files} entries")
+            listed.append((name, attributes, size))
+            if len(listed) > max_files:
+                return OutputState(0, len(listed), f"more than {max_files} entries")
             if attributes & _REPARSE:
-                return OutputState(total, files, "link or junction in the output")
+                return OutputState(0, len(listed), "link or junction in the output")
             if attributes & (_DIRECTORY | _DEVICE):
-                return OutputState(total, files, "folder or special file in the output")
+                return OutputState(0, len(listed), "folder or special file in the output")
             if not _plain_name(name):
-                return OutputState(total, files, "unusual file name in the output")
-            total += size
+                return OutputState(0, len(listed), "unusual file name in the output")
             done = done or name.upper() == DONE_FILE.upper()
-        return OutputState(total, files, "", done)
-
-    def final_audit(self, *, max_files: int, max_bytes: int) -> OutputState:
-        """After the verified stop only: the listing once more, then every entry opened as
-        itself (never followed): no reparse point, folder, hard link or alternate data stream,
-        and the size of *all* streams within the limit."""
-        if not self.still_at_path():
-            return OutputState(0, 0, "output folder was replaced")
-        state = self.usage(max_files=max_files)
-        if state.violation or os.name != "nt":
-            return state
+        if self._handle is None:
+            return OutputState(sum(s for _, _, s in listed), len(listed), "", done)
+        _, folder_named = self._streams(self._handle, directory=True)
+        if folder_named:
+            return OutputState(0, len(listed), "alternate data stream in the output")
         total = 0
-        for name, _, _ in self._entries(max_files + 1):
-            try:
-                handle = _open_nofollow(self.path / name, FILE_READ_ATTRIBUTES)
-            except OSError as exc:
-                return OutputState(total, state.files, f"output entry not inspectable: {exc}")
+        for name, _, listed_size in listed:
+            handle = self.open_entry(name, FILE_READ_ATTRIBUTES | SYNCHRONIZE)
+            if handle is None:  # removed by the guest after the listing
+                if strict:
+                    return OutputState(total, len(listed), "output entry vanished")
+                continue
             try:
                 attributes, _ = _attribute_tag(handle)
-                standard = _handle_info(handle, _INFO_STANDARD, 24)
-                streams = _handle_info(handle, _INFO_STREAMS, 64 * 1024)
-            except OSError as exc:
-                return OutputState(total, state.files, f"output entry not inspectable: {exc}")
+                links, _, directory = struct.unpack_from(
+                    "<IBB", _handle_info(handle, _INFO_STANDARD, 24), 16
+                )
+                if attributes & (_REPARSE | _DIRECTORY | _DEVICE) or directory:
+                    return OutputState(total, len(listed), "link or junction in the output")
+                if links != 1:
+                    return OutputState(total, len(listed), "hard link in the output")
+                size, named = self._streams(handle, directory=False)
             finally:
                 _close_handle(handle)
-            links, _, directory = struct.unpack_from("<IBB", standard, 16)
-            if attributes & (_REPARSE | _DIRECTORY | _DEVICE) or directory:
-                return OutputState(total, state.files, "link or junction in the output")
-            if links != 1:
-                return OutputState(total, state.files, "hard link in the output")
-            offset = 0
-            while True:
-                step, name_bytes, size, _ = struct.unpack_from("<IIqq", streams, offset)
-                stream = streams[offset + 24 : offset + 24 + name_bytes].decode("utf-16-le")
-                if stream != "::$DATA":
-                    return OutputState(total, state.files, "alternate data stream in the output")
-                total += size
-                if step == 0:
-                    break
-                offset += step
-            if total > max_bytes:
-                return OutputState(total, state.files, f"{total} bytes")
-        return OutputState(total, state.files, "", state.done)
+            if named:
+                return OutputState(total, len(listed), "alternate data stream in the output")
+            total += max(size, listed_size)
+        return OutputState(total, len(listed), "", done)
+
+    def final_audit(self, *, max_files: int, max_bytes: int) -> OutputState:
+        """After the verified stop only: the folder path still names the watched object, then
+        one strict look (every entry opened as itself, all streams counted)."""
+        if not self.still_at_path():
+            return OutputState(0, 0, "output folder was replaced")
+        state = self.usage(max_files=max_files, strict=True)
+        if not state.violation and state.bytes > max_bytes:
+            return OutputState(state.bytes, state.files, f"{state.bytes} bytes")
+        return state
+
+    def read_result(self, run_id: str, limit: int) -> tuple[dict | None, str]:
+        """``result.json`` opened relative to the held folder as itself (never followed);
+        only after the verified stop. Same checks as ``read_guest_result``."""
+        try:
+            handle = self.open_entry(RESULT_FILE, GENERIC_READ | SYNCHRONIZE, regular=True)
+        except OSError as exc:
+            return None, f"result not readable: {type(exc).__name__}"
+        if handle is None:
+            return None, "no result file"
+        if self._handle is None:
+            fd = handle
+            if not stat.S_ISREG(os.fstat(fd).st_mode):
+                os.close(fd)
+                return None, "result is not a regular file"
+        else:
+            try:
+                fd = _fd_of_regular(handle, RESULT_FILE)
+            except WsbError:
+                return None, "result is not a regular file"
+            except OSError as exc:
+                return None, f"result not readable: {type(exc).__name__}"
+        return _read_result_fd(fd, run_id, limit)
 
 
 def output_usage(output_dir: Path, *, max_files: int) -> OutputState:
@@ -1440,6 +1604,11 @@ def read_guest_result(output_dir: Path, run_id: str, limit: int) -> tuple[dict |
         return None, "result is not a regular file"
     except OSError as exc:
         return None, f"result not readable: {type(exc).__name__}"
+    return _read_result_fd(fd, run_id, limit)
+
+
+def _read_result_fd(fd: int, run_id: str, limit: int) -> tuple[dict | None, str]:
+    """Bounded read and strict decoding of an opened result file; closes ``fd``."""
     try:
         if os.fstat(fd).st_size > limit:
             return None, "result file too large"
@@ -1926,10 +2095,19 @@ def _supervise(
                 break
             code = guest_process.poll()
             if code not in (None, 0):
+                # One more look, judged right here (WSB11-2): a violation stops, a marker that
+                # appeared just now completes, anything else is the failed client.
                 again = watch.usage(max_files=settings.output_file_limit)
-                if again.done or again.violation:  # finished just now: judged on the next look
-                    continue
-                run.status, run.problem = "launch_error", f"wsb exec failed ({code})"
+                run.output_bytes, run.output_files = again.bytes, again.files
+                problem = again.violation or (
+                    f"{again.bytes} bytes" if again.bytes > settings.output_limit_bytes else ""
+                )
+                if problem:
+                    run.status, run.problem = "output_violation", problem
+                elif again.done:
+                    run.status = "completed"
+                else:
+                    run.status, run.problem = "launch_error", f"wsb exec failed ({code})"
                 break
             if cancelled():
                 run.status, run.problem = "cancelled", "cancelled by the host"
@@ -1995,9 +2173,7 @@ def _supervise(
             run.status = "output_violation"
             run.problem = final.violation or "completion marker gone after the stop"
             return run
-        guest, problem = read_guest_result(
-            staged.output_dir, staged.run_id, settings.result_limit_bytes
-        )
+        guest, problem = watch.read_result(staged.run_id, settings.result_limit_bytes)
         if guest is None:
             run.status, run.problem = "invalid_result", problem
         else:

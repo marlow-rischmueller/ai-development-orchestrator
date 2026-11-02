@@ -39,7 +39,18 @@ from test_wsb_sandbox import (  # noqa: F401 - fixtures env, root, project are u
 
 pytestmark = pytest.mark.skipif(sys.platform != "win32", reason="Windows Sandbox is Windows-only")
 
-FOLLOWING = ("stat", "open", "scandir", "listdir", "realpath", "exists", "isdir", "isfile")
+# "create" = CreateFileW without FILE_FLAG_OPEN_REPARSE_POINT (WSB11-5).
+FOLLOWING = (
+    "stat",
+    "open",
+    "scandir",
+    "listdir",
+    "realpath",
+    "exists",
+    "isdir",
+    "isfile",
+    "create",
+)
 
 
 def _norm(path: object) -> str:
@@ -276,6 +287,12 @@ def test_a_protected_folder_linked_to_a_share_is_never_resolved(tmp_path, env, f
         "\\\\.\\pipe\\x",
         "\\??\\UNC\\fileserver.invalid\\share",
         "C:relative",
+        # WSB11-1: native NT names read like root-relative paths - never guessed
+        "\\Device\\Mup\\fileserver.invalid\\share",
+        "\\Device\\LanmanRedirector\\;Z:0\\fileserver.invalid\\share",
+        "\\GLOBAL??\\UNC\\fileserver.invalid\\share",
+        "\\root-relative",
+        "/root-relative",
     ],
 )
 def test_no_network_device_or_unclear_link_target_is_followed(tmp_path, fs, reported) -> None:
@@ -530,7 +547,7 @@ def test_hidden_output_after_the_stop_is_a_violation(root, project, kind) -> Non
     assert run.stopped
 
 
-def test_alternate_streams_count_towards_the_output_limit(root, project) -> None:
+def test_the_final_audit_enforces_the_byte_limit(root, project) -> None:
     staged = _staged(root, project)
     out = staged.output_dir
     _result(out, GOOD)
@@ -540,6 +557,151 @@ def test_alternate_streams_count_towards_the_output_limit(root, project) -> None
         assert clean.violation == "" and clean.done and clean.bytes > 0
         too_small = watch.final_audit(max_files=20, max_bytes=10)
         assert too_small.violation.endswith("bytes")
+
+
+@pytest.mark.parametrize("where", ["file", "folder"])
+def test_alternate_streams_are_seen_while_the_guest_runs(root, project, where) -> None:
+    # WSB11-3 counter-check: without a marker the run used to end as host_timeout, 0 bytes.
+    def guest(out: Path) -> None:
+        (out / "payload.bin").write_bytes(b"p")
+        target = str(out / "payload.bin") if where == "file" else str(out)
+        with open(target + ":hidden", "wb") as handle:
+            handle.write(b"x" * (SETTINGS.output_limit_bytes + 1))
+
+    run = _run(_staged(root, project), FakeLauncher(guest))
+    assert run.status == "output_violation" and run.problem == "alternate data stream in the output"
+    assert run.guest is None and run.stopped
+
+
+def test_watched_bytes_count_every_stream_of_a_file(tmp_path) -> None:
+    out = tmp_path / "out"
+    out.mkdir()
+    (out / "a.bin").write_bytes(b"a" * 100)
+    with wsb.OutputWatch.open(out) as watch:
+        assert watch.usage(max_files=20).bytes == 100
+        handle = watch.open_entry("a.bin", wsb.FILE_READ_ATTRIBUTES)
+        assert handle is not None
+        try:
+            assert watch._streams(handle, directory=False) == (100, False)
+        finally:
+            wsb._close_handle(handle)
+        assert watch.open_entry("missing", wsb.FILE_READ_ATTRIBUTES) is None
+        with pytest.raises(OSError):
+            watch.open_entry("..\\escape", wsb.FILE_READ_ATTRIBUTES)
+
+
+def test_entries_are_opened_relative_to_the_held_folder(tmp_path, fs) -> None:
+    # A path swap of the folder after the listing cannot redirect the per-entry opens.
+    target = _secret(tmp_path)
+    out = tmp_path / "out"
+    out.mkdir()
+    (out / "result.json").write_text(json.dumps(GOOD), "utf-8")
+    (out / "done").write_text("done", "utf-8")
+    with wsb.OutputWatch.open(out) as watch:
+        out.rename(tmp_path / "moved")
+        _junction(out, target)
+        fs.start()
+        state = watch.usage(max_files=20)
+        assert state.violation == "" and state.done  # the held object, not the junction
+        assert watch.final_audit(max_files=20, max_bytes=10_000).violation == (
+            "output folder was replaced"
+        )
+    assert fs.inside(target) == [] and fs.through(out) == []
+
+
+@pytest.mark.parametrize("second", ["violation", "done", "clean"])
+def test_the_look_after_a_failed_client_is_judged_at_once(
+    root, project, monkeypatch, second
+) -> None:
+    # WSB11-2 counter-check: a clean/violating alternation looped past the deadline.
+    looks: list[int] = []
+    real = wsb.OutputWatch.usage
+
+    def usage(self, *, max_files, strict=False):
+        looks.append(1)
+        state = real(self, max_files=max_files, strict=strict)
+        if len(looks) == 3:  # the look right after the failed client (1: pre-start, 2: loop)
+            if second == "violation":
+                return wsb.OutputState(0, 1, "link or junction in the output")
+            if second == "done":
+                return wsb.OutputState(state.bytes, state.files, "", True)
+        return state
+
+    monkeypatch.setattr(wsb.OutputWatch, "usage", usage)
+    run = _run(_staged(root, project), FakeLauncher(exec_code=1))
+    expected = {
+        "violation": ("output_violation", "link or junction in the output"),
+        "done": ("output_violation", "completion marker gone after the stop"),
+        "clean": ("launch_error", "wsb exec failed (1)"),
+    }[second]
+    assert (run.status, run.problem) == expected
+    assert len(looks) <= 4  # pre-start, loop, after the failed client, final audit
+
+
+def test_a_result_symlink_to_a_regular_file_is_never_opened_through(tmp_path, fs) -> None:
+    # WSB11-5: a regular-file target, so refusing "because it is a folder" cannot pass.
+    target = tmp_path / "elsewhere.json"
+    target.write_text(json.dumps(GOOD), "utf-8")
+    out = tmp_path / "out"
+    out.mkdir()
+    try:
+        os.symlink(target, out / "result.json")
+    except OSError:
+        pytest.skip("creating symbolic links is not permitted here")
+    fs.start()
+    assert wsb.read_guest_result(out, "r1", 4096) == (None, "result is not a regular file")
+    with wsb.OutputWatch.open(out) as watch:
+        assert watch.read_result("r1", 4096) == (None, "result is not a regular file")
+    assert fs.through(out / "result.json") == [] and fs.inside(target) == []
+
+
+def test_build_tools_refuses_a_linked_manifest_before_copying(tmp_path, env, monkeypatch, fs):
+    pilot = tmp_path / "pilot"
+    pilot.mkdir()
+    target = _secret(tmp_path)
+    _junction(pilot / "tools-manifest.json", target)
+    for key, value in env.items():
+        monkeypatch.setenv(key, value)
+    monkeypatch.setattr(wsb_pilot, "REPO", tmp_path / "repository-stand-in")
+    fs.start()
+    with pytest.raises(WsbError, match="link or junction"):
+        wsb_pilot.build_tools(pilot)
+    assert not (pilot / "tools").exists()
+    assert fs.inside(target) == []
+
+
+def _cancel_script():
+    import importlib.util
+
+    path = (
+        Path(__file__).resolve().parents[1]
+        / "docs/evidence/wsb-pilot-20261030/wsb9-live-plan/wsb_cancel_live.py"
+    )
+    spec = importlib.util.spec_from_file_location("wsb_cancel_live_under_test", path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+@pytest.mark.parametrize("linked", ["tools-manifest.json", "reports"])
+def test_the_cancel_script_never_reads_or_writes_through_a_link(
+    tmp_path, env, monkeypatch, fs, linked
+) -> None:
+    # WSB11-4 counter-check: the prepared live script read the manifest/wrote reports by path.
+    pilot = tmp_path / "pilot"
+    (pilot / "tools").mkdir(parents=True)
+    target = _secret(tmp_path)
+    if linked == "reports":
+        (pilot / "tools-manifest.json").write_text(json.dumps({"digest": "differs"}), "utf-8")
+    _junction(pilot / linked, target)
+    for key, value in env.items():
+        monkeypatch.setenv(key, value)
+    script = _cancel_script()
+    monkeypatch.setattr(script.wsb_pilot, "REPO", tmp_path / "repository-stand-in")
+    fs.start()
+    with pytest.raises(WsbError, match="link or junction"):
+        script.main(root=pilot, launcher=FakeLauncher())
+    assert fs.inside(target) == [] and fs.through(pilot / linked) == []
 
 
 def test_a_stop_failure_never_audits_or_reads_the_output(root, project, fs) -> None:
