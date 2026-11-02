@@ -1,3 +1,31 @@
+# Aktueller Arbeitsstand: WSB9-Befunde behoben, Codex-Runde WSB9-CODEX: CHANGES_REQUESTED (02.11.2026)
+
+Branch `feat/windows-sandbox-pilot-20261030` (lokal, nicht gepusht). **Code `b84926a`**,
+danach nur Doku. `main` = `fa22d4b` unverändert, keine Pushes.
+
+- **WSB9-EXT** (extern, auf `768de8a`): CHANGES_REQUESTED – WSB9-1 medium, WSB9-2/3 low;
+  alle bestätigt und in `b84926a` behoben ([Protokoll](docs/evidence/wsb-pilot-20261030/external-review-WSB9-EXT.md)).
+  WSB9-1: nur nachweislich lokale feste Volumes (geschriebener Laufwerksbuchstabe vor jedem
+  Zugriff, UNC vor/nach Auflösung, gleicher Buchstabe, SUBST/Netz/Wechselmedien abgelehnt,
+  erneute Prüfung direkt vor dem Start). WSB9-2: Transkription + Korrekturvermerk.
+  WSB9-3: `stop_checks`, `on_result`, Korrektur „9/10 lauf-intern verifiziert“, neues
+  Abbruchskript (nicht ausgeführt) + Harness 5/5.
+- **Tests** (Windows 11, `.venv` Python 3.13.16, Bash): WSB-Dateien 324 passed/2 skipped;
+  45 neue Tests scheitern auf `f5fb0ef`; Suite A auf `b84926a` 1141 passed/32 skipped/214
+  deselected (11:00 min); Ruff, Format, `git diff --check` grün. Suite B nicht ausgeführt
+  (nur Sandbox-Modul, keine loopback/git_transport-Tests betroffen). Kein Sandbox-Start.
+- **Codex WSB9-CODEX** (eine freigegebene Runde, read-only, auf `b84926a`): **CHANGES_REQUESTED**
+  – WSB9-1/2/3 FIXED; neu **WSB10-1 medium** (Link-Prüfung von unten nach oben, Tools vor
+  `check_chain` aufgelöst), **WSB10-2 medium bedingt** (`done.exists()` folgt Links während
+  der Gast läuft), **WSB10-3 low** (Zähler im Fehlzweig). Alle drei vom Autor bestätigt,
+  **nicht behoben** ([Bewertung](docs/evidence/wsb-pilot-20261030/codex-review-WSB9-CODEX-assessment.md)).
+- **Live-Plan** (nicht ausgeführt): [WSB9_LIVE_PLAN.md](docs/evidence/wsb-pilot-20261030/wsb9-live-plan/WSB9_LIVE_PLAN.md).
+- **Offen / Freigaben nötig:** Korrekturrunde WSB10-1…3, erneutes Review, Live-Stufen 0–5.
+  Review-Worktree `C:\Users\Darts\Projects\aw9c` (detached `b84926a`) bleibt bis zur Freigabe.
+  Keine Freigabe für die 24 Antworten.
+
+---
+
 # Aktueller Arbeitsstand: vGPU-Gegenprobe bestanden, Review WSB9-EXT bereit (01.11.2026, Abend)
 
 Branch `feat/windows-sandbox-pilot-20261030` (lokal, nicht gepusht). **Code `716eaac`**,
