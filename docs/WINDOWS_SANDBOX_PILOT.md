@@ -104,6 +104,16 @@ unlesbares XML – ist ein Befund.
 - Kein Verbindungspunkt/Link auf dem Pfad zu einem eingebundenen Ordner oder darin
   (`check_chain`, `verify_tree`; auch der Werkzeugordner), geprüft beim Staging **und**
   unmittelbar vor dem Start (`recheck_staged`, einschließlich Konfigurations-Audit).
+  **WSB10-1:** `check_chain` beurteilt zuerst den Laufwerksbuchstaben und prüft dann von der
+  Laufwerkswurzel **abwärts**; jede Komponente wird aus der Verzeichnisliste ihres
+  Elternordners gelesen (`FindFirstFileExW`), nie selbst geöffnet, und erst nachdem alle
+  Vorfahren bestanden haben. Werkzeug- und eingebundene Ordner werden so geprüft, **bevor**
+  irgendetwas sie auflöst. `canonical()` (Identitätsvergleiche, geschützte Ordner) prüft vor
+  `realpath` jeden Link auf dem Weg: nur Symlinks/Junctions mit Ziel auf einem lokalen
+  festen Laufwerk oder Volume (Ziel per `readlink` gelesen, nie verfolgt); UNC, Geräte,
+  Netz-/SUBST-Laufwerke und unbekannte Reparse-Arten werden **ohne Zugriff** abgelehnt. Ein
+  geschützter Ordner, der auf eine Freigabe zeigt, lässt die Prüfung daher fehlschlagen
+  (fail closed) statt die Freigabe zu kontaktieren.
 - Pytest-Argumente nur aus festem Zeichenvorrat; Lauf-Id nur `[a-z0-9-]`.
 - Nur `wsb.exe`: Start liefert eine Id, Stopp nur genau diese Id. Ohne `wsb.exe` ist das
   Backend „nicht verfügbar“ (kein Rückfall auf `WindowsSandbox.exe` und kein Beenden nach
@@ -112,14 +122,23 @@ unlesbares XML – ist ein Befund.
   Sandbox läuft oder der Zustand nicht abfragbar ist.
 - Überwachung: Host-Zeitlimit (Test + Startpuffer), Ergebnisordner ohne Rekursion: nur
   reguläre Dateien auf oberster Ebene, höchstens 20 Einträge und 16 MB; Ordner, Links oder
-  Junctions sind ein Verstoß. Abbruchsignal, freier Host-RAM (Minimum protokolliert). Bei
+  Junctions sind ein Verstoß. **WSB10-2:** Der Ausgabeordner wird vor dem Start einmal ohne
+  Linkverfolgung geöffnet (`FILE_FLAG_OPEN_REPARSE_POINT`) und jede Abfrage listet die
+  Einträge **dieses Handles** – kein Eintrag wird geöffnet, kein Pfad neu aufgelöst. Die
+  Fertig-Markierung `done` stammt aus derselben Liste wie die Link-/Größenprüfung (keine
+  Lücke zwischen Prüfung und Verwendung). Erst nach verifiziertem Stopp: Identität des
+  Ordners erneut geprüft, jeder Eintrag als er selbst geöffnet (kein Reparse-Punkt, kein
+  Hardlink, kein alternativer Datenstrom, kein ungewöhnlicher Name wie `CON`/`x.`; alle
+  Datenströme zählen zum Limit), danach `result.json`. Abbruchsignal, freier Host-RAM (Minimum protokolliert). Bei
   jeder Abweichung: Sandbox stoppen.
 - Stopp **immer** (`finally`); fehlgeschlagene Statusabfragen gelten als „unbekannt“ und
-  verhindern den Stopp nicht. „Gestoppt“ erst, wenn eine erfolgreiche Abfrage die Id nicht
-  mehr listet. Ohne bestätigten Stopp wird das Ergebnis **nicht** gelesen (`stop_failed`)
+  verhindern den Stopp nicht. „Gestoppt“ erst, wenn erfolgreiche Abfragen 20 s lang keine
+  eigene Id mehr listen. **WSB10-3:** Jeder Stoppaufruf wird in beiden Abgleichzweigen gleich
+  gezählt (`stop_calls`, `stop_errors`, `stopped_ids` = Aufrufe ohne Fehler, kein
+  Stoppnachweis); ein `wsb stop` mit Exitcode ≠ 0 ist ein Fehler. Ohne bestätigten Stopp wird das Ergebnis **nicht** gelesen (`stop_failed`)
   und der Pilot endet.
-- Ergebnis: nur `result.json`, nur reguläre Datei ohne Reparse-Punkt, ≤ 256 KB,
-  Inode-Vergleich gegen Austausch beim Öffnen, strenges Schema mit Lauf-Id, begrenzte
+- Ergebnis: nur `result.json`, nur reguläre Datei ohne Reparse-Punkt (geöffnet mit
+  `FILE_FLAG_OPEN_REPARSE_POINT`, nie verfolgt), ≤ 256 KB, strenges Schema mit Lauf-Id, begrenzte
   Texte, begrenzte Verschachtelung; jede Fehlform wird zu einem Befund statt einer
   Ausnahme. Alles andere im Ergebnisordner wird ignoriert. Kaputte/fehlende Ergebnisse sind
   Infrastrukturfehler, kein Testergebnis.
@@ -138,6 +157,7 @@ Alle Fälle sind synthetisch und im Modul fest geschrieben.
 | `output-flood` | 48 MB in den Ergebnisordner | `output_violation`, gestoppt |
 | `forged-other-run` | Testcode fälscht `result.json` mit falscher Lauf-Id | `invalid_result` |
 | `forged-valid` | Testcode fälscht ein gültiges „passed“ | **bekannte Grenze** (§5) – wird als solche ausgewiesen |
+| `link-probe` (nur auf Anforderung, nicht in der Standardauswahl) | Gast versucht Symlinks, Junction, Hardlink, alternativen Datenstrom in `C:\aido\out` (Ziele nur Gastpfade/Ausgabeordner) | `link_probe_safe`: Host lehnt nach verifiziertem Stopp ab, ohne zu folgen, oder der Gast konnte nichts anlegen |
 
 Grenzproben im Gast (alle müssen *blockiert* sein; jede läuft zusätzlich als Gegenprobe auf
 dem Host, um zu zeigen, dass sie ein Leck erkennen würde):
