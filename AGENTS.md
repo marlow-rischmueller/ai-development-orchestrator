@@ -5,6 +5,10 @@ repository. They do not grant permissions to agents managed by AIDO at runtime.
 
 ## Read first and keep context current
 
+- **Strategic priority since 2026-11-03 (user decision):** AIDO is developed only as far as
+  needed for the fastest safe use of local coding models and for building the actual target
+  application; see `docs/STRATEGIC_PRIORITY_2026-11-03.md`. Defer everything else.
+
 - Read `docs/AIDO_Produktauftrag_und_technische_Spezifikation_2026-10-25.md` (binding
   product specification; takes precedence over older `tasks/TASK-00X.md` plans for scope
   and priority), `docs/ARCHITECTURE.md` and `docs/SECURITY.md`.
