@@ -453,7 +453,49 @@ def test_a_hidden_test_count_unlike_the_reference_is_marked_invalid(setup) -> No
 def test_a_wrong_hidden_count_makes_the_result_invalid(setup) -> None:
     manifest = {**setup[2], "expected_hidden_total": {TASK: 7}}
     data = _series(setup, GuestLauncher(), manifest=manifest)
-    assert all(r["plausible"] is False and r["valid"] is False for r in data["results"])
+    rows = {r["key"].split(":")[0]: r for r in data["results"]}
+    assert all(r["plausible"] is False for r in rows.values())
+    # WSB17-2: the count guards a claimed pass only; an implausible failure stays a failure.
+    assert rows["e1"]["valid"] is False and rows["e1"]["scored"]["passed"] is True
+    assert rows["e2"]["valid"] is True and rows["e2"]["scored"]["passed"] is False
+    cells = {c["model"]: c for c in wsbdriver.summary(setup[3].records())["cells"]}
+    assert cells["synthetic-model:1b"]["unscored"] == 1
+    assert cells["other-model:2b"]["failed"] == 1
+
+
+@pytest.mark.parametrize("text", [b"not JSON", b"{}", b'{"edits": null}'])
+def test_protocol_failures_count_as_failures_with_reference_counts(setup, text) -> None:
+    # WSB17-2 (Codex WSB16-CODEX): no hidden tests ran, so plausibility does not apply;
+    # the answer is a scored failure and stays in the denominator.
+    root, answers, manifest, journal = setup
+    (answers / "p.md").write_bytes(text)
+    one = {**manifest, "answers": [_ref("p.md", text, "p1")]}
+    one["expected_hidden_total"] = {TASK: 3}
+    launcher = GuestLauncher()
+    data = _series((root, answers, one, journal), launcher, manifest=one)
+    (row,) = data["results"]
+    assert row["plausible"] is None and row["valid"] is True
+    assert row["scored"]["passed"] is False and launcher.stops == 0  # no sandbox needed
+    (cell,) = wsbdriver.summary(journal.records())["cells"]
+    assert (cell["failed"], cell["unscored"], cell["n"]) == (1, 0, 1)
+
+
+def test_results_carry_the_disclosure(setup) -> None:
+    # WSB17-4: both displayed forms state non-acceptance and the forged-report limit.
+    data = _series(setup, GuestLauncher())
+    summary = wsbdriver.summary(setup[3].records())
+    for shown in (data, summary):
+        assert shown["accepted"] is False and shown["provisional"] is True
+        assert shown["trust"] == "guest_reported" and "forged-valid" in shown["limitation"]
+
+
+def test_a_second_cooperating_series_is_refused_while_one_holds_the_lock(setup) -> None:
+    # WSB17-1: one machine-wide lock covers journal admission and every sandbox.
+    launcher = GuestLauncher()
+    with wsb.ExclusiveLock(), pytest.raises(WsbError, match="holds"):
+        _series(setup, launcher)
+    assert launcher.staged is None and setup[3].records() == []  # nothing started/written
+    assert len(_series(setup, GuestLauncher())["results"]) == 2  # free again afterwards
 
 
 def test_reference_manifest_is_valid_and_its_answers_pass_the_plan(tmp_path) -> None:

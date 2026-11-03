@@ -498,12 +498,21 @@ def cmd_answers(args: argparse.Namespace) -> int:
         safe_rel(args.campaign)
         store = ResultStore(config["results_root"], config["spool_root"])
         try:
-            data = wsbdriver.export_campaign(store, args.campaign, Path(args.answers))
-        except (wsbdriver.ManifestError, WsbError, OSError) as exc:
-            print(f"refusing: {type(exc).__name__}: {exc}", file=sys.stderr)
+            # WSB17-3: the manifest is reserved (created empty, exclusively) before any
+            # answer file is written; a failed export removes only this empty reservation.
+            manifest_handle = open(args.manifest, "x", encoding="utf-8")  # noqa: SIM115
+        except OSError as exc:
+            print(f"refusing: manifest: {type(exc).__name__}: {exc}", file=sys.stderr)
             return 2
-        with open(args.manifest, "x", encoding="utf-8") as handle:
-            handle.write(_dump(data["manifest"]))
+        with manifest_handle:
+            try:
+                data = wsbdriver.export_campaign(store, args.campaign, Path(args.answers))
+            except (wsbdriver.ManifestError, WsbError, OSError) as exc:
+                manifest_handle.close()
+                Path(args.manifest).unlink()  # our own empty reservation only
+                print(f"refusing: {type(exc).__name__}: {exc}", file=sys.stderr)
+                return 2
+            manifest_handle.write(_dump(data["manifest"]))
         print(_dump({"answers": len(data["manifest"]["answers"]), "skipped": data["skipped"]}))
         return 0
     if not (args.manifest and args.answers):

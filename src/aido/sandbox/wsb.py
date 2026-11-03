@@ -1775,6 +1775,65 @@ class StartUnclear(LauncherError):
         self.returned = set(returned or ())  # ids ``wsb start`` reported (ours), review WSB4
 
 
+class StartRefused(LauncherError):
+    """``start`` refused before launching anything: a sandbox was already listed (WSB17-1).
+    Nothing was started, so nothing is ours and nothing may be stopped."""
+
+
+def default_lock_path() -> Path:
+    return Path(os.environ.get("LOCALAPPDATA") or Path.home()) / "AIDO" / "wsb-exclusive.lock"
+
+
+class ExclusiveLock:
+    """Machine-wide lock of cooperating AIDO sandbox processes (pilot and answer driver,
+    WSB17-1): held for the whole series - journal admission and every sandbox lifecycle -
+    so two cooperating processes never start sandboxes side by side or share a journal.
+
+    An OS byte-range lock on an open handle: it ends with the handle or the process, so the
+    file is never a stale lock and is never deleted. It cannot stop a sandbox someone opens
+    by hand; those are caught (best effort, not atomically) by the empty-snapshot checks
+    right before ``wsb start`` (``run_staged`` and ``WindowsSandboxLauncher.start``)."""
+
+    def __init__(self, path: Path | None = None) -> None:
+        self.path = path or default_lock_path()
+        self._fd: int | None = None
+
+    def __enter__(self) -> ExclusiveLock:
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        fd = os.open(self.path, os.O_RDWR | os.O_CREAT | getattr(os, "O_BINARY", 0), 0o600)
+        try:
+            if os.name == "nt":
+                import msvcrt
+
+                msvcrt.locking(fd, msvcrt.LK_NBLCK, 1)
+            else:  # pragma: no cover - the sandbox is Windows-only
+                import fcntl
+
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError as exc:
+            os.close(fd)
+            raise WsbError(
+                f"another AIDO sandbox pilot/driver holds {self.path}; nothing started"
+            ) from exc
+        self._fd = fd
+        return self
+
+    def __exit__(self, *exc: object) -> None:
+        fd, self._fd = self._fd, None
+        if fd is None:
+            return
+        try:
+            if os.name == "nt":
+                import msvcrt
+
+                os.lseek(fd, 0, os.SEEK_SET)
+                msvcrt.locking(fd, msvcrt.LK_UNLCK, 1)
+        except OSError:
+            pass  # closing the handle releases the lock in any case
+        finally:
+            os.close(fd)
+
+
 class GuestProcess(Protocol):
     """The host-side ``wsb exec`` client; it ends when the guest runner ends."""
 
@@ -1873,6 +1932,8 @@ class WindowsSandboxLauncher:
         added *before* any further (interruptible) step, so cleanup can always target it
         (review WSB5)."""
         before = self.ids()
+        if before:  # WSB17-1: one sandbox at a time, also against a late foreign start
+            raise StartRefused(f"{len(before)} sandbox(es) already listed; nothing started")
         try:
             done = self._run([str(self.wsb), "start", "--config", staged.config_xml], 300)
         except LauncherError as exc:
@@ -2194,6 +2255,9 @@ def _run_staged(
         except (LauncherError, OSError, subprocess.SubprocessError) as exc:
             run.status, run.problem = "busy", f"sandbox state unknown ({exc}); nothing started"
             return run
+        if before:  # WSB17-1: appeared after any_running(); never run beside it
+            run.status, run.problem = "busy", "a sandbox appeared before the launch; not touched"
+            return run
         return _supervise(
             staged,
             run,
@@ -2266,7 +2330,12 @@ def _supervise(
 
     try:
         attempted = True  # from here on, cleanup reconciles whatever may have started
-        handle = launcher.start(staged, known)
+        try:
+            handle = launcher.start(staged, known)
+        except StartRefused as exc:  # nothing was started: nothing to stop (WSB17-1)
+            attempted = False
+            run.status, run.problem = "busy", str(exc)[:400]
+            return run
         run.events.append(f"started {handle}")
         run.client_state = "unknown"  # from here until launch_guest returns (WSB14-3)
         try:

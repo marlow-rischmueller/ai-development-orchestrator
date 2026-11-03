@@ -13,7 +13,7 @@ from pathlib import Path
 
 import pytest
 
-from aido.sandbox import wsb
+from aido.sandbox import wsb, wsb_pilot
 from aido.sandbox.wsb import (
     StagedRun,
     WsbError,
@@ -811,16 +811,60 @@ def test_unknown_state_still_stops_and_unverified_stop_withholds_the_result(root
     assert sticky.status == "stop_failed" and sticky.guest is None
 
 
+def test_a_sandbox_appearing_after_the_busy_check_is_never_run_beside(root, project) -> None:
+    # WSB17-1 (Codex WSB16-CODEX): any_running() passed, then a sandbox appeared before the
+    # id snapshot - nothing is started and nothing is stopped.
+    class Late(FakeLauncher):
+        def ids(self) -> set[str]:
+            return {"foreign"}
+
+    launcher = Late()
+    run = wsb.run_staged(_staged(root, project), launcher=launcher, settings=SETTINGS)
+    assert run.status == "busy" and launcher.staged is None and launcher.stops == 0
+    assert not wsb_pilot.settled(run)
+
+
+def test_start_refused_inside_start_leaves_nothing_to_stop(root, project) -> None:
+    class Refusing(FakeLauncher):
+        def start(self, staged, owned):
+            raise wsb.StartRefused("1 sandbox(es) already listed; nothing started")
+
+    launcher = Refusing()
+    run = wsb.run_staged(_staged(root, project), launcher=launcher, settings=SETTINGS)
+    assert run.status == "busy" and launcher.stops == 0 and run.cleanup_complete is None
+    assert not wsb_pilot.settled(run)
+
+
+def test_exclusive_lock_is_exclusive_and_released(tmp_path) -> None:
+    path = tmp_path / "lock" / "wsb.lock"
+    with wsb.ExclusiveLock(path), pytest.raises(WsbError, match="holds"), wsb.ExclusiveLock(path):
+        pass
+    with wsb.ExclusiveLock(path):  # released by the first holder
+        pass
+    assert path.is_file()  # never deleted (not a stale-lock file)
+
+
+def test_pilot_takes_the_lock_before_anything(root, tmp_path, monkeypatch) -> None:
+    path = tmp_path / "pilot.lock"
+    monkeypatch.setattr(wsb_pilot, "check_pilot_root", lambda r, forbidden: r)
+    monkeypatch.setattr(wsb_pilot, "_pilot", lambda *a: pytest.fail("ran without the lock"))
+    with wsb.ExclusiveLock(path), pytest.raises(WsbError, match="holds"):
+        wsb_pilot.pilot(root, ["check-only"], log=lambda _: None, lock_path=path)
+
+
 def test_ambiguous_start_owns_only_the_new_sandbox(root, project) -> None:
     launcher = _ScriptedWsb(start_reports_id=False)
     foreign = "11111111-1111-1111-1111-111111111111"
     launcher.vms.add(foreign)  # someone else's sandbox, already running
-    with pytest.raises(wsb.StartUnclear) as caught:
+    # WSB17-1: start refuses beside a listed sandbox - nothing started, nothing stopped.
+    with pytest.raises(wsb.StartRefused):
         launcher.start(_staged(root, project), set())
-    assert caught.value.before == {foreign}
+    assert launcher.vms == {foreign} and launcher.stops == []
+    # Ownership of the reconciliation is unchanged: ids of the snapshot are never stopped.
+    launcher.vms.add("22222222-2222-2222-2222-222222222222")
     clock = Clock()
     run = wsb.SandboxRun("r1", "launch_error")
-    assert wsb._reconcile(launcher, caught.value.before, SETTINGS, clock, clock.sleep, run)
+    assert wsb._reconcile(launcher, {foreign}, SETTINGS, clock, clock.sleep, run)
     assert launcher.stops == ["22222222-2222-2222-2222-222222222222"]
     assert launcher.vms == {foreign}
 

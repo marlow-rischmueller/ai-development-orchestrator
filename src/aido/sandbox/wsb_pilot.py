@@ -33,6 +33,7 @@ from typing import Any
 
 from aido.sandbox.wsb import (
     GUEST_OUT,
+    ExclusiveLock,
     LauncherError,
     SandboxRun,
     WindowsSandboxLauncher,
@@ -767,10 +768,20 @@ def run_case(
     return result
 
 
-def pilot(root: Path, names: list[str], log: Callable[[str], None] = print) -> dict[str, Any]:
+def pilot(
+    root: Path,
+    names: list[str],
+    log: Callable[[str], None] = print,
+    lock_path: Path | None = None,
+) -> dict[str, Any]:
     if not names:
         raise WsbError("no cases selected")
     root = check_pilot_root(root, forbidden=[REPO])
+    with ExclusiveLock(lock_path):  # WSB17-1: one cooperating sandbox series per machine
+        return _pilot(root, names, log)
+
+
+def _pilot(root: Path, names: list[str], log: Callable[[str], None]) -> dict[str, Any]:
     launcher = WindowsSandboxLauncher()
     if not launcher.available():
         return {"status": "unavailable", "detail": check(root)}

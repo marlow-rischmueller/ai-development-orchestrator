@@ -131,3 +131,29 @@ def test_export_refuses_cleanly_and_never_writes_a_partial_set(env: Any, tmp_pat
     assert first["answer_file"] in before
     with pytest.raises(wsbdriver.ManifestError, match="no exportable"):
         wsbdriver.export_campaign(env.store(), "missing-campaign", tmp_path)
+
+
+def test_cli_export_reserves_the_manifest_before_any_answer_file(env: Any, tmp_path) -> None:
+    # WSB17-3 (Codex WSB16-CODEX): an existing manifest refuses before any answer file is
+    # written; a failed export leaves no empty manifest reservation behind.
+    from aidobench import runner
+
+    ollama = fake()
+    assert init(env, ollama, "w6") == 0
+    assert env.cli(ollama, "run", "--id", "w6", "--confirm-model-calls") == 0
+    folder = tmp_path / "import6"
+    folder.mkdir()
+    manifest = tmp_path / "m6.json"
+    manifest.write_text("keep", encoding="utf-8")
+    args = ["answers", "export", "--config", env.config_path, "--campaign", "w6"]
+    args += ["--answers", str(folder), "--manifest", str(manifest)]
+    assert runner.main(args) == 2
+    assert list(folder.iterdir()) == [] and manifest.read_text(encoding="utf-8") == "keep"
+    missing = tmp_path / "m7.json"
+    bad = ["answers", "export", "--config", env.config_path, "--campaign", "no-such"]
+    assert runner.main([*bad, "--answers", str(folder), "--manifest", str(missing)]) == 2
+    assert not missing.exists() and list(folder.iterdir()) == []
+    manifest.unlink()
+    assert runner.main(args) == 0
+    assert json.loads(manifest.read_text(encoding="utf-8"))["approval"] is None
+    assert len(list(folder.iterdir())) == 4

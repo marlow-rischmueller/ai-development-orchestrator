@@ -67,6 +67,17 @@ MIN_FREE_DISK_GB = 20
 SHA256 = re.compile(r"^[0-9a-f]{64}$")
 IDENT = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:/@+-]{0,127}$")
 TRUST = "guest_reported"  # see module docstring; never "verified"
+# Shown with every displayed result (WSB17-4).
+DISCLOSURE = {
+    "trust": TRUST,
+    "provisional": True,
+    "accepted": False,
+    "limitation": (
+        "guest-reported: model code and test code run in the same guest process and can "
+        "forge a valid-looking report (forged-valid); the hidden-test count check is a "
+        "plausibility check for claimed passes only, not proof. Never an acceptance of code."
+    ),
+}
 CODE_FILES = (
     Path(wsb.__file__),
     Path(wsb.__file__).with_name("wsb_guest.py"),
@@ -477,94 +488,109 @@ def run_series(
     free_mb: Callable[[], int | None] = wsb._free_mb,
     disk_free: Callable[[str], int] = lambda p: shutil.disk_usage(p).free,
     stamp: str | None = None,
+    lock_path: Path | None = None,
 ) -> dict[str, Any]:
     """Score every not-yet-recorded answer, one after the other; stop at the first halt."""
     tasks = all_tasks()
     approval, refs = load_manifest(manifest, tasks)
     if not execute or approval is None:
         raise DriverHalt("execution needs an approval in the manifest and execute=True")
-    history = journal.records()
-    open_issues = unresolved(history)
-    if open_issues and not acknowledge_halt:
-        raise DriverHalt(
-            "the journal holds unresolved states; look at them, then acknowledge explicitly: "
-            + "; ".join(open_issues[:5])
-        )
-    finished = {"answer_done"} | (set() if retry_unscored else {"answer_unscored"})
-    done = {r["key"] for r in history if r.get("event") in finished}
-    root, tools_digest = preflight(root, launcher, free_mb=free_mb, disk_free=disk_free)
-    if open_issues:
-        journal.add("acknowledged", issues=open_issues)
-    # Run ids never collide with an earlier invocation (a run folder is never reused).
-    stamp = (stamp or datetime.now(UTC).strftime("%Y%m%d-%H%M%S")) + "-" + secrets.token_hex(3)
-    session = {"code_digest": code_digest(), "git_head": git_head(), "tools_digest": tools_digest}
-    journal.add("series_start", approval=approval, answers=len(refs), **session)
-    results = []
-    for number, ref in enumerate(refs, 1):
-        if ref.key in done:
-            continue
-        context = {"key": ref.key, **asdict(ref), **session}
-        journal.add("answer_start", **context)
-        runner = WsbTestRunner(
-            root=root,
-            prefix=f"a{stamp}-{number:02d}".lower(),
-            launcher=launcher,
-            journal=journal,
-            tools_digest=tools_digest,
-            settings=settings,
-            clock=clock,
-            sleep=sleep,
-            free_mb=free_mb,
-            context={"key": ref.key},
-        )
-        try:
-            text = read_answer(answer_folder, ref)
-            scored = score_worker(tasks[ref.task_id], text, runner=runner)
-        except Unscored as exc:
-            unscored = {
-                "key": ref.key,
-                "category": exc.category,
-                "status": exc.status,
-                "detail": exc.detail,
-                "sandbox_runs": [r["run_id"] for r in runner.runs],
-            }
-            journal.add("answer_unscored", **unscored)
-            results.append({**unscored, "unscored": True})
-            continue
-        except DriverHalt as exc:
-            journal.add("halt", key=ref.key, reason=str(exc)[:400])
-            results.append({"key": ref.key, "halted": str(exc)[:400]})
-            break
-        except (WsbError, OSError) as exc:
-            reason = f"{type(exc).__name__}: {exc}"[:400]
-            journal.add("halt", key=ref.key, reason=reason)
-            results.append({"key": ref.key, "halted": reason})
-            break
-        except BaseException as exc:  # noqa: BLE001 - Ctrl+C: recorded, then re-raised
-            journal.add("interrupted", key=ref.key, reason=type(exc).__name__)
-            raise
-        hidden = scored.get("hidden_tests") or {}
-        want = (manifest.get("expected_hidden_total") or {}).get(ref.task_id)
-        # Plausibility only (a forged report can print any count): the collected hidden tests
-        # must match the reference run of the same task; None = no reference count given.
-        plausible = None if want is None else hidden.get("total") == want
-        outcome = {
-            "key": ref.key,
-            "plausible": plausible,
-            "valid": plausible is not False,
-            "trust": TRUST,
-            "provisional": True,
-            "accepted": False,  # never an acceptance of the code
-            "sandbox_runs": [r["run_id"] for r in runner.runs],
-            "scored": scored,
+    # WSB17-1: journal admission and every sandbox of the series under one machine-wide
+    # lock of cooperating processes (pilot and driver).
+    with wsb.ExclusiveLock(lock_path):
+        history = journal.records()
+        open_issues = unresolved(history)
+        if open_issues and not acknowledge_halt:
+            raise DriverHalt(
+                "the journal holds unresolved states; look at them, then acknowledge explicitly: "
+                + "; ".join(open_issues[:5])
+            )
+        finished = {"answer_done"} | (set() if retry_unscored else {"answer_unscored"})
+        done = {r["key"] for r in history if r.get("event") in finished}
+        root, tools_digest = preflight(root, launcher, free_mb=free_mb, disk_free=disk_free)
+        if open_issues:
+            journal.add("acknowledged", issues=open_issues)
+        # Run ids never collide with an earlier invocation (a run folder is never reused).
+        stamp = (stamp or datetime.now(UTC).strftime("%Y%m%d-%H%M%S")) + "-" + secrets.token_hex(3)
+        session = {
+            "code_digest": code_digest(),
+            "git_head": git_head(),
+            "tools_digest": tools_digest,
         }
-        journal.add("answer_done", **outcome)
-        results.append(outcome)
-    return {
-        "results": results,
-        "halted": any("halted" in r for r in results),
-        "unscored": sum(1 for r in results if r.get("unscored")),
-    }
+        journal.add("series_start", approval=approval, answers=len(refs), **session)
+        results = []
+        for number, ref in enumerate(refs, 1):
+            if ref.key in done:
+                continue
+            context = {"key": ref.key, **asdict(ref), **session}
+            journal.add("answer_start", **context)
+            runner = WsbTestRunner(
+                root=root,
+                prefix=f"a{stamp}-{number:02d}".lower(),
+                launcher=launcher,
+                journal=journal,
+                tools_digest=tools_digest,
+                settings=settings,
+                clock=clock,
+                sleep=sleep,
+                free_mb=free_mb,
+                context={"key": ref.key},
+            )
+            try:
+                text = read_answer(answer_folder, ref)
+                scored = score_worker(tasks[ref.task_id], text, runner=runner)
+            except Unscored as exc:
+                unscored = {
+                    "key": ref.key,
+                    "category": exc.category,
+                    "status": exc.status,
+                    "detail": exc.detail,
+                    "sandbox_runs": [r["run_id"] for r in runner.runs],
+                }
+                journal.add("answer_unscored", **unscored)
+                results.append({**unscored, "unscored": True})
+                continue
+            except DriverHalt as exc:
+                journal.add("halt", key=ref.key, reason=str(exc)[:400])
+                results.append({"key": ref.key, "halted": str(exc)[:400]})
+                break
+            except (WsbError, OSError) as exc:
+                reason = f"{type(exc).__name__}: {exc}"[:400]
+                journal.add("halt", key=ref.key, reason=reason)
+                results.append({"key": ref.key, "halted": reason})
+                break
+            except BaseException as exc:  # noqa: BLE001 - Ctrl+C: recorded, then re-raised
+                journal.add("interrupted", key=ref.key, reason=type(exc).__name__)
+                raise
+            hidden = scored.get("hidden_tests") or {}
+            want = (manifest.get("expected_hidden_total") or {}).get(ref.task_id)
+            # Plausibility only (a forged report can print any count): the collected hidden tests
+            # must match the reference run of the same task; None = no reference count given.
+            # Applies only where hidden tests ran: a protocol failure (no JSON, no edits)
+            # never reaches the sandbox and is a scored failure, not "implausible" (WSB17-2).
+            ran = bool(hidden)
+            plausible = None if want is None or not ran else hidden.get("total") == want
+            # The count guards a claimed *pass* only (that is what a forged report fakes); an
+            # implausible failure stays a failure and never leaves the denominator (WSB17-2).
+            claimed_pass = scored.get("passed") is True
+            outcome = {
+                "key": ref.key,
+                "plausible": plausible,
+                "valid": not (claimed_pass and plausible is False),
+                "trust": TRUST,
+                "provisional": True,
+                "accepted": False,  # never an acceptance of the code
+                "sandbox_runs": [r["run_id"] for r in runner.runs],
+                "scored": scored,
+            }
+            journal.add("answer_done", **outcome)
+            results.append(outcome)
+        return {
+            **DISCLOSURE,
+            "results": results,
+            "halted": any("halted" in r for r in results),
+            "unscored": sum(1 for r in results if r.get("unscored")),
+        }
 
 
 def unresolved(history: list[dict[str, Any]]) -> list[str]:
@@ -758,7 +784,7 @@ def summary(records: list[dict[str, Any]], plans: Sequence[dict[str, Any]] = ())
                 "passed": passed,
             }
         )
-    return {"trust": TRUST, "provisional": True, **workerv2.summarize(rows)}
+    return {**DISCLOSURE, **workerv2.summarize(rows)}
 
 
 def load_json(path: Path) -> Any:
