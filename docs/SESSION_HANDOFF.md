@@ -1,3 +1,33 @@
+# Aktueller Arbeitsstand: Variante A (Ausgabe-VHDX) umgesetzt, Einrichtung wartet auf Freigabe (03.11.2026, spät)
+
+**Strategische Priorität (unverändert):** AIDO nur als Werkzeug; Ziel ist die schnellstmögliche
+sichere objektive Bewertung der 47 gespeicherten Antworten – [STRATEGIC_PRIORITY_2026-11-03.md](STRATEGIC_PRIORITY_2026-11-03.md).
+Dartssoftware in separater Session; `CustomDartSoftware` unverändert.
+
+Branch `feat/windows-sandbox-pilot-20261030` (lokal). **Code `1c20fd2`**, danach nur Doku.
+`main` = `fa22d4b` unverändert. Nachweis: [WSB19_RECORD.md](evidence/wsb-pilot-20261030/wsb19/WSB19_RECORD.md),
+Bewertung + Einrichtungsplan [VHDX_OUTPUT_VOLUME.md](evidence/wsb-pilot-20261030/wsb19/VHDX_OUTPUT_VOLUME.md),
+Live-Plan [WSB19_LIVE_PLAN.md](evidence/wsb-pilot-20261030/wsb19/WSB19_LIVE_PLAN.md).
+
+- **Entscheidung Nutzer:** Variante A; B nur falls einfacher und gleich sicher (verworfen: `wsb exec`
+  liefert keine Ausgabe); E nicht freigegeben; VHDX erst nach ausdrücklicher Freigabe.
+- **Commits:** `90c8bf8` Ausgabe auf genehmigtem Volume (GUID/Serie/Label/NTFS/fest/Bustyp 15/
+  Größe ≤ Maximum/frei ≥ Minimum; Prüfung in Preflight, Staging, vor jedem Start; Pflicht für
+  Antworten; Release-Schlüssel `output_volume`); `8c0a819` Pilotfall `volume-fill`, `host_exposure`,
+  `volume-spec`; `1c20fd2` interne Prüfung SUB19 (Gerät „Msft/Virtual Disk“, Formulierung, Reihenfolge).
+- **Tests:** Suite A `1c20fd2` 1403/33/214; relevante Dateien 669 passed/4 skipped; Ruff/Format/
+  `git diff --check` sauber.
+- **Admin:** Konto `darts` ist kein Administrator → Anlegen/Formatieren einmalig, Einbinden nach
+  jedem Neustart mit Admin-Konto (oder gesondert freizugebende Startaufgabe).
+- **47 Antworten vorbereitet** (nicht ausgeführt): `%LOCALAPPDATA%\AIDO\benchmark-import\run47-20261103\`,
+  vollständig, keine Duplikate, 94 Sandbox-Läufe geplant.
+- **Externes Paket WSB19-EXT:** PKG19_LINE. WSB18-EXT bleibt als Nachweis des Vorstands erhalten.
+- **Gate für die 47 Antworten: geschlossen** – fehlend: (1) Freigabe + Einrichtung des VHDX,
+  (2) unabhängiges Review (WSB19-EXT oder Codex ab 04.11. 17:56) ohne offene k/h/m-Befunde,
+  (3) Live-Plan V0–V4 (14 Starts) auf dem geprüften SHA mit Volume.
+
+---
+
 # Aktueller Arbeitsstand: WSB18 (externes Review WSB17-EXT) bearbeitet, Gate weiter geschlossen (03.11.2026, abends)
 
 **Strategische Priorität (unverändert):** AIDO nur als Werkzeug; Ziel ist ein sicherer, unabhängig
