@@ -43,6 +43,7 @@ from aido.sandbox.wsb import (
     check_chain,
     check_pilot_root,
     is_remote,
+    load_output_volume,
     open_regular_nofollow,
     run_staged,
     stage_run,
@@ -696,6 +697,7 @@ def run_case(
     probes: dict | None,
     tools_digest: str,
     log: Callable[[str], None],
+    output_volume: dict | None = None,
 ) -> dict[str, Any]:
     case = CASES[name]
     run_id = f"{stamp}-{name}"
@@ -715,6 +717,7 @@ def run_case(
         settings=stage_settings,
         probes=probes if case.get("probes") else None,
         forbidden=[REPO],
+        output_volume=output_volume,  # WSB18-3: on the dedicated volume when approved
     )
     input_digest = tree_digest(staged.input_dir)
     source_digest = tree_digest(source)
@@ -817,6 +820,7 @@ def _pilot(root: Path, names: list[str], log: Callable[[str], None]) -> dict[str
                     probes=spec,
                     tools_digest=manifest["digest"],
                     log=log,
+                    output_volume=load_output_volume(root),
                 )
                 if CASES[name].get("probes"):
                     guest = result["run"]["guest"]

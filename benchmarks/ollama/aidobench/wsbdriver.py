@@ -79,8 +79,12 @@ DISCLOSURE = {
         "forge a valid-looking report (forged-valid); the hidden-test count check is a "
         "plausibility check for claimed passes only, not proof. Never an acceptance of code."
     ),
-    # WSB18-3: stated with every result - the output limit is detected, not enforced.
-    "host_output_bound": "soft: polled threshold and free-space floor, not a quota",
+    # WSB18-3: execution requires the approved fixed-size output volume; the 16 MiB
+    # threshold and the host free-space floor stay polled (soft) checks on top of it.
+    "host_output_bound": (
+        "hard: dedicated fixed-size output volume (approved maximum); "
+        "16 MiB threshold and free-space floor polled (soft)"
+    ),
 }
 CODE_FILES = (
     Path(wsb.__file__),
@@ -150,8 +154,11 @@ def load_manifest(data: Any, tasks: dict[str, Task]) -> tuple[dict | None, list[
         and re.fullmatch(r"[0-9a-f]{40}", release["git_sha"])
         and SHA256.fullmatch(release["digest"])
         and SHA256.fullmatch(release["tools_digest"])
+        and SHA256.fullmatch(release["output_volume"])
     ):
-        raise ManifestError("release must have git_sha (40 hex), digest, tools_digest, python")
+        raise ManifestError(
+            "release must have git_sha (40 hex), digest, tools_digest, output_volume, python"
+        )
     expected = data.get("expected_hidden_total", {})
     if not isinstance(expected, dict) or not all(
         k in tasks and tasks[k].role == "worker" and type(v) is int and v > 0
@@ -262,7 +269,7 @@ def git_head() -> str:
 # --- release binding (WSB18-1) ------------------------------------------------------------
 
 RELEASE_SCOPE = ("src", "benchmarks/ollama", "pyproject.toml")
-RELEASE_KEYS = {"git_sha", "digest", "python", "tools_digest"}
+RELEASE_KEYS = {"git_sha", "digest", "python", "tools_digest", "output_volume"}
 _IGNORED_OK = ("__pycache__/", ".pytest_cache/", ".ruff_cache/")  # never importable
 
 
@@ -396,6 +403,22 @@ def paths_z(files: list[tuple[str, str]]) -> bytes:
     return b"".join(rel.encode("utf-8") + b"\0" for rel, _oid in files)
 
 
+def output_volume_digest(spec: dict[str, Any]) -> str:
+    return hashlib.sha256(json.dumps(spec, sort_keys=True).encode("utf-8")).hexdigest()
+
+
+def approved_output_volume(root: Path, release: dict[str, Any]) -> dict[str, Any]:
+    """WSB18-3: answers run only with the approved fixed-size output volume, checked now and
+    again before every launch (``stage_run``/``recheck_staged``)."""
+    spec = wsb.load_output_volume(root)
+    if spec is None:
+        raise ReleaseError("execution needs the dedicated output volume (output-volume.json)")
+    if output_volume_digest(spec) != release.get("output_volume"):
+        raise ReleaseError("output volume differs from the approved release")
+    wsb.check_output_volume(spec)
+    return spec
+
+
 def check_release(approved: Any, identity: dict[str, Any]) -> None:
     """The approved release block must match the running identity exactly."""
     if not isinstance(approved, dict):
@@ -475,6 +498,7 @@ class WsbTestRunner:
         launcher: Launcher,
         journal: Journal,
         tools_digest: str,
+        output_volume: dict[str, Any] | None = None,
         settings: WsbSettings | None = None,
         clock: Callable[[], float] = time.monotonic,
         sleep: Callable[[float], None] = time.sleep,
@@ -483,6 +507,7 @@ class WsbTestRunner:
     ) -> None:
         self.root, self.prefix, self.launcher, self.journal = root, prefix, launcher, journal
         self.tools_digest = tools_digest
+        self.output_volume = output_volume
         self.settings = settings or WsbSettings()
         self.clock, self.sleep, self.free_mb = clock, sleep, free_mb
         self.context = dict(context or {})
@@ -516,6 +541,7 @@ class WsbTestRunner:
             pytest_args=args,
             settings=settings,
             forbidden=[wsb_pilot.REPO],
+            output_volume=self.output_volume,
         )
         input_digest = wsb_pilot.tree_digest(staged.input_dir)
         record: dict[str, Any] = {
@@ -526,6 +552,7 @@ class WsbTestRunner:
             "config_sha256": hashlib.sha256(staged.config_xml.encode("utf-8")).hexdigest(),
             "tools_digest": self.tools_digest,
             "run_dir": str(staged.run_dir),
+            "output_dir": str(staged.output_dir),  # on the dedicated volume (WSB18-3)
         }
         self.runs.append(record)
         self.journal.add("sandbox_start", **record)
@@ -698,6 +725,7 @@ def run_series(
         root, tools_digest = preflight(root, launcher, free_mb=free_mb, disk_free=disk_free)
         if tools_digest != manifest["release"]["tools_digest"]:
             raise ReleaseError("guest tools differ from the approved release")
+        output_volume = approved_output_volume(root, manifest["release"])
         if open_issues:
             journal.add("acknowledged", issues=open_issues)
         # Run ids never collide with an earlier invocation (a run folder is never reused).
@@ -726,6 +754,7 @@ def run_series(
                 launcher=launcher,
                 journal=journal,
                 tools_digest=tools_digest,
+                output_volume=output_volume,
                 settings=settings,
                 clock=clock,
                 sleep=sleep,

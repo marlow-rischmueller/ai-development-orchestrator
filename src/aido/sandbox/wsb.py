@@ -588,6 +588,168 @@ def local_fixed_path(path: str | Path, what: str = "path") -> Path:
     return resolved
 
 
+# --- dedicated output volume (WSB18-3, variant A) ------------------------------------------
+# The guest-writable folder lives on its own fixed-size VHDX volume: the host exposure is then
+# bounded by that volume's size, independent of polling. The volume is identified strictly
+# (pinned volume GUID and serial, label, NTFS, fixed drive, *file-backed virtual* bus, total
+# size at most the approved maximum) before staging and again right before every launch.
+
+OUTPUT_VOLUME_FILE = "output-volume.json"
+OUTPUT_VOLUME_KEYS = {
+    "root",
+    "volume_guid",
+    "serial",
+    "label",
+    "max_volume_bytes",
+    "min_free_bytes",
+}
+OUTPUT_ROOT_NAME = "AIDO-WSB-OUT"
+BUS_FILE_BACKED_VIRTUAL = 15  # STORAGE_BUS_TYPE BusTypeFileBackedVirtual (VHD/VHDX)
+DRIVE_FIXED = 3
+
+
+@dataclass(frozen=True)
+class VolumeFacts:
+    drive_type: int
+    bus_type: int | None
+    file_system: str
+    label: str
+    serial: str
+    volume_guid: str
+    total_bytes: int
+    free_bytes: int
+
+
+def _volume_facts(drive: str) -> VolumeFacts:
+    """Read-only facts of a drive letter (no admin rights needed); raises WsbError."""
+    import ctypes
+    from ctypes import wintypes
+
+    k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    root = drive + "\\"
+    name, fs = ctypes.create_unicode_buffer(261), ctypes.create_unicode_buffer(261)
+    serial, maxlen, flags = wintypes.DWORD(), wintypes.DWORD(), wintypes.DWORD()
+    if not k32.GetVolumeInformationW(
+        root, name, 261, ctypes.byref(serial), ctypes.byref(maxlen), ctypes.byref(flags), fs, 261
+    ):
+        raise WsbError(f"volume information of {drive} unavailable ({ctypes.get_last_error()})")
+    guid = ctypes.create_unicode_buffer(100)
+    if not k32.GetVolumeNameForVolumeMountPointW(root, guid, 100):
+        raise WsbError(f"volume GUID of {drive} unavailable ({ctypes.get_last_error()})")
+    free, total = ctypes.c_ulonglong(), ctypes.c_ulonglong()
+    if not k32.GetDiskFreeSpaceExW(root, ctypes.byref(free), ctypes.byref(total), None):
+        raise WsbError(f"size of {drive} unavailable ({ctypes.get_last_error()})")
+    return VolumeFacts(
+        drive_type=int(k32.GetDriveTypeW(root)),
+        bus_type=_bus_type(drive),
+        file_system=fs.value,
+        label=name.value,
+        serial=f"{serial.value:08x}",
+        volume_guid=guid.value.lower(),
+        total_bytes=int(total.value),
+        free_bytes=int(free.value),
+    )
+
+
+def _bus_type(drive: str) -> int | None:
+    """STORAGE_BUS_TYPE of the disk behind a drive letter (opened with no access rights)."""
+    import ctypes
+    from ctypes import wintypes
+
+    k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    k32.CreateFileW.restype = wintypes.HANDLE
+    k32.CreateFileW.argtypes = [
+        wintypes.LPCWSTR,
+        wintypes.DWORD,
+        wintypes.DWORD,
+        ctypes.c_void_p,
+        wintypes.DWORD,
+        wintypes.DWORD,
+        wintypes.HANDLE,
+    ]
+    k32.DeviceIoControl.argtypes = [
+        wintypes.HANDLE,
+        wintypes.DWORD,
+        ctypes.c_void_p,
+        wintypes.DWORD,
+        ctypes.c_void_p,
+        wintypes.DWORD,
+        ctypes.POINTER(wintypes.DWORD),
+        ctypes.c_void_p,
+    ]
+    handle = k32.CreateFileW("\\\\.\\" + drive, 0, 3, None, 3, 0, None)
+    if not handle or handle == wintypes.HANDLE(-1).value:
+        return None
+    try:
+        query = (ctypes.c_ubyte * 12)()  # STORAGE_PROPERTY_QUERY: DeviceProperty, Standard
+        out = (ctypes.c_ubyte * 1024)()
+        got = wintypes.DWORD()
+        if (
+            not k32.DeviceIoControl(handle, 0x2D1400, query, 12, out, 1024, ctypes.byref(got), None)
+            or got.value < 32
+        ):
+            return None
+        return int.from_bytes(bytes(out[28:32]), "little")  # STORAGE_DEVICE_DESCRIPTOR.BusType
+    finally:
+        k32.CloseHandle(handle)
+
+
+def load_output_volume(pilot_root: Path) -> dict[str, Any] | None:
+    """The approved output volume of a pilot root, or None if the root has none."""
+    path = pilot_root / OUTPUT_VOLUME_FILE
+    check_chain(path)
+    if not os.path.lexists(path):
+        return None
+    with os.fdopen(open_regular_nofollow(path), "rb") as handle:
+        spec = json.loads(handle.read(64 * 1024).decode("utf-8"))
+    if not (
+        isinstance(spec, dict)
+        and set(spec) == OUTPUT_VOLUME_KEYS
+        and all(isinstance(spec[k], str) for k in ("root", "volume_guid", "serial", "label"))
+        and all(
+            type(spec[k]) is int and spec[k] > 0 for k in ("max_volume_bytes", "min_free_bytes")
+        )
+        and spec["max_volume_bytes"] <= 8 * 1024**3
+    ):
+        raise WsbError(f"{OUTPUT_VOLUME_FILE}: exactly {sorted(OUTPUT_VOLUME_KEYS)}, sizes > 0")
+    return spec
+
+
+def check_output_volume(
+    spec: dict[str, Any], facts_of: Callable[[str], VolumeFacts] = lambda d: _volume_facts(d)
+) -> Path:
+    """The approved output root on its approved, size-limited volume - or WsbError."""
+    spelled = _spelled_local(spec["root"], "output root")
+    drive = PureWindowsPath(spelled).drive
+    if PureWindowsPath(spelled).name != OUTPUT_ROOT_NAME:
+        raise WsbError(f"output root must be a folder named {OUTPUT_ROOT_NAME}")
+    facts = facts_of(drive)
+    problems = []
+    if facts.drive_type != DRIVE_FIXED:
+        problems.append("not a fixed drive")
+    if facts.bus_type != BUS_FILE_BACKED_VIRTUAL:
+        problems.append(f"not a file-backed virtual disk (bus type {facts.bus_type})")
+    if facts.file_system != "NTFS":
+        problems.append(f"file system {facts.file_system!r}")
+    if facts.label != spec["label"]:
+        problems.append("volume label differs")
+    if facts.serial != spec["serial"].lower().removeprefix("0x"):
+        problems.append("volume serial differs")
+    if facts.volume_guid != spec["volume_guid"].lower():
+        problems.append("volume GUID differs")
+    if facts.total_bytes > spec["max_volume_bytes"]:
+        problems.append(f"volume larger than approved ({facts.total_bytes} bytes)")
+    if facts.free_bytes < spec["min_free_bytes"]:
+        problems.append(f"only {facts.free_bytes} bytes free on the output volume")
+    if problems:
+        raise WsbError("output volume refused: " + "; ".join(problems))
+    check_chain(spelled)
+    root = local_fixed_path(spelled, "output root")
+    if not root.is_dir():
+        raise WsbError("output root does not exist on the output volume")
+    return root
+
+
 def private_roots(env: os._Environ[str] | dict[str, str] | None = None) -> list[Path]:
     """Folders that must neither contain nor be inside a mapped folder."""
     env = os.environ if env is None else env
@@ -1032,6 +1194,7 @@ def audit_config(
     input_dir: Path,
     tools_dir: Path,
     output_dir: Path,
+    output_root: Path | None = None,
 ) -> list[str]:
     """Independent re-check of a rendered configuration; returns the problems found.
 
@@ -1047,7 +1210,12 @@ def audit_config(
         return ["configuration is not text"]
     # WSB9-1: a share is refused by its spelling, whatever its file identity, and is never
     # resolved or listed (no network access from the audit).
-    shares = [p for p in (allowed_root, input_dir, tools_dir, output_dir) if _is_unc(str(p))]
+    shares = [
+        p
+        for p in (allowed_root, input_dir, tools_dir, output_dir, output_root)
+        if p is not None
+        if _is_unc(str(p))
+    ]
     if shares:
         return [f"mapped folder or pilot root is a network (UNC) path: {p}" for p in shares]
     lexical = _lexical_problems(xml_text)
@@ -1148,19 +1316,32 @@ def audit_config(
     chains_ok = True
     for want_host, _, _ in expected:
         host = Path(os.path.abspath(want_host))
+        # The writable output may live on the dedicated output volume instead (WSB18-3).
+        base = (
+            output_root
+            if output_root is not None and host == Path(os.path.abspath(output_dir))
+            else allowed_root
+        )
         try:
             check_chain(host)  # drive first, then root downward, before anything resolves
-            if not is_within(host, allowed_root) or same_location(host, allowed_root):
+            if not is_within(host, base) or same_location(host, base):
                 problems.append(f"mapped folder outside the pilot root: {host}")
         except WsbError as exc:
             chains_ok = False
             problems.append(str(exc))
     # Fixed layout by identity (WSB8-2): <root>\tools and <root>\runs\<id>\in|out.
-    run_dir = Path(os.path.abspath(output_dir)).parent
+    run_dir = Path(os.path.abspath(input_dir)).parent
+    out_parent = Path(os.path.abspath(output_dir)).parent
+    if output_root is None:
+        out_ok = _same_path(str(out_parent), run_dir)
+    else:  # <output root>\<same run id>\out on the dedicated volume (WSB18-3)
+        out_ok = out_parent.name == run_dir.name and _same_path(
+            str(out_parent.parent), Path(os.path.abspath(output_root))
+        )
     if not (
         Path(os.path.abspath(input_dir)).name == "in"
         and Path(os.path.abspath(output_dir)).name == "out"
-        and _same_path(str(run_dir), Path(os.path.abspath(input_dir)).parent)
+        and out_ok
         and _same_path(str(run_dir.parent), Path(allowed_root) / "runs")
     ):
         problems.append("input and output are not <root>\\runs\\<id>\\in and \\out")
@@ -1194,6 +1375,7 @@ class StagedRun:
     config_xml: str
     limits: tuple[int, int]  # entries, bytes of input and tools trees
     forbidden: tuple[Path, ...] = ()  # protected folders, checked again before the launch
+    output_volume: tuple[tuple[str, Any], ...] = ()  # approved spec (WSB18-3); () = in run dir
 
 
 def stage_run(
@@ -1206,8 +1388,12 @@ def stage_run(
     settings: WsbSettings,
     probes: dict[str, Any] | None = None,
     forbidden: Iterable[Path] = (),
+    output_volume: dict[str, Any] | None = None,
 ) -> StagedRun:
-    """Fresh per-run folders below ``root/runs``; the project is copied, never mapped."""
+    """Fresh per-run folders below ``root/runs``; the project is copied, never mapped.
+
+    With ``output_volume`` (WSB18-3) the writable output is ``<output root>\\<id>\\out`` on
+    the approved, fixed-size output volume instead of ``runs\\<id>\\out``."""
     forbidden = tuple(Path(os.path.abspath(f)) for f in forbidden)
     root = check_pilot_root(root, forbidden=forbidden)
     if not RUN_ID.match(run_id):
@@ -1235,7 +1421,18 @@ def stage_run(
     except FileExistsError as exc:
         raise WsbError(f"run folder already exists: {run_dir}") from exc
     check_chain(run_dir)
-    input_dir, output_dir = run_dir / "in", run_dir / "out"
+    output_root = None if output_volume is None else check_output_volume(output_volume)
+    input_dir = run_dir / "in"
+    if output_root is None:
+        output_dir = run_dir / "out"
+    else:
+        out_run = output_root / run_id
+        check_chain(out_run)
+        try:
+            out_run.mkdir()
+        except FileExistsError as exc:
+            raise WsbError(f"output folder already exists: {out_run}") from exc
+        output_dir = out_run / "out"
     input_dir.mkdir()
     output_dir.mkdir()
     copy_tree_safe(
@@ -1265,6 +1462,7 @@ def stage_run(
         input_dir=input_dir,
         tools_dir=tools_dir,
         output_dir=output_dir,
+        output_root=output_root,
     )
     if problems:
         raise WsbError("generated configuration failed its audit: " + "; ".join(problems))
@@ -1282,6 +1480,7 @@ def stage_run(
         xml_text,
         limits,
         forbidden,
+        tuple(sorted(output_volume.items())) if output_volume is not None else (),
     )
 
 
@@ -1294,12 +1493,16 @@ def recheck_staged(staged: StagedRun) -> None:
     for folder in (staged.input_dir, staged.tools_dir, staged.output_dir):
         check_chain(_spelled_local(folder, "mapped folder"))  # WSB10-1: before resolving
         local_fixed_path(folder, "mapped folder")
+    output_root = None
+    if staged.output_volume:  # the volume once more: letter, GUID, size, free (WSB18-3)
+        output_root = check_output_volume(dict(staged.output_volume))
     problems = audit_config(
         staged.config_xml,
         allowed_root=staged.root,
         input_dir=staged.input_dir,
         tools_dir=staged.tools_dir,
         output_dir=staged.output_dir,
+        output_root=output_root,
     )
     if problems:
         raise WsbError("configuration audit failed before launch: " + "; ".join(problems))

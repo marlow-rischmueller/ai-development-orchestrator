@@ -70,12 +70,45 @@ def _repo_elsewhere(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(wsb_pilot, "REPO", tmp_path / "repo-stand-in")
 
 
+VOLUME_GUID = "\\\\?\\volume{00000000-0000-0000-0000-00000000a1d0}\\"
+
+
+def fake_volume(root: Path, monkeypatch: pytest.MonkeyPatch, **facts) -> dict:
+    """An approved output volume spec whose facts are simulated (no VHDX in tests)."""
+    out = root.parent / wsb.OUTPUT_ROOT_NAME
+    out.mkdir(exist_ok=True)
+    spec = {
+        "root": str(out),
+        "volume_guid": VOLUME_GUID,
+        "serial": "0000a1d0",
+        "label": "AIDO-WSB-OUT",
+        "max_volume_bytes": 1024**3,
+        "min_free_bytes": 64 * 1024**2,
+    }
+    values = {
+        "drive_type": wsb.DRIVE_FIXED,
+        "bus_type": wsb.BUS_FILE_BACKED_VIRTUAL,
+        "file_system": "NTFS",
+        "label": "AIDO-WSB-OUT",
+        "serial": "0000a1d0",
+        "volume_guid": VOLUME_GUID,
+        "total_bytes": 1024**3 - 4096,
+        "free_bytes": 900 * 1024**2,
+        **facts,
+    }
+    monkeypatch.setattr(wsb, "_volume_facts", lambda drive: wsb.VolumeFacts(**values))
+    (root / wsb.OUTPUT_VOLUME_FILE).write_text(json.dumps(spec), "utf-8")
+    return spec
+
+
 @pytest.fixture
-def setup(root: Path, tmp_path: Path):
-    """Pilot root with a tools manifest, an answer folder with two synthetic answers."""
+def setup(root: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    """Pilot root with a tools manifest and an approved (simulated) output volume, an answer
+    folder with two synthetic answers."""
     (root / "tools" / "python.txt").write_text("stand-in", "utf-8")
     digest = wsb_pilot.tree_digest(root / "tools")
     (root / "tools-manifest.json").write_text(json.dumps({"digest": digest}), "utf-8")
+    volume = wsbdriver.output_volume_digest(fake_volume(root, monkeypatch))
     answers = tmp_path / "answers"
     answers.mkdir()
     good, bad = _answer(), _answer("# SYNTHETIC-FAIL")
@@ -85,7 +118,7 @@ def setup(root: Path, tmp_path: Path):
         "schema": 1,
         "approval": APPROVAL,
         "expected_hidden_total": {TASK: 3},  # the fake guest reports 3 tests
-        "release": {**RELEASE, "tools_digest": digest},  # WSB18-1 (identity faked below)
+        "release": {**RELEASE, "tools_digest": digest, "output_volume": volume},  # WSB18-1/3
         "answers": [_ref("a1.md", good, "e1"), _ref("a2.md", bad, "e2", "other-model:2b")],
     }
     journal = wsbdriver.Journal(tmp_path / "journal.jsonl")
@@ -744,7 +777,7 @@ def test_every_answer_level_record_carries_the_full_disclosure(setup) -> None:
     for item in [*records, *data["results"]]:
         assert item["trust"] == "guest_reported" and item["provisional"] is True
         assert item["accepted"] is False and "forged-valid" in item["limitation"]
-        assert item["host_output_bound"].startswith("soft")
+        assert item["host_output_bound"].startswith("hard: dedicated fixed-size output volume")
 
 
 def test_a_release_change_during_the_series_halts_before_the_next_answer(setup) -> None:
@@ -758,3 +791,134 @@ def test_a_release_change_during_the_series_halts_before_the_next_answer(setup) 
     data = _series(setup, GuestLauncher(), release=drifting)
     assert data["halted"] and "release changed" in data["results"][-1]["halted"]
     assert len([r for r in data["results"] if "scored" in r]) == 1
+
+
+# --- WSB18-3 variant A: dedicated fixed-size output volume ---------------------------------
+
+
+def test_outputs_land_on_the_dedicated_volume(setup) -> None:
+    root = setup[0]
+    launcher = GuestLauncher()
+    _series(setup, launcher)
+    out_root = root.parent / wsb.OUTPUT_ROOT_NAME
+    staged = launcher.staged
+    assert staged.output_dir.parent.parent == out_root and staged.output_dir.name == "out"
+    assert not (staged.run_dir / "out").exists()  # nothing writable below the pilot root
+    assert (staged.output_dir / "result.json").is_file()
+    assert dict(staged.output_volume)["volume_guid"] == VOLUME_GUID
+    assert str(staged.output_dir) in staged.config_xml
+
+
+@pytest.mark.parametrize(
+    ("facts", "reason"),
+    [
+        ({"bus_type": 17}, "file-backed virtual"),
+        ({"bus_type": None}, "file-backed virtual"),
+        ({"drive_type": 2}, "fixed drive"),
+        ({"file_system": "FAT32"}, "file system"),
+        ({"label": "OTHER"}, "label"),
+        ({"serial": "12345678"}, "serial"),
+        ({"volume_guid": "\\\\?\\volume{11111111-0000-0000-0000-000000000000}\\"}, "GUID"),
+        ({"total_bytes": 2 * 1024**3}, "larger than approved"),
+        ({"free_bytes": 1024}, "bytes free"),
+    ],
+)
+def test_a_wrong_output_volume_starts_nothing(setup, monkeypatch, facts, reason) -> None:
+    root = setup[0]
+    fake_volume(root, monkeypatch, **facts)
+    launcher = GuestLauncher()
+    with pytest.raises(WsbError, match=reason):
+        _series(setup, launcher)
+    assert launcher.staged is None and launcher.launched == []
+
+
+def test_execution_needs_the_output_volume(setup) -> None:
+    (setup[0] / wsb.OUTPUT_VOLUME_FILE).unlink()
+    launcher = GuestLauncher()
+    with pytest.raises(wsbdriver.ReleaseError, match="output volume"):
+        _series(setup, launcher)
+    assert launcher.staged is None
+
+
+def test_a_changed_volume_spec_is_not_the_approved_release(setup, monkeypatch) -> None:
+    root = setup[0]
+    spec = json.loads((root / wsb.OUTPUT_VOLUME_FILE).read_text("utf-8"))
+    spec["max_volume_bytes"] = 4 * 1024**3  # someone widens the limit after approval
+    (root / wsb.OUTPUT_VOLUME_FILE).write_text(json.dumps(spec), "utf-8")
+    with pytest.raises(wsbdriver.ReleaseError, match="output volume differs"):
+        _series(setup, GuestLauncher())
+
+
+def test_the_volume_is_checked_again_right_before_the_launch(setup, monkeypatch) -> None:
+    # Between staging and launch the volume is swapped (e.g. detached and another attached).
+    calls = {"n": 0}
+    real = wsb.check_output_volume
+
+    def flaky(spec, facts_of=None):
+        calls["n"] += 1
+        if calls["n"] >= 3:  # preflight and staging pass, the pre-launch recheck fails
+            raise WsbError("output volume refused: volume GUID differs")
+        return real(spec)
+
+    monkeypatch.setattr(wsb, "check_output_volume", flaky)
+    launcher = GuestLauncher()
+    data = _series(setup, launcher)
+    assert data["halted"] and launcher.launched == []
+
+
+@pytest.mark.parametrize(
+    "spec",
+    [
+        {"root": "x"},
+        {
+            "root": "W:\\AIDO-WSB-OUT",
+            "volume_guid": "g",
+            "serial": "s",
+            "label": "l",
+            "max_volume_bytes": 0,
+            "min_free_bytes": 1,
+        },
+        {
+            "root": "W:\\AIDO-WSB-OUT",
+            "volume_guid": "g",
+            "serial": "s",
+            "label": "l",
+            "max_volume_bytes": 9 * 1024**3,
+            "min_free_bytes": 1,
+        },
+        {
+            "root": "W:\\AIDO-WSB-OUT",
+            "volume_guid": "g",
+            "serial": "s",
+            "label": "l",
+            "max_volume_bytes": True,
+            "min_free_bytes": 1,
+        },
+    ],
+)
+def test_a_malformed_volume_spec_is_refused(root, spec) -> None:
+    (root / wsb.OUTPUT_VOLUME_FILE).write_text(json.dumps(spec), "utf-8")
+    with pytest.raises(WsbError, match="output-volume.json"):
+        wsb.load_output_volume(root)
+
+
+def test_the_output_root_must_have_the_fixed_name(root, monkeypatch) -> None:
+    spec = fake_volume(root, monkeypatch)
+    spec["root"] = str(root.parent / "elsewhere")
+    with pytest.raises(WsbError, match="AIDO-WSB-OUT"):
+        wsb.check_output_volume(spec)
+
+
+def test_the_real_system_drive_is_never_an_output_volume() -> None:
+    # Windows, read-only queries: the system volume is no file-backed VHDX and far too large.
+    facts = wsb._volume_facts(os.environ.get("SYSTEMDRIVE", "C:"))
+    spec = {
+        "root": os.environ.get("SYSTEMDRIVE", "C:") + "\\AIDO-WSB-OUT",
+        "volume_guid": facts.volume_guid,
+        "serial": facts.serial,
+        "label": facts.label,
+        "max_volume_bytes": 8 * 1024**3,
+        "min_free_bytes": 1,
+    }
+    with pytest.raises(WsbError, match="file-backed virtual"):
+        wsb.check_output_volume(spec)

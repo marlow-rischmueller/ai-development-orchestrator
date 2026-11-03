@@ -462,6 +462,7 @@ def cmd_workerv2(args: argparse.Namespace) -> int:
 def cmd_answers(args: argparse.Namespace) -> int:
     """Stored worker answers in Windows Sandbox (``wsbdriver``). ``plan`` starts nothing;
     ``run`` needs ``--execute`` and an approval recorded in the manifest."""
+    from aido.sandbox import wsb
     from aido.sandbox.wsb import WindowsSandboxLauncher, WsbError
     from aidobench import wsbdriver
 
@@ -486,12 +487,17 @@ def cmd_answers(args: argparse.Namespace) -> int:
             return 2
         try:
             identity = wsbdriver.release_identity()
-            _root, tools = wsbdriver.preflight_tools(Path(args.root))
-        except (wsbdriver.DriverHalt, WsbError, OSError) as exc:
+            root, tools = wsbdriver.preflight_tools(Path(args.root))
+            volume = wsb.load_output_volume(root)
+            if volume is None:
+                raise WsbError("no output-volume.json in the pilot root (WSB18-3)")
+            wsb.check_output_volume(volume)
+        except (wsbdriver.DriverHalt, WsbError, OSError, ValueError) as exc:
             print(f"refusing: {type(exc).__name__}: {exc}", file=sys.stderr)
             return 2
         block = {k: identity[k] for k in ("git_sha", "digest", "python")}
-        print(_dump({"release": {**block, "tools_digest": tools}, "files": identity["files"]}))
+        block |= {"tools_digest": tools, "output_volume": wsbdriver.output_volume_digest(volume)}
+        print(_dump({"release": block, "files": identity["files"], "output_volume": volume}))
         return 0
     if args.action == "summary":  # journal (+ plans) -> pass rates; reads files only
         if not args.journal:

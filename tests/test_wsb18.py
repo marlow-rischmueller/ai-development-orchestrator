@@ -222,9 +222,12 @@ def test_the_default_is_the_global_namespace() -> None:
 # --- WSB18-3: soft output bound, honestly labelled -----------------------------------------
 
 
-def test_the_output_bound_is_labelled_soft_everywhere() -> None:
-    assert wsbdriver.DISCLOSURE["host_output_bound"].startswith("soft")
-    assert "not a quota" in wsbdriver.DISCLOSURE["host_output_bound"]
+def test_the_output_bound_statement_is_exact() -> None:
+    # Variant A: hard only through the dedicated volume; the 16 MiB threshold stays soft.
+    text = wsbdriver.DISCLOSURE["host_output_bound"]
+    assert text.startswith("hard: dedicated fixed-size output volume")
+    assert "16 MiB threshold" in text and "(soft)" in text
+    assert wsb.WsbSettings().output_limit_bytes == 16 * 1024 * 1024
     assert wsb.WsbSettings().host_free_floor_bytes >= 10 * 1024**3
 
 
