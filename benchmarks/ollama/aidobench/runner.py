@@ -459,6 +459,37 @@ def cmd_workerv2(args: argparse.Namespace) -> int:
     return 0 if all(r["ok"] for r in results) else 1
 
 
+def cmd_answers(args: argparse.Namespace) -> int:
+    """Stored worker answers in Windows Sandbox (``wsbdriver``). ``plan`` starts nothing;
+    ``run`` needs ``--execute`` and an approval recorded in the manifest."""
+    from aido.sandbox.wsb import WindowsSandboxLauncher, WsbError
+    from aidobench import wsbdriver
+
+    try:
+        manifest = wsbdriver.load_json(Path(args.manifest))
+        if args.action == "plan":
+            data = wsbdriver.plan(manifest, Path(args.answers))
+            print(_dump(data))
+            return 0 if data["ok"] else 1
+        if not (args.root and args.journal):
+            print("run needs --root and --journal", file=sys.stderr)
+            return 2
+        data = wsbdriver.run_series(
+            manifest,
+            answer_folder=Path(args.answers),
+            root=Path(args.root),
+            journal=wsbdriver.Journal(Path(args.journal)),
+            launcher=WindowsSandboxLauncher(),
+            execute=args.execute,
+            acknowledge_halt=args.acknowledge_halt,
+        )
+    except (wsbdriver.DriverHalt, wsbdriver.ManifestError, WsbError, OSError, ValueError) as exc:
+        print(f"refusing: {type(exc).__name__}: {exc}", file=sys.stderr)
+        return 2
+    print(_dump(data))
+    return 1 if data["halted"] else 0
+
+
 def cmd_campaign(args: argparse.Namespace) -> int:
     from aidobench import report
     from aidobench.campaign import Runner, build_plan
@@ -660,6 +691,15 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("action", choices=("validate", "plan", "self-check"))
     p.add_argument("--models", help="plan: comma-separated model tags in plan order")
     p.set_defaults(func=cmd_workerv2)
+    p = sub.add_parser("answers", help="stored worker answers in Windows Sandbox (approval only)")
+    p.add_argument("action", choices=("plan", "run"))
+    p.add_argument("--manifest", required=True, help="answer manifest (schema 1)")
+    p.add_argument("--answers", required=True, help="local import folder with the answer files")
+    p.add_argument("--root", help="run: Windows Sandbox pilot root")
+    p.add_argument("--journal", help="run: append-only journal file (outside the pilot root)")
+    p.add_argument("--execute", action="store_true", help="run: really start sandboxes")
+    p.add_argument("--acknowledge-halt", action="store_true")
+    p.set_defaults(func=cmd_answers)
     p = sub.add_parser("evalround", help="blind evaluation round across campaigns")
     p.add_argument("action", choices=("init", "status", "ingest", "collect"))
     p.add_argument("--id", required=True)

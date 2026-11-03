@@ -1,0 +1,437 @@
+# ruff: noqa: F811 - the fixtures imported from test_wsb_sandbox are used as parameters
+"""Minimal answer driver (``aidobench.wsbdriver``) with synthetic answers only.
+
+No sandbox is started (fake launcher), no model is called, no stored worker answer is read
+or executed, and the synthetic answers are never executed either: the fake guest only looks
+for a marker in the staged copy and writes a result like the real guest runner would.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+from dataclasses import replace
+from pathlib import Path
+
+import pytest
+
+from aido.sandbox import wsb, wsb_pilot
+from aido.sandbox.wsb import WsbError
+from aidobench import wsbdriver
+from aidobench.wsbdriver import DriverHalt, ManifestError
+from test_wsb_sandbox import (  # noqa: F401 - fixtures env, root are used by name
+    SETTINGS,
+    Clock,
+    FakeGuestProcess,
+    FakeLauncher,
+    _junction,
+    env,
+    root,
+)
+
+pytestmark = pytest.mark.skipif(os.name != "nt", reason="Windows Sandbox is Windows-only")
+
+TASK = "W-E1-slugify"
+OK_MARKER = "# SYNTHETIC-PASS"
+APPROVAL = {"by": "test", "date": "2026-11-03", "scope": "synthetic fixtures only"}
+
+
+def _answer(marker: str = OK_MARKER) -> bytes:
+    edits = [
+        {
+            "action": "write_file",
+            "path": "minitask/synthetic_note.py",
+            "content": f"{marker}\nVALUE = 1\n",
+        }
+    ]
+    return json.dumps({"edits": edits, "question": None}).encode("utf-8")
+
+
+def _ref(name: str, data: bytes, entry: str, model: str = "synthetic-model:1b") -> dict:
+    return {
+        "entry": entry,
+        "campaign": "synthetic-20261103",
+        "task_id": TASK,
+        "model": model,
+        "model_digest": "",
+        "answer_file": name,
+        "answer_sha256": hashlib.sha256(data).hexdigest(),
+    }
+
+
+@pytest.fixture(autouse=True)
+def _repo_elsewhere(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The driver forbids the repository as pilot root; pytest's short temp folder may lie
+    inside the repository here, so the check gets a stand-in (tested separately below)."""
+    monkeypatch.setattr(wsb_pilot, "REPO", tmp_path / "repo-stand-in")
+
+
+@pytest.fixture
+def setup(root: Path, tmp_path: Path):
+    """Pilot root with a tools manifest, an answer folder with two synthetic answers."""
+    (root / "tools" / "python.txt").write_text("stand-in", "utf-8")
+    digest = wsb_pilot.tree_digest(root / "tools")
+    (root / "tools-manifest.json").write_text(json.dumps({"digest": digest}), "utf-8")
+    answers = tmp_path / "answers"
+    answers.mkdir()
+    good, bad = _answer(), _answer("# SYNTHETIC-FAIL")
+    (answers / "a1.md").write_bytes(good)
+    (answers / "a2.md").write_bytes(bad)
+    manifest = {
+        "schema": 1,
+        "approval": APPROVAL,
+        "answers": [_ref("a1.md", good, "e1"), _ref("a2.md", bad, "e2", "other-model:2b")],
+    }
+    journal = wsbdriver.Journal(tmp_path / "journal.jsonl")
+    return root, answers, manifest, journal
+
+
+class GuestLauncher(FakeLauncher):
+    """Fake guest that never executes the staged code: it reads job.json, looks for the
+    marker in the staged copy and writes a guest result like ``wsb_guest`` does."""
+
+    def __init__(self, *, forge: bool = False, tamper: bool = False, **kwargs) -> None:
+        super().__init__(**kwargs)
+        self.forge, self.tamper = forge, tamper
+        self.jobs: list[dict] = []
+        self._ran: set[str] = set()
+
+    def running(self, handle):
+        staged = self.staged
+        if staged is not None and staged.run_id not in self._ran:
+            self._ran.add(staged.run_id)
+            job = json.loads((staged.input_dir / "job.json").read_text("utf-8"))
+            self.jobs.append(job)
+            note = staged.input_dir / "project" / "minitask" / "synthetic_note.py"
+            passed = self.forge or (note.is_file() and OK_MARKER in note.read_text("utf-8"))
+            tail = "3 passed in 0.10s" if passed else "1 failed, 2 passed in 0.10s"
+            result = {
+                "schema": 1,
+                "run_id": job["run_id"],
+                "pytest": {
+                    "status": "passed" if passed else "failed",
+                    "exit_code": 0 if passed else 1,
+                    "timed_out": False,
+                    "seconds": 0.1,
+                    "output_tail": tail,
+                },
+                "stale_markers": [],
+            }
+            (staged.output_dir / "result.json").write_text(json.dumps(result), "utf-8")
+            (staged.output_dir / "done").write_text("done", "utf-8")
+            if self.tamper:  # stands in for a broken read-only mapping
+                (staged.input_dir / "job.json").write_text("{}", "utf-8")
+        return self.alive
+
+
+def _series(setup, launcher, **kwargs):
+    root, answers, manifest, journal = setup
+    clock = Clock()
+    return wsbdriver.run_series(
+        kwargs.pop("manifest", manifest),
+        answer_folder=answers,
+        root=root,
+        journal=journal,
+        launcher=launcher,
+        execute=kwargs.pop("execute", True),
+        settings=SETTINGS,
+        clock=clock,
+        sleep=clock.sleep,
+        free_mb=kwargs.pop("free_mb", lambda: 8000),
+        disk_free=kwargs.pop("disk_free", lambda _: 100 * 1024**3),
+        stamp="20261103-000000",
+        **kwargs,
+    )
+
+
+# --- manifest and import ------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"schema": 2},
+        {"approval": {"by": "x"}},
+        {"answers": []},
+    ],
+)
+def test_malformed_manifests_are_refused(setup, change) -> None:
+    manifest = {**setup[2], **change}
+    with pytest.raises(ManifestError):
+        wsbdriver.load_manifest(manifest, wsbdriver.all_tasks())
+
+
+@pytest.mark.parametrize(
+    "field, value",
+    [
+        ("answer_sha256", "ABC"),
+        ("answer_file", "..\\a1.md"),
+        ("answer_file", "sub/a1.md"),
+        ("answer_file", "a1.py"),
+        ("task_id", "R-E1-unknown-dependency"),  # a reviewer task
+        ("task_id", "W-X9-missing"),
+        ("model", "bad model with spaces"),
+        ("model_digest", "not-hex"),
+        ("entry", 5),
+    ],
+)
+def test_malformed_answer_entries_are_refused(setup, field, value) -> None:
+    manifest = setup[2]
+    manifest["answers"][0][field] = value
+    with pytest.raises(ManifestError):
+        wsbdriver.load_manifest(manifest, wsbdriver.all_tasks())
+
+
+def test_duplicates_and_extra_fields_are_refused(setup) -> None:
+    manifest = setup[2]
+    first = manifest["answers"][0]
+    for duplicate in ({**first}, {**first, "entry": "e9"}):  # same entry / same pair
+        with pytest.raises(ManifestError, match="duplicate"):
+            wsbdriver.load_manifest(
+                {**manifest, "answers": [first, duplicate]}, wsbdriver.all_tasks()
+            )
+    with pytest.raises(ManifestError):
+        wsbdriver.load_manifest(
+            {**manifest, "answers": [{**first, "extra": "x"}]}, wsbdriver.all_tasks()
+        )
+
+
+def test_the_answer_is_bound_to_the_bytes_read(setup, tmp_path) -> None:
+    _, answers, manifest, _ = setup
+    ref = wsbdriver.AnswerRef(**manifest["answers"][0])
+    assert OK_MARKER in wsbdriver.read_answer(answers, ref)
+    (answers / "a1.md").write_bytes(_answer("# CHANGED"))
+    with pytest.raises(WsbError, match="hash"):
+        wsbdriver.read_answer(answers, ref)
+
+
+def test_a_hard_linked_answer_is_refused(setup, tmp_path) -> None:
+    _, answers, manifest, _ = setup
+    private = tmp_path / "private.md"
+    private.write_bytes(_answer())
+    (answers / "a1.md").unlink()
+    os.link(private, answers / "a1.md")  # same bytes, so only the link count can refuse it
+    with pytest.raises(WsbError, match="hard link"):
+        wsbdriver.read_answer(answers, wsbdriver.AnswerRef(**manifest["answers"][0]))
+
+
+def test_an_answer_folder_behind_a_junction_is_refused(setup, tmp_path) -> None:
+    _, answers, manifest, _ = setup
+    linked = tmp_path / "linked-answers"
+    _junction(linked, answers)
+    with pytest.raises(WsbError):
+        wsbdriver.read_answer(linked, wsbdriver.AnswerRef(**manifest["answers"][0]))
+
+
+def test_oversized_and_non_utf8_answers_are_refused(setup) -> None:
+    _, answers, manifest, _ = setup
+    big = b"x" * 2048
+    (answers / "big.md").write_bytes(big)
+    ref = wsbdriver.AnswerRef(**_ref("big.md", big, "e3"))
+    with pytest.raises(WsbError, match="larger"):
+        wsbdriver.read_answer(answers, ref, max_bytes=1024)
+    latin = "café".encode("latin-1")
+    (answers / "latin.md").write_bytes(latin)
+    with pytest.raises(WsbError, match="UTF-8"):
+        wsbdriver.read_answer(answers, wsbdriver.AnswerRef(**_ref("latin.md", latin, "e4")))
+
+
+def test_plan_starts_nothing_and_reports_every_answer(setup) -> None:
+    _, answers, manifest, _ = setup
+    (answers / "a2.md").write_bytes(b"tampered")
+    data = wsbdriver.plan(manifest, answers)
+    assert [r["ok"] for r in data["answers"]] == [True, False] and not data["ok"]
+    assert data["answers"][0]["edits"] == 1
+
+
+def test_guest_args_drop_the_host_basetemp_and_refuse_odd_arguments() -> None:
+    argv = ["py", "-m", "pytest", "-q", "--basetemp=C:\\host\\t", "--noconftest", "tests/x.py"]
+    assert wsbdriver.guest_args(argv) == ["-q", "--noconftest", "tests/x.py"]
+    with pytest.raises(WsbError):
+        wsbdriver.guest_args(["py", "-m", "pytest", "--rootdir=C:\\a b"])
+    with pytest.raises(WsbError):
+        wsbdriver.guest_args(["py", "-c", "print(1)"])
+
+
+# --- series --------------------------------------------------------------------------------
+
+
+def test_nothing_starts_without_approval_or_execute(setup) -> None:
+    launcher = GuestLauncher()
+    with pytest.raises(DriverHalt):
+        _series(setup, launcher, execute=False)
+    with pytest.raises(DriverHalt):
+        _series(setup, launcher, manifest={**setup[2], "approval": None})
+    assert launcher.launched == [] and setup[3].records() == []
+
+
+def test_a_series_scores_each_answer_in_fresh_sandboxes_provisionally(setup) -> None:
+    launcher = GuestLauncher()
+    data = _series(setup, launcher)
+    assert not data["halted"] and len(data["results"]) == 2
+    first, second = data["results"]
+    assert first["scored"]["passed"] is True and second["scored"]["passed"] is False
+    for result in data["results"]:
+        assert result["trust"] == "guest_reported" and result["provisional"] is True
+        assert result["accepted"] is False and len(result["sandbox_runs"]) == 2
+    # Visible run, then hidden run without conftest; never a host --basetemp.
+    assert len(launcher.jobs) == 4
+    assert "--noconftest" not in launcher.jobs[0]["pytest_args"]
+    assert "--noconftest" in launcher.jobs[1]["pytest_args"]
+    assert all(not a.startswith("--basetemp") for j in launcher.jobs for a in j["pytest_args"])
+    events = [r["event"] for r in setup[3].records()]
+    assert events.count("sandbox_start") == 4 == events.count("sandbox_end")
+    assert events.count("answer_done") == 2 and "halt" not in events
+    start = next(r for r in setup[3].records() if r["event"] == "answer_start")
+    assert start["answer_sha256"] == setup[2]["answers"][0]["answer_sha256"]
+    assert start["code_digest"] == wsbdriver.code_digest() and start["model_digest"] == ""
+    end = next(r for r in setup[3].records() if r["event"] == "sandbox_end")
+    assert end["sandbox"]["cleanup_complete"] is True and end["sandbox"]["client_ended"]
+
+
+def test_a_finished_answer_is_never_run_twice(setup) -> None:
+    _series(setup, GuestLauncher())
+    again = GuestLauncher()
+    data = _series(setup, again)
+    assert data["results"] == [] and again.launched == []
+
+
+def test_a_forged_pass_stays_guest_reported_and_never_accepted(setup) -> None:
+    data = _series(setup, GuestLauncher(forge=True))
+    forged = data["results"][1]  # the failing synthetic answer, reported as passed
+    assert forged["scored"]["passed"] is True  # the known limit (forged-valid) ...
+    assert forged["trust"] == "guest_reported" and forged["accepted"] is False  # ... labelled
+
+
+def test_an_unconfirmed_client_end_halts_the_series(setup) -> None:
+    client = FakeGuestProcess(kill_error=OSError("access denied"))
+    launcher = GuestLauncher(client=client)
+    data = _series(setup, launcher)
+    assert data["halted"] and len(data["results"]) == 1  # the second answer never started
+    assert "stop_failed" in data["results"][0]["halted"]
+    assert len(launcher.jobs) == 1
+    with pytest.raises(DriverHalt, match="acknowledge"):
+        _series(setup, GuestLauncher())
+    resumed = _series(setup, GuestLauncher(), acknowledge_halt=True)  # explicit, after a look
+    assert not resumed["halted"] and len(resumed["results"]) == 2
+
+
+def test_a_changed_input_folder_halts_the_series(setup) -> None:
+    data = _series(setup, GuestLauncher(tamper=True))
+    assert data["halted"] and "input changed" in data["results"][0]["halted"]
+    assert any(r["event"] == "integrity" for r in setup[3].records())
+
+
+def test_an_invalid_guest_result_is_an_infrastructure_outcome(setup) -> None:
+    class Broken(GuestLauncher):
+        def running(self, handle):
+            alive = super().running(handle)
+            if self.staged is not None:
+                (self.staged.output_dir / "result.json").write_text("{}", "utf-8")
+            return alive
+
+    data = _series(setup, Broken())
+    assert not data["halted"]
+    scored = data["results"][0]["scored"]
+    assert scored["passed"] is False
+    assert scored["hidden_tests"]["status"] == "error" and scored["hidden_tests"]["passed"] == 0
+    assert "sandbox: invalid_result" in scored["hidden_tests"]["output"]
+
+
+def test_an_interrupt_is_journaled_with_its_stop_evidence(setup) -> None:
+    calls = [0]
+
+    def interrupt():
+        calls[0] += 1
+        if calls[0] > 1:  # preflight passes, the first sandbox run is interrupted
+            raise KeyboardInterrupt
+        return 8000
+
+    with pytest.raises(KeyboardInterrupt):
+        _series(setup, GuestLauncher(), free_mb=interrupt)
+    records = setup[3].records()
+    assert [r["event"] for r in records][-2:] == ["sandbox_end", "interrupted"]
+    assert records[-2]["sandbox"]["stopped"] is True
+
+
+@pytest.mark.parametrize(
+    "problem, kwargs",
+    [
+        ("differs from its manifest", {"tools": True}),
+        ("already running", {"launcher": GuestLauncher(busy=True)}),
+        ("not available", {"launcher": GuestLauncher(available=False)}),
+        ("RAM", {"free_mb": lambda: 1000}),
+        ("GB free", {"disk_free": lambda _: 1024**3}),
+    ],
+)
+def test_preflight_refuses_before_any_start(setup, problem, kwargs) -> None:
+    if kwargs.pop("tools", False):
+        (setup[0] / "tools" / "extra.txt").write_text("x", "utf-8")
+    launcher = kwargs.pop("launcher", GuestLauncher())
+    with pytest.raises(DriverHalt, match=problem):
+        _series(setup, launcher, **kwargs)
+    assert launcher.launched == []
+
+
+def test_a_stalled_inspection_halts_the_series(setup, monkeypatch) -> None:
+    import threading
+
+    release = threading.Event()
+    real = wsb.OutputWatch.final_audit
+
+    def blocked(self, *args, **kwargs):
+        release.wait(60)
+        return real(self, *args, **kwargs)
+
+    monkeypatch.setattr(wsb.OutputWatch, "final_audit", blocked)
+    root, answers, manifest, journal = setup
+    clock = Clock()
+    try:
+        data = wsbdriver.run_series(
+            manifest,
+            answer_folder=answers,
+            root=root,
+            journal=journal,
+            launcher=GuestLauncher(),
+            execute=True,
+            settings=replace(SETTINGS, inspect_timeout=0.3),
+            clock=clock,
+            sleep=clock.sleep,
+            free_mb=lambda: 8000,
+            disk_free=lambda _: 100 * 1024**3,
+            stamp="20261103-000001",
+        )
+    finally:
+        release.set()
+    assert data["halted"] and "io_stalled" in data["results"][0]["halted"]
+
+
+def test_the_repository_is_never_a_pilot_root(setup, monkeypatch) -> None:
+    root = setup[0]
+    monkeypatch.setattr(wsb_pilot, "REPO", root.parent)
+    with pytest.raises(WsbError, match="protected"):
+        _series(setup, GuestLauncher())
+
+
+def test_a_hidden_test_count_unlike_the_reference_is_marked_invalid(setup) -> None:
+    manifest = {**setup[2], "expected_hidden_total": {TASK: 3}}
+    data = _series(setup, GuestLauncher(), manifest=manifest)
+    first, second = data["results"]
+    assert first["plausible"] is True and first["valid"] is True  # "3 passed"
+    assert second["plausible"] is True  # "1 failed, 2 passed" is three tests too
+    manifest = {**setup[2], "expected_hidden_total": {TASK: 7}}
+    data = _series(setup, GuestLauncher(), manifest=manifest, acknowledge_halt=False)
+    assert data["results"] == []  # already done: never scored twice, also not to "fix" it
+    with pytest.raises(ManifestError):
+        wsbdriver.load_manifest(
+            {**setup[2], "expected_hidden_total": {TASK: 0}}, wsbdriver.all_tasks()
+        )
+    with pytest.raises(ManifestError):
+        wsbdriver.load_manifest({**setup[2], "surprise": 1}, wsbdriver.all_tasks())
+
+
+def test_a_wrong_hidden_count_makes_the_result_invalid(setup) -> None:
+    manifest = {**setup[2], "expected_hidden_total": {TASK: 7}}
+    data = _series(setup, GuestLauncher(), manifest=manifest)
+    assert all(r["plausible"] is False and r["valid"] is False for r in data["results"])

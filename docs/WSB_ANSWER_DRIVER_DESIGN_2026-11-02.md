@@ -1,122 +1,114 @@
-# Entwurf: Ausführungstreiber für die 24 gespeicherten Worker-Antworten in Windows Sandbox
+# Ausführungstreiber für gespeicherte Worker-Antworten in Windows Sandbox
 
-Stand 02.11.2026. **Nur Planung und Dokumentation – keine Implementierung, keine Ausführung.**
-Vor einer Umsetzung: eigene Nutzerfreigabe; vor der ersten Ausführung: eigenes unabhängiges
-Review des Treibers und ausdrückliche Freigabe der Ausführung. Grundlage ist der WSB-Pilot
-(`src/aido/sandbox/wsb.py`, `wsb_pilot.py`, `wsb_guest.py`) im Stand nach WSB10.
+Stand **03.11.2026** (ersetzt den Planungsstand vom 02.11.2026; korrigiert nach dem externen
+Review WSB10-EXT, Befunde WSB13-1…6). **Implementiert, nur offline mit Fakes und synthetischen
+Antworten getestet. Nie mit echten Worker-Antworten und nie mit echter Sandbox ausgeführt.**
+Die Ausführung echter Antworten braucht (1) ein unabhängiges Review dieses Treibers, (2) eine
+bestandene Windows-Gegenprobe der WSB13-Korrekturen und (3) die ausdrückliche Nutzerfreigabe.
+
+Code: `benchmarks/ollama/aidobench/wsbdriver.py` (CLI `aidobench answers plan|run`), Kern
+`src/aido/sandbox/wsb.py`. Tests: `tests/test_wsb_answer_driver.py`, `tests/test_wsb13.py`.
 
 ## 1. Ziel und Abgrenzung
 
-- Jede der 24 gespeicherten Worker-Antworten (Benchmark `benchmarks/ollama`, Aufgaben z. B.
-  `P-E1-csv-export` … `R-H1-race-and-swallow`) wird **einzeln** gegen die zur Aufgabe
-  gehörenden Tests ausgeführt; Ergebnis je Antwort: `passed`/`failed`/`timeout`/`error` oder
-  ein Infrastrukturstatus (`output_violation`, `invalid_result`, `stop_failed`, `refused` …).
-- Nicht im Umfang: neue Modellaufrufe (Ollama/Claude/Codex), Bewertung/Ranking der Modelle,
-  Änderungen an AIDOs Laufzeit-Testauswahl, Parallelbetrieb, Netzwerkzugriff im Gast.
-- Der Treiber ist ein eigenständiges Werkzeug (z. B. `aido.sandbox.wsb_answers`), nicht in
-  den AIDO-Server eingebunden.
+- Eine gespeicherte Worker-Antwort (Benchmark `benchmarks/ollama`, zunächst die 24 Antworten
+  = 12 Modelle × `W-E1-slugify`/`W-E2-duration-bug`, später `worker-v2`) wird gegen die
+  sichtbaren und verdeckten Tests ihrer Aufgabe ausgeführt – je pytest-Aufruf eine frische
+  Sandbox.
+- Bewertung bleibt `scoring.score_worker` (unverändert); der Treiber ersetzt nur das
+  Test-Backend (`WsbTestRunner` statt des Codex-Sandbox-Runners, der unter Windows nicht
+  startet).
+- Nicht im Umfang: Modellaufrufe, Parallelbetrieb, GUI, Scheduler, automatische Übernahme von
+  Code, beliebige Projektstrukturen.
 
-## 2. Ablauf je Antwort (eine frische Sandbox pro Antwort)
+## 2. Ablauf je Antwort
 
-1. **Vorbedingungen (Host, ohne Start):** `wsb.exe` vorhanden, keine Sandbox läuft
-   (`wsb list` leer, keine Sandbox-Prozesse), Werkzeugordner-Digest = Manifest,
-   Pilot-Wurzel besteht `check_pilot_root` (lokales festes Laufwerk, keine Links, keine
-   Überschneidung mit Profil/AppData/Repository/Benchmarkdaten), Konfiguration rendert und
-   besteht `audit_config` (4096 MB, Netzwerk/vGPU/Audio/Video/Drucker/Zwischenablage aus,
-   genau drei Freigaben).
-2. **Unveränderliche Eingabekopie:** Antwortdatei(en) und Aufgabentests werden aus dem
-   Benchmarkspeicher **gelesen** (nie eingebunden) und mit `copy_tree_safe` in
-   `runs\<run-id>\in\project` kopiert (nur reguläre Dateien, Bytebudget, keine Links). Vor
-   dem Kopieren: SHA-256 der Quelldateien gegen den im Speicher hinterlegten Hash; nach dem
-   Kopieren: `tree_digest` der Eingabe (für die Integritätsprüfung nach dem Lauf).
-3. **Zuordnung:** `run-id` = `<stamp>-<aufgabe>-<modell-kurz>-<antwort-hash[:12]>` (nur
-   `[a-z0-9-]`); `job.json` enthält Aufgaben-Id, Modell-Id, Antwort-Hash, Test-Hash und die
-   feste Pytest-Argumentliste. Der Host führt dieselbe Zuordnung in seinem eigenen Protokoll
-   (`answers-run.jsonl`), unabhängig von allem, was der Gast schreibt.
-4. **Start und Überwachung:** unverändert `run_staged` – genau ein Start, `wsb exec` als
-   SYSTEM mit festem Befehl, Host-Zeitlimit, Ausgabeüberwachung über `OutputWatch`
-   (nichts geöffnet oder verfolgt), Abbruch/Strg+C mit verifiziertem Stopp, `on_result`
-   liefert den Stoppnachweis auch beim Abbruch.
-5. **Verifizierter Stopp vor jeder Verarbeitung:** ohne `stopped=True` und verifizierten
-   letzten `stop_checks`-Eintrag (20-s-Ruhefenster) wird **nichts** gelesen, kein Digest
-   gebildet und der gesamte Treiber hält an (`stop_failed`, keine weitere Antwort).
-6. **Ergebnisübernahme:** `final_audit` (Ordneridentität, keine Links/Hardlinks/ADS/
-   ungewöhnlichen Namen, Größenlimit) → `read_guest_result` (≤ 256 KB, strenges Schema,
-   Lauf-Id) → Integritätsprüfung von Eingabe, Werkzeugen und Quelle → Eintrag im
-   Hostprotokoll. Ergebnisordner bleibt als Rohnachweis erhalten (nie automatisch gelöscht).
-7. **Nächste Antwort** erst nach einem unabhängigen Ruhefenster (`wsb list` 20 s leer).
+1. **Manifest** (`schema: 1`, streng): je Antwort genau `entry`, `campaign`, `task_id`,
+   `model`, `model_digest` (leer = unbekannt, nie erfunden), `answer_file` (ein einfacher
+   Name, `.md`/`.json`), `answer_sha256`; optional `approval {by,date,scope}` und
+   `expected_hidden_total {task: n}`. Doppelte Einträge oder doppelte
+   Kampagne/Aufgabe/Modell-Paare werden abgelehnt; nur Worker-Aufgaben.
+2. **Import nur als Text (WSB13-4):** Antwortordner auf lokalem festem Laufwerk, Kette vor
+   jeder Auflösung von der Wurzel abwärts geprüft, Datei als sie selbst geöffnet, **genau ein
+   Name** (kein Hardlink), ≤ 512 KB, SHA-256 **der gelesenen Bytes** = Ledger-Hash, UTF-8.
+   Keine Verzeichnisstruktur der Antwort wird übernommen.
+3. **Arbeitsbereiche auf dem Host:** `score_worker` kopiert das Aufgaben-Fixture (Repository,
+   vertrauenswürdig) und schreibt die JSON-Edits der Antwort als **neue Textdateien**
+   (Pfadregeln, keine Linkauflösung). Auf dem Host wird nichts ausgeführt.
+4. **Staging:** `stage_run` kopiert den Arbeitsbereich (keine Links, keine Hardlinks, Limits)
+   in `runs\<lauf-id>\in\project`; Lauf-Id = `a<zeit>-<zufall>-<nr>-<n>`, nie wiederverwendet.
+   pytest-Argumente: die von `score_worker` ohne Interpreter-Präfix und ohne Host-`--basetemp`.
+5. **Lauf:** `run_staged` – ein Start, Überwachung über den Prüf-Thread (WSB13-2), Frist vor
+   Fertig-Markierung, Stopp und Client-Ende getrennt geprüft (WSB13-3).
+6. **Nur ein „settled“ Lauf zählt:** VM verifiziert gestoppt **und** Host-Client beendet
+   **und** kein hängender Prüfaufruf (`wsb_pilot.settled`). Danach Eingabe- und
+   Werkzeug-Digest erneut. Jede Abweichung → `DriverHalt`, die Serie endet.
+7. **Ergebnisübernahme:** nur über `OutputWatch.read_result` nach bestandenem `final_audit`
+   desselben, vor dem Start gehaltenen Ordner-Handles (WSB13-1); einen pfadbasierten Leser
+   gibt es nicht mehr. Ungültiges Gastergebnis = Infrastrukturausgang (`error`), nie ein
+   Testergebnis der Antwort, und kein Halt (Lauf war sauber beendet).
 
-## 3. Schutz vor gefälschten Testergebnissen
+## 3. Vier getrennte Zustände (WSB13-6)
 
-Der Testcode der Antwort läuft mit denselben Rechten wie der Gast-Runner und kann
-`result.json` mit korrekter Lauf-Id fälschen (bekannte Grenze `forged-valid`). Maßnahmen:
+| Zustand | Feld | Bedeutung |
+|---|---|---|
+| Metadatenzugriffe während des Laufs | – | Einträge nur relativ zum gehaltenen Handle, als sie selbst, nur `FILE_READ_ATTRIBUTES\|SYNCHRONIZE`, auf dem Prüf-Thread, je Aufruf ≤ `inspect_timeout` |
+| Inhaltszugriffe nach verifiziertem Stopp | – | `final_audit`, dann `read_result`; beide zeitbegrenzt |
+| VM-Stopp | `stopped` | 20 s leere `wsb list`-Antworten |
+| Host-Client-Beendigung | `client_ended` | `wsb exec`-Client bestätigt beendet |
+| vollständiges Aufräumen | `cleanup_complete` | beide oben; sonst `stop_failed` – auch bei Strg+C |
+| hängender Prüfaufruf | `io_stalled` | nichts gelesen, Serie endet |
+| Ergebnisintegrität | `trust`, `provisional` | immer `guest_reported` / `True` (s. §4) |
 
-- **Host-seitige Gegenprüfung statt Vertrauen:** Neben dem Gastergebnis erzeugt der Gast
-  keine weitere Wahrheit; daher zählt ein `passed` nur als „vom Gast gemeldet“. Für eine
-  belastbare Aussage zwei Stufen:
-  1. *Trennung von Testcode und Antwortcode:* Die Aufgabentests liegen getrennt in
-     `in\tests` (schreibgeschützt eingebunden, Hash geprüft); der Runner kopiert sie erst
-     nach der Antwort in das Arbeitsverzeichnis und ruft Pytest mit `--rootdir` und festem
-     `-p no:cacheprovider`, `-o addopts=`, ohne `conftest.py` aus der Antwort (vorher
-     entfernt/abgelehnt) auf. Das verhindert nur einfache Fälschungen.
-  2. *Zweiter, unabhängiger Lauf mit Kanarienwert:* Der Host erzeugt pro Lauf ein Geheimnis,
-     das nur der Runner-Prozess (nicht der Testprozess) per Umgebung erhält und das nur in
-     einer Prüfsumme über die JUnit-XML von Pytest erscheint. Ein Testprozess, der den
-     Runner-Prozess auslesen kann (gleiche Rechte), kann auch das fälschen – deshalb bleibt
-     das Ergebnis als „gastberichtet“ markiert, bis eine stärkere Trennung vorliegt (Runner
-     als SYSTEM, Tests als eingeschränkter lokaler Benutzer im Gast, Ergebnis nur vom
-     SYSTEM-Prozess geschrieben). **Empfehlung:** diese Benutzertrennung im Gast als
-     Voraussetzung für die Nutzung der Ergebnisse als Bewertung; bis dahin Ergebnisse nur
-     als vorläufig ausweisen.
-- Plausibilitätsprüfungen auf dem Host: Anzahl gesammelter/ausgeführter Tests gegen die
-  bekannte Testanzahl der Aufgabe; Laufzeit > 0; Status ↔ Exitcode konsistent; jede
-  Abweichung = `invalid_result`.
+## 4. Ergebnisintegrität (`forged-valid`)
 
-## 4. Werkzeuge, Grenzen, Ressourcen
+Antwortcode und verdeckte Tests laufen im selben Gastprozess; Antwortcode kann pytest
+manipulieren und ein gültiges `passed` samt plausibler Zählung ausgeben. Daher:
 
-- Nur der geprüfte Offline-Werkzeugordner (Python + Pytest-Abhängigkeiten aus dem Manifest);
-  keine zusätzlichen Pakete aus Antworten (`requirements.txt` der Antwort wird ignoriert und
-  protokolliert). Fehlende Abhängigkeit = `failed`/`error`, nie Nachinstallation.
-- Zeit: Pytest-Zeitlimit je Aufgabe (Vorschlag 300 s), Host-Zeitlimit = Pytest + 240 s.
-- Ausgabe: ≤ 20 Dateien, ≤ 16 MB (alle Datenströme), Ergebnis ≤ 256 KB, Ausgabeende 8 KB.
-- Speicher fest 4096 MB; freier Host-RAM wird protokolliert, Start nur bei ≥ 6 GB frei.
-- Gastplatte: Wachstum der VHDX ist nicht begrenzt (bekannte Grenze) – freier Platz auf dem
-  Systemlaufwerk vor jedem Lauf ≥ 20 GB, sonst kein Start.
-- Netzwerk aus; `pass-probes` einmal vor der Serie als Grenznachweis (Adapter-Ausnahme
-  unverändert, vGPU aus).
+- Jedes Ergebnis trägt `trust: "guest_reported"`, `provisional: true`, **`accepted: false`**.
+  Kein Code wird aufgrund eines Gast-`passed` übernommen.
+- Plausibilität: Anzahl gesammelter verdeckter Tests = Referenzlauf (`expected_hidden_total`),
+  sonst `valid: false`. Das fängt Sammelfehler, **keine** gezielte Fälschung.
+- Verdeckter Lauf ohne `conftest` und in eigenem, frischem Arbeitsbereich und eigener Sandbox
+  (Test-Edits der Antwort werden dort verworfen).
+- Manipulationssicher wird die Bewertung erst mit getrennter Testausführung (z. B. Runner als
+  SYSTEM, Tests als eingeschränkter Gastbenutzer, Ergebnis nur vom Runner geschrieben, oder
+  verdeckte Tests außerhalb des Prozesses der Antwort). **Nicht umgesetzt**; bis dahin sind
+  alle Werte vorläufig und durch die unabhängige Prüfung (Claude/Codex) zu ergänzen.
 
-## 5. Unterbrechungen und Fehler
+## 5. Unterbrechungen, Halt und Wiederaufnahme
 
-- Strg+C / Abbruch: aktueller Lauf wird nach `run_staged`-Regeln gestoppt und verifiziert;
-  der Treiber schreibt den Zustand (`answers-run.jsonl`: erledigt/offen) atomar und hält an.
-  Fortsetzung nur manuell, beginnend mit der ersten offenen Antwort, neuer Lauf-Id und
-  frischer Sandbox; kein automatischer Wiederholungsversuch.
-- `stop_failed`, unbekannter Sandbox-Zustand, Integritätsabweichung, Werkzeug-Digest
-  geändert, Sicherheitsverstoß (`output_violation` durch Links/ADS) → Serie hält sofort an,
-  Belege bleiben unverändert, keine weiteren Starts.
-- Infrastrukturfehler zählen nie als Testergebnis der Antwort.
+- Journal (`--journal`, außerhalb der Pilot-Wurzel): nur anhängend, eine Zeile je Ereignis
+  (`series_start`, `answer_start`, `sandbox_start`, `sandbox_end` mit vollständigem
+  `SandboxRun`, `integrity`, `answer_done`, `halt`, `interrupted`).
+- Strg+C: Lauf wird nach `run_staged`-Regeln gestoppt, `sandbox_end` mit dem Endzustand und
+  `interrupted` werden geschrieben, die Unterbrechung wird weitergereicht.
+- Nach einem `halt` startet nichts, bis ein Mensch das Journal geprüft und `--acknowledge-halt`
+  gesetzt hat. Erledigte Antworten (`answer_done`, gleicher Schlüssel Eintrag+Hash) werden nie
+  erneut ausgeführt.
 
-## 6. Datenschutz und Isolation
+## 6. Vorbedingungen (`preflight`, vor jedem Serienstart)
 
-- Kein Zugriff auf DevShare (`192.168.178.41`, Laufwerk `Z:`) oder andere Netzwerkfreigaben;
-  die Pilot-Wurzel bleibt `%LOCALAPPDATA%\AIDO-WSB-Pilot`; geschützte Ordner unverändert.
-- Benchmarkspeicher wird nur gelesen; Antworten/Modellausgaben gehen nicht in Git.
-- Hostprotokoll enthält nur Ids, Hashes, Status und begrenzte Ausgabeenden.
+Pilot-Wurzel besteht `check_pilot_root` (nie das Repository), Werkzeug-Digest = Manifest,
+`wsb.exe` vorhanden, keine Sandbox läuft, ≥ 6 GB freier RAM, ≥ 20 GB frei auf dem
+Systemlaufwerk. Ausführung nur mit `approval` im Manifest **und** `--execute`; `plan` startet
+nie etwas.
 
-## 7. Prüfbarkeit und Review
+## 7. Protokoll je Lauf
 
-- Jede Zeile in `answers-run.jsonl`: Aufgabe, Modell, Antwort-Hash, Test-Hash, Lauf-Id,
-  Code-SHA des Treibers, Werkzeug-Digest, Konfigurations-Hash, Start-/Endzeit,
-  `stop_checks`, Status, Integrität, Pfad des Rohordners.
-- Tests vor jeder Ausführung: Fake-Launcher-Tests für Zuordnung, Halt bei `stop_failed`,
-  Fortsetzungslogik, Hash-Abweichung, `conftest`-Ablehnung, Plausibilitätsprüfungen;
-  Negativtests im Stil von `tests/test_wsb_nofollow.py` für alle neuen Hostzugriffe.
-- **Eigenes unabhängiges Review** (Code + Tests + diesen Entwurf) vor der ersten Ausführung;
-  danach eine kleine Probe (1–2 Antworten) mit Freigabe, erst dann die Serie.
+Aufgabe, Modell, Modelldigest (oder leer), Kampagne, Ledger-Eintrag, Antwort-Hash,
+`code_digest` (Treiber-, Sandbox- und Bewertungsquellen), `git_head`, Werkzeug-Digest,
+Konfigurations-Hash, Eingabe-Digest, pytest-Argumente, Lauf-Ordner, `SandboxRun` (Status,
+`stop_checks`, `client_ended`, `cleanup_complete`, `io_stalled`, Ereignisse), Ergebnis mit
+`trust`/`provisional`/`accepted`/`plausible`/`valid`.
 
-## 8. Offene Entscheidungen für den Nutzer
+## 8. Offene Grenzen
 
-1. Benutzertrennung im Gast (SYSTEM-Runner, Tests als eingeschränkter Benutzer) vor der
-   Serie umsetzen – oder Ergebnisse vorerst nur als „gastberichtet/vorläufig“ führen?
-2. Zeitlimit je Aufgabe (Vorschlag 300 s) und Mindestwerte für RAM/Plattenplatz.
-3. Umfang der ersten Probe und ob die Serie in Teilen (z. B. je Modell) freigegeben wird.
+1. **WSB13-2 nicht vollständig geschlossen:** ein blockierter nativer Aufruf wird verlassen,
+   nicht abgebrochen; ob Blockaden real auftreten und nach dem VM-Stopp enden, ist nicht live
+   gemessen (Gegenprobe vorbereitet: `docs/evidence/wsb-pilot-20261030/wsb13/`).
+2. Ergebnis fälschbar (§4).
+3. Zwei Sandbox-Starts je Antwort (sichtbar, verdeckt) – für 24 Antworten ca. 48 Starts.
+4. Die Antworten liegen bisher auf der Netzfreigabe; der Treiber liest nur lokal. Der Export
+   der 24 Antworten in einen lokalen Importordner samt Manifest ist ein eigener, vom Nutzer
+   freizugebender Schritt (keine Netzfreigabe aus dem Treiber).
