@@ -331,13 +331,20 @@ def release_identity(
         if entry.startswith("!! ") and any(part in entry for part in _IGNORED_OK):
             continue
         raise ReleaseError(f"release scope is not clean: {entry[:120]!r}")
-    files = sorted(
-        filter(None, _git(git, root, "ls-files", "-z", "--", *RELEASE_SCOPE).decode().split("\0"))
-    )
+    # The committed content (blob ids of HEAD) - the same in every worktree, whatever its line
+    # endings; the clean status above guarantees that the files on disk are exactly these.
+    tree = _git(git, root, "ls-tree", "-r", "-z", "HEAD", "--", *RELEASE_SCOPE)
+    entries = []
+    for item in filter(None, tree.decode("utf-8", "replace").split("\0")):
+        meta, _tab, rel = item.partition("\t")
+        mode, kind, oid = meta.split(" ")
+        if kind != "blob" or mode not in ("100644", "100755"):
+            raise ReleaseError(f"release scope holds a {kind} {mode}: {rel[:120]!r}")
+        entries.append((rel, oid))
+    files = sorted(entries)
     digest = hashlib.sha256()
-    for rel in files:
-        digest.update(rel.encode() + b"\0")
-        digest.update(hashlib.sha256((root / rel).read_bytes()).digest())
+    for rel, oid in files:
+        digest.update(rel.encode() + b"\0" + oid.encode() + b"\n")
     return {
         "git_sha": sha,
         "digest": digest.hexdigest(),
