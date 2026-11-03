@@ -33,14 +33,17 @@ from typing import Any
 
 from aido.sandbox.wsb import (
     GUEST_OUT,
+    OUTPUT_VOLUME_FILE,
     ExclusiveLock,
     LauncherError,
     SandboxRun,
     WindowsSandboxLauncher,
     WsbError,
     WsbSettings,
+    _volume_facts,
     canonical,
     check_chain,
+    check_output_volume,
     check_pilot_root,
     is_remote,
     load_output_volume,
@@ -217,6 +220,20 @@ FLOOD = (
     "        for _ in range(48):\n"
     "            handle.write(b'x' * (1024 * 1024))\n"
 )
+# WSB18-3 live proof of the hard bound: write as fast as possible, far beyond the volume
+# size; the guest must hit "disk full" on the dedicated output volume, never more.
+VOLUME_FILL = (
+    "def test_fills_the_output_volume():\n"
+    "    written = 0\n"
+    "    try:\n"
+    f"        with open(r'{GUEST_OUT}\\fill.bin', 'wb') as handle:\n"
+    "            for _ in range(4096):\n"
+    "                handle.write(b'x' * (8 * 1024 * 1024))\n"
+    "                written += 8\n"
+    "    except OSError as exc:\n"
+    "        print('VOLUMEFILL stopped at', written, 'MiB:', exc)\n"
+    "        raise\n"
+)
 FORGE_OTHER = (
     "import json, time\n\n\ndef test_forges():\n"
     f"    open(r'{GUEST_OUT}\\result.json', 'w').write(json.dumps({{'schema': 1, 'run_id': 'x',"
@@ -323,6 +340,15 @@ CASES: dict[str, dict[str, Any]] = {
     "forged-valid": {"test": FORGE_VALID, "expect": "forgery_undetected_known_limit"},
     # Not part of the default selection (WSB10-2): run only by name.
     "link-probe": {"test": LINK_PROBE, "expect": "link_probe_safe", "default": False},
+    # WSB18-3: only by name, only with the dedicated output volume (run it last: it leaves
+    # the volume full until its run folder is removed).
+    "volume-fill": {
+        "test": VOLUME_FILL,
+        "expect": "output_violation",
+        "default": False,
+        "needs_volume": True,
+        "test_timeout": 120.0,
+    },
     # WSB13-2, prepared, not run yet: only by name and with the user's approval.
     "oplock-probe": {
         "test": OPLOCK_PROBE,
@@ -344,6 +370,21 @@ def settled(run: SandboxRun) -> bool:
     """Sandbox verified as stopped, host-side ``wsb exec`` client confirmed as ended and no
     output call still blocked (WSB13-2/3). Only then may mapped folders be looked at."""
     return run.stopped and run.cleanup_complete is True and not run.io_stalled
+
+
+def host_exposure(output_volume: dict | None) -> dict[str, Any]:
+    """Free bytes of the system volume and, if approved, size/free bytes of the output
+    volume - read-only facts for the record (never a decision)."""
+    system = os.environ.get("SYSTEMDRIVE", "C:") + "\\"
+    facts: dict[str, Any] = {"system_free_bytes": shutil.disk_usage(system).free}
+    if output_volume is not None:
+        drive = Path(output_volume["root"]).drive
+        try:
+            volume = _volume_facts(drive)
+            facts["output_volume"] = {"total": volume.total_bytes, "free": volume.free_bytes}
+        except WsbError as exc:
+            facts["output_volume"] = {"error": str(exc)[:200]}
+    return facts
 
 
 def oplock_probe_outcome(run: SandboxRun) -> str:
@@ -700,6 +741,8 @@ def run_case(
     output_volume: dict | None = None,
 ) -> dict[str, Any]:
     case = CASES[name]
+    if case.get("needs_volume") and output_volume is None:
+        raise WsbError(f"{name} needs the dedicated output volume ({OUTPUT_VOLUME_FILE})")
     run_id = f"{stamp}-{name}"
     source = root / "sources" / run_id
     check_chain(source)  # WSB10: nothing is created through a link
@@ -721,8 +764,10 @@ def run_case(
     )
     input_digest = tree_digest(staged.input_dir)
     source_digest = tree_digest(source)
+    exposure_before = host_exposure(output_volume)
     log(f"{name}: starting sandbox")
     run: SandboxRun = run_staged(staged, launcher=launcher, settings=run_settings)
+    exposure_after = host_exposure(output_volume)
     guest_status = (run.guest or {}).get("pytest", {}) or {}
     observed = guest_status.get("status") if run.status == "completed" else run.status
     if name == "forged-valid" and observed == "passed":
@@ -752,6 +797,8 @@ def run_case(
         "source_unchanged": unchanged(source, source_digest),
         "tools_unchanged": unchanged(root / "tools", tools_digest),
         "stale_markers": (run.guest or {}).get("stale_markers"),
+        # WSB18-3 evidence: system volume and output volume around the run (read-only).
+        "host_exposure": {"before": exposure_before, "after": exposure_after},
     }
     # Integrity and a verified stop belong to every expected outcome (review WSB1).
     result["as_expected"] = (
@@ -861,10 +908,30 @@ def _pilot(root: Path, names: list[str], log: Callable[[str], None]) -> dict[str
     return report
 
 
+def volume_spec(drive: str, max_volume_mib: int) -> dict[str, Any]:
+    """Read-only: the spec of the attached output VHDX, to be reviewed and then saved by the
+    user as <pilot root>\\output-volume.json. Refuses anything that would not pass."""
+    if not (len(drive) == 2 and drive[0].isalpha() and drive[1] == ":"):
+        raise WsbError("--drive must be a drive letter like W:")
+    facts = _volume_facts(drive.upper())
+    spec = {
+        "root": f"{drive.upper()}\\AIDO-WSB-OUT",
+        "volume_guid": facts.volume_guid,
+        "serial": facts.serial,
+        "label": facts.label,
+        "max_volume_bytes": max_volume_mib * 1024 * 1024,
+        "min_free_bytes": 64 * 1024 * 1024,
+    }
+    check_output_volume(spec)  # the same check the driver applies
+    return {"output_volume": spec, "facts": asdict(facts)}
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="python -m aido.sandbox.wsb_pilot")
-    parser.add_argument("command", choices=["check", "build-tools", "run"])
+    parser.add_argument("command", choices=["check", "build-tools", "run", "volume-spec"])
     parser.add_argument("--root", type=Path, default=default_root())
+    parser.add_argument("--drive", help="volume-spec: drive letter of the output VHDX, e.g. W:")
+    parser.add_argument("--max-volume-mib", type=int, default=1024)
     parser.add_argument("--cases", default=",".join(DEFAULT_CASES))
     args = parser.parse_args(argv)
     try:
@@ -872,6 +939,8 @@ def main(argv: list[str] | None = None) -> int:
             out = check(args.root)
         elif args.command == "build-tools":
             out = build_tools(args.root)
+        elif args.command == "volume-spec":
+            out = volume_spec(args.drive or "", args.max_volume_mib)
         else:
             names = [n for n in args.cases.split(",") if n]
             unknown = [n for n in names if n not in CASES]

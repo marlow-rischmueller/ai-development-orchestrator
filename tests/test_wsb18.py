@@ -327,3 +327,65 @@ def test_a_git_inside_the_tree_is_refused(repo: Path) -> None:
     fake.write_text("x", encoding="utf-8")
     with pytest.raises(wsbdriver.ReleaseError, match="inside the release tree"):
         wsbdriver.release_identity(repo, git=str(fake), check_modules=False)
+
+
+# --- WSB18-3 variant A: pilot support -------------------------------------------------------
+
+
+def _facts(**over) -> wsb.VolumeFacts:
+    values = {
+        "drive_type": wsb.DRIVE_FIXED,
+        "bus_type": wsb.BUS_FILE_BACKED_VIRTUAL,
+        "file_system": "NTFS",
+        "label": "AIDO-WSB-OUT",
+        "serial": "0000a1d0",
+        "volume_guid": "\\\\?\\volume{00000000-0000-0000-0000-00000000a1d0}\\",
+        "total_bytes": 1024**3 - 4096,
+        "free_bytes": 900 * 1024**2,
+    }
+    return wsb.VolumeFacts(**{**values, **over})
+
+
+def test_volume_fill_needs_the_dedicated_volume(tmp_path: Path) -> None:
+    from aido.sandbox import wsb_pilot
+
+    with pytest.raises(WsbError, match="dedicated output volume"):
+        wsb_pilot.run_case(
+            "volume-fill",
+            tmp_path,
+            "s",
+            settings=wsb.WsbSettings(),
+            launcher=None,
+            probes=None,
+            tools_digest="",
+            log=lambda _: None,
+            output_volume=None,
+        )
+    assert "volume-fill" not in wsb_pilot.DEFAULT_CASES
+
+
+def test_volume_spec_reads_facts_and_applies_the_driver_check(monkeypatch) -> None:
+    from aido.sandbox import wsb_pilot
+
+    monkeypatch.setattr(wsb, "_volume_facts", lambda d: _facts())
+    monkeypatch.setattr(wsb_pilot, "_volume_facts", lambda d: _facts())
+    monkeypatch.setattr(wsb, "check_chain", lambda p: None)  # no real W: drive in tests
+    monkeypatch.setattr(wsb, "_spelled_local", lambda p, what, drive=True: str(p))
+    monkeypatch.setattr(wsb, "local_fixed_path", lambda p, what="": Path(tempfile.gettempdir()))
+    out = wsb_pilot.volume_spec("w:", 1024)
+    assert out["output_volume"]["root"] == r"W:\AIDO-WSB-OUT"
+    assert out["output_volume"]["max_volume_bytes"] == 1024**3
+    monkeypatch.setattr(wsb, "_volume_facts", lambda d: _facts(bus_type=17))
+    with pytest.raises(WsbError, match="file-backed virtual"):
+        wsb_pilot.volume_spec("W:", 1024)
+    with pytest.raises(WsbError, match="drive letter"):
+        wsb_pilot.volume_spec(r"W:\x", 1024)
+
+
+def test_host_exposure_records_both_volumes(monkeypatch) -> None:
+    from aido.sandbox import wsb_pilot
+
+    monkeypatch.setattr(wsb_pilot, "_volume_facts", lambda d: _facts(free_bytes=5))
+    facts = wsb_pilot.host_exposure({"root": r"W:\AIDO-WSB-OUT"})
+    assert facts["output_volume"] == {"total": 1024**3 - 4096, "free": 5}
+    assert facts["system_free_bytes"] > 0
