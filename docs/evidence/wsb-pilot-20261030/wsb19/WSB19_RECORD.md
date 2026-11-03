@@ -60,3 +60,7 @@ bzw. im Plan:
   dieser Antworten wurde je ausgeführt (nur die zwei Referenz-Journale existieren).
 - Auswertungskette (`aidobench.evaluation`, `answers summary`) auf dem Manifest mit leerem Journal
   geprüft: alle 47 korrekt `not_run`/`unscored`, Offenlegung vollständig.
+
+## 5. Externes Paket WSB19-EXT
+
+`C:\Users\Darts\Projects\AIDO-Reviews\WSB19-EXT_20261103\AIDO_review_WSB19-EXT_440f593.zip`, sha256 `abe7630411ec89b194d92bee1db49a8315ce956506edad73b82abb5cbf50168b`, REVIEWED_SHA `440f593` (Code `1c20fd2`), 849 Dateien, Manifest geprüft; Git-Bundle, Rohprotokolle, keine Modellantworten (Datenschutz-Scan: nur synthetische Test-Token); Ergebnis als `REVIEW_RESULT_WSB19-EXT.md` dorthin. Ein vorbereitetes Paket ist keine bestandene Prüfung. Codex nicht versucht (Limit bis 04.11.2026 17:56).
