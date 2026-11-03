@@ -504,15 +504,19 @@ def cmd_answers(args: argparse.Namespace) -> int:
         except OSError as exc:
             print(f"refusing: manifest: {type(exc).__name__}: {exc}", file=sys.stderr)
             return 2
-        with manifest_handle:
-            try:
-                data = wsbdriver.export_campaign(store, args.campaign, Path(args.answers))
-            except (wsbdriver.ManifestError, WsbError, OSError) as exc:
-                manifest_handle.close()
-                Path(args.manifest).unlink()  # our own empty reservation only
-                print(f"refusing: {type(exc).__name__}: {exc}", file=sys.stderr)
-                return 2
-            manifest_handle.write(_dump(data["manifest"]))
+        written = False
+        try:
+            with manifest_handle:
+                try:
+                    data = wsbdriver.export_campaign(store, args.campaign, Path(args.answers))
+                except (wsbdriver.ManifestError, WsbError, OSError) as exc:
+                    print(f"refusing: {type(exc).__name__}: {exc}", file=sys.stderr)
+                    return 2
+                manifest_handle.write(_dump(data["manifest"]))
+                written = True
+        finally:
+            if not written:  # any failure, also an interrupt (SUB-L1): drop our reservation
+                Path(args.manifest).unlink(missing_ok=True)
         print(_dump({"answers": len(data["manifest"]["answers"]), "skipped": data["skipped"]}))
         return 0
     if not (args.manifest and args.answers):

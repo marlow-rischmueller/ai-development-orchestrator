@@ -81,6 +81,7 @@ def setup(root: Path, tmp_path: Path):
     manifest = {
         "schema": 1,
         "approval": APPROVAL,
+        "expected_hidden_total": {TASK: 3},  # the fake guest reports 3 tests
         "answers": [_ref("a1.md", good, "e1"), _ref("a2.md", bad, "e2", "other-model:2b")],
     }
     journal = wsbdriver.Journal(tmp_path / "journal.jsonl")
@@ -633,3 +634,12 @@ def test_summary_counts_a_retried_answer_once(setup) -> None:
     records[3]["scored"] = {}  # no boolean result: unscored, not failed (SUB-2)
     cell = wsbdriver.summary(records)["cells"][0]
     assert (cell["failed"], cell["unscored"]) == (0, 1)
+
+
+def test_execution_needs_a_reference_count_for_every_task(setup) -> None:
+    # SUB-M1 (internal Claude review of 2459f5e): no count = no check of a forged pass.
+    manifest = {k: v for k, v in setup[2].items() if k != "expected_hidden_total"}
+    launcher = GuestLauncher()
+    with pytest.raises(DriverHalt, match="expected_hidden_total"):
+        _series(setup, launcher, manifest=manifest)
+    assert launcher.staged is None and setup[3].records() == []

@@ -495,6 +495,12 @@ def run_series(
     approval, refs = load_manifest(manifest, tasks)
     if not execute or approval is None:
         raise DriverHalt("execution needs an approval in the manifest and execute=True")
+    # SUB-M1 (internal review of 2459f5e): without a reference count a forged pass would be
+    # counted unchecked - executing needs one for every task of the manifest.
+    expected = manifest.get("expected_hidden_total") or {}
+    missing = sorted({ref.task_id for ref in refs} - set(expected))
+    if missing:
+        raise DriverHalt(f"execution needs expected_hidden_total for every task: {missing[:5]}")
     # WSB17-1: journal admission and every sandbox of the series under one machine-wide
     # lock of cooperating processes (pilot and driver).
     with wsb.ExclusiveLock(lock_path):

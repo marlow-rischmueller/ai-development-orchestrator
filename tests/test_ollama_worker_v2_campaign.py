@@ -157,3 +157,18 @@ def test_cli_export_reserves_the_manifest_before_any_answer_file(env: Any, tmp_p
     assert runner.main(args) == 0
     assert json.loads(manifest.read_text(encoding="utf-8"))["approval"] is None
     assert len(list(folder.iterdir())) == 4
+
+
+def test_cli_export_drops_its_reservation_on_an_interrupt(env: Any, tmp_path, monkeypatch) -> None:
+    # SUB-L1 (internal Claude review of 2459f5e): any failure leaves no empty manifest.
+    from aidobench import runner, wsbdriver
+
+    def interrupted(*_a, **_k):
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(wsbdriver, "export_campaign", interrupted)
+    manifest = tmp_path / "m8.json"
+    args = ["answers", "export", "--config", env.config_path, "--campaign", "any"]
+    with pytest.raises(KeyboardInterrupt):
+        runner.main([*args, "--answers", str(tmp_path), "--manifest", str(manifest)])
+    assert not manifest.exists()
