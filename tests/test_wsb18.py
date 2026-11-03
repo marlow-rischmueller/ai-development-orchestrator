@@ -9,6 +9,7 @@ import os
 import shutil
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 
 import pytest
@@ -287,3 +288,39 @@ def test_git_environment_variables_cannot_redirect_the_check(repo, tmp_path, mon
     _git(other, "init", "-q")
     monkeypatch.setenv("GIT_DIR", str(other / ".git"))
     assert _identity(repo)["files"] == 4  # still the tree at ``repo``
+
+
+# --- internal review of d0ca696 (SUB18) ------------------------------------------------------
+
+
+def test_bytecode_from_the_tree_is_never_allowed(monkeypatch) -> None:
+    # SUB18-M1: without a pycache prefix outside the tree a forged __pycache__ could run.
+    root = wsbdriver.repo_root()
+    monkeypatch.setattr(sys, "pycache_prefix", None)
+    with pytest.raises(wsbdriver.ReleaseError, match="pycache_prefix"):
+        wsbdriver.check_runtime(root)
+    monkeypatch.setattr(sys, "pycache_prefix", str(root / "src" / ".pyc"))
+    with pytest.raises(wsbdriver.ReleaseError, match="inside the release tree"):
+        wsbdriver.check_runtime(root)
+    outside = Path(tempfile.gettempdir()) / "aido-test-pyc"  # basetemp may lie in the tree
+    monkeypatch.setattr(sys, "pycache_prefix", str(outside))
+    wsbdriver.check_runtime(root)
+
+
+@needs_git
+def test_a_clean_filter_in_the_scope_is_refused(repo: Path) -> None:
+    # SUB18-M2: a filter could make different bytes look committed.
+    (repo / ".gitattributes").write_text("*.py filter=hide\n", encoding="utf-8")
+    _git(repo, "config", "filter.hide.clean", "cat")
+    _git(repo, "add", ".gitattributes")
+    _git(repo, "commit", "-qm", "attrs")
+    with pytest.raises(wsbdriver.ReleaseError, match="filter"):
+        _identity(repo)
+
+
+@needs_git
+def test_a_git_inside_the_tree_is_refused(repo: Path) -> None:
+    fake = repo / "git.exe"
+    fake.write_text("x", encoding="utf-8")
+    with pytest.raises(wsbdriver.ReleaseError, match="inside the release tree"):
+        wsbdriver.release_identity(repo, git=str(fake), check_modules=False)

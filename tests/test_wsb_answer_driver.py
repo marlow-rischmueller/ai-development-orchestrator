@@ -745,3 +745,16 @@ def test_every_answer_level_record_carries_the_full_disclosure(setup) -> None:
         assert item["trust"] == "guest_reported" and item["provisional"] is True
         assert item["accepted"] is False and "forged-valid" in item["limitation"]
         assert item["host_output_bound"].startswith("soft")
+
+
+def test_a_release_change_during_the_series_halts_before_the_next_answer(setup) -> None:
+    # SUB18-L3: the release is checked again before every answer.
+    calls = {"n": 0}
+
+    def drifting():
+        calls["n"] += 1
+        return IDENTITY if calls["n"] <= 2 else {**IDENTITY, "digest": "f" * 64}
+
+    data = _series(setup, GuestLauncher(), release=drifting)
+    assert data["halted"] and "release changed" in data["results"][-1]["halted"]
+    assert len([r for r in data["results"] if "scored" in r]) == 1

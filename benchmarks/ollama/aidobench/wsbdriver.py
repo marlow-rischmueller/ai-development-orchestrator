@@ -288,6 +288,19 @@ def check_loaded_modules(root: Path) -> None:
             raise ReleaseError(f"module {name} is loaded from outside the release tree")
 
 
+def check_runtime(root: Path) -> None:
+    """The interpreter may not read bytecode from the release tree (SUB18-M1): a stale or
+    forged ``__pycache__`` would run code that the source check never saw. Required:
+    ``python -X pycache_prefix=<folder outside the tree>`` (then in-tree caches are ignored)."""
+    check_loaded_modules(root)
+    prefix = getattr(sys, "pycache_prefix", None)
+    if not prefix:
+        raise ReleaseError("run with -X pycache_prefix=<folder outside the release tree>")
+    resolved = Path(prefix).resolve()
+    if resolved == root or root in resolved.parents:
+        raise ReleaseError("pycache_prefix lies inside the release tree")
+
+
 def _git(git: str, root: Path, *args: str, stdin: bytes | None = None) -> bytes:
     # No inherited GIT_DIR/GIT_WORK_TREE/GIT_INDEX_FILE etc.: the tree at ``root`` decides.
     env = {k: v for k, v in os.environ.items() if not k.upper().startswith("GIT_")}
@@ -316,10 +329,12 @@ def release_identity(
     hidden tests and fixtures. Raises ``ReleaseError`` on any doubt (no git = no release)."""
     root = (root or repo_root()).resolve()
     if check_modules:
-        check_loaded_modules(root)
+        check_runtime(root)
     git = shutil.which("git") if git == "" else git
     if not git:
         raise ReleaseError("git is not available: provenance unknown")
+    if root in Path(git).resolve().parents:  # SUB18-L2: never a git.exe from the tree itself
+        raise ReleaseError("git resolves inside the release tree")
     sha = _git(git, root, "rev-parse", "HEAD").decode("ascii", "replace").strip()
     if not re.fullmatch(r"[0-9a-f]{40}", sha):
         raise ReleaseError("HEAD is not a commit")
@@ -335,7 +350,9 @@ def release_identity(
         *RELEASE_SCOPE,
     )
     for entry in filter(None, status.decode("utf-8", "replace").split("\0")):
-        if entry.startswith("!! ") and any(part in entry for part in _IGNORED_OK):
+        if entry.startswith("!! ") and any(
+            "/" + part in "/" + entry[3:] for part in _IGNORED_OK
+        ):  # anchored to a path component (SUB18-M1); with pycache_prefix never read anyway
             continue
         raise ReleaseError(f"release scope is not clean: {entry[:120]!r}")
     # The committed content (blob ids of HEAD) - the same in every worktree, whatever its line
@@ -349,6 +366,12 @@ def release_identity(
             raise ReleaseError(f"release scope holds a {kind} {mode}: {rel[:120]!r}")
         entries.append((rel, oid))
     files = sorted(entries)
+    # A clean filter could make different bytes look committed (SUB18-M2): none may apply.
+    attrs = _git(git, root, "check-attr", "--stdin", "-z", "filter", stdin=paths_z(files))
+    fields = attrs.decode("utf-8", "replace").split("\0")
+    for index in range(2, len(fields) - 1, 3):
+        if fields[index] != "unspecified":
+            raise ReleaseError(f"a git filter applies in the release scope: {fields[index - 2]!r}")
     # ``git status`` hides files flagged assume-unchanged/skip-worktree: hash every file on disk
     # as git would store it and require exactly the committed blob (WSB18-1).
     paths = "\n".join(rel for rel, _oid in files).encode("utf-8") + b"\n"
@@ -367,6 +390,10 @@ def release_identity(
         "files": len(files),
         "python": platform.python_version(),
     }
+
+
+def paths_z(files: list[tuple[str, str]]) -> bytes:
+    return b"".join(rel.encode("utf-8") + b"\0" for rel, _oid in files)
 
 
 def check_release(approved: Any, identity: dict[str, Any]) -> None:
@@ -687,6 +714,10 @@ def run_series(
         for number, ref in enumerate(refs, 1):
             if ref.key in done:
                 continue
+            if release() != identity:  # SUB18-L3: same release before every answer
+                journal.add("halt", key=ref.key, reason="release changed during the series")
+                results.append({"key": ref.key, "halted": "release changed during the series"})
+                break
             context = {"key": ref.key, **asdict(ref), **session}
             journal.add("answer_start", **context)
             runner = WsbTestRunner(

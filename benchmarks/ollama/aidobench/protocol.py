@@ -110,8 +110,11 @@ def apply_edits(
         path = edit.get("path") if isinstance(edit, dict) else None
         problem = check_path(path, editable, protected)
         if problem is None:
-            target = (base / str(path)).resolve()
-            if base not in target.parents:
+            try:
+                target = (base / str(path)).resolve()
+            except (OSError, ValueError, RuntimeError):  # SUB18-L5
+                target = None
+            if target is None or base not in target.parents:
                 problem = "resolves outside"
             elif target.relative_to(base).as_posix() != path:
                 # A symlink inside the workspace would redirect the write elsewhere (e.g. to a
