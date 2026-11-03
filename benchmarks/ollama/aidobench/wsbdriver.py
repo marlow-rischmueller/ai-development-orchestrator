@@ -263,7 +263,7 @@ def git_head() -> str:
 
 RELEASE_SCOPE = ("src", "benchmarks/ollama", "pyproject.toml")
 RELEASE_KEYS = {"git_sha", "digest", "python", "tools_digest"}
-_IGNORED_OK = ("__pycache__/", ".pytest_cache/")
+_IGNORED_OK = ("__pycache__/", ".pytest_cache/", ".ruff_cache/")  # never importable
 
 
 class ReleaseError(DriverHalt):
