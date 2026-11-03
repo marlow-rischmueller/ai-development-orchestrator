@@ -82,6 +82,16 @@ class DriverHalt(RuntimeError):
     """The series stops here; nothing further may start until a person has looked."""
 
 
+class Unscored(RuntimeError):
+    """A sandbox run ended cleanly but without a pytest result of the guest."""
+
+    def __init__(self, run_id: str, status: str, detail: str) -> None:
+        super().__init__(f"{run_id}: {status}: {detail}")
+        self.run_id, self.status, self.detail = run_id, status, detail
+        # output_violation = the answer's code broke the output rules: a person looks at it.
+        self.category = "boundary_violation" if status == "output_violation" else "infrastructure"
+
+
 class ManifestError(ValueError):
     """The answer manifest is malformed; nothing was read or started."""
 
@@ -111,19 +121,23 @@ def all_tasks() -> dict[str, Task]:
 
 def load_manifest(data: Any, tasks: dict[str, Task]) -> tuple[dict | None, list[AnswerRef]]:
     """Strict: schema, field types and patterns, worker tasks only, no duplicates."""
-    if not isinstance(data, dict) or data.get("schema") != SCHEMA:
+    if not isinstance(data, dict) or type(data.get("schema")) is not int:
+        raise ManifestError("manifest schema must be 1")
+    if data["schema"] != SCHEMA:
         raise ManifestError("manifest schema must be 1")
     if not set(data) <= {"schema", "approval", "answers", "expected_hidden_total"}:
         raise ManifestError("unknown manifest field")
     expected = data.get("expected_hidden_total", {})
     if not isinstance(expected, dict) or not all(
-        k in tasks and type(v) is int and v > 0 for k, v in expected.items()
+        k in tasks and tasks[k].role == "worker" and type(v) is int and v > 0
+        for k, v in expected.items()
     ):
         raise ManifestError("expected_hidden_total: worker task id -> positive int")
     approval = data.get("approval")
     if approval is not None and not (
         isinstance(approval, dict)
-        and all(isinstance(approval.get(k), str) and approval[k] for k in ("by", "date", "scope"))
+        and set(approval) == {"by", "date", "scope"}
+        and all(isinstance(approval[k], str) and approval[k].strip() for k in approval)
     ):
         raise ManifestError("approval must be null or have non-empty by, date and scope")
     answers = data.get("answers")
@@ -140,11 +154,11 @@ def load_manifest(data: Any, tasks: dict[str, Task]) -> tuple[dict | None, list[
             raise ManifestError(f"answer {index}: every field must be a string")
         ref = AnswerRef(**item)
         for name in ("entry", "campaign", "task_id", "model"):
-            if not IDENT.match(getattr(ref, name)):
+            if not IDENT.fullmatch(getattr(ref, name)):
                 raise ManifestError(f"answer {index}: {name} malformed")
         if ref.model_digest and not re.fullmatch(r"[0-9a-f]{12,64}", ref.model_digest):
             raise ManifestError(f"answer {index}: model_digest malformed")
-        if not SHA256.match(ref.answer_sha256):
+        if not SHA256.fullmatch(ref.answer_sha256):
             raise ManifestError(f"answer {index}: answer_sha256 must be 64 lowercase hex")
         if not wsb._plain_name(ref.answer_file) or not ref.answer_file.endswith((".md", ".json")):
             raise ManifestError(f"answer {index}: answer_file must be one plain .md/.json name")
@@ -232,6 +246,8 @@ class Journal:
         if not os.path.lexists(self.path):
             return []
         with os.fdopen(open_regular_nofollow(self.path), "rb") as handle:
+            if os.fstat(handle.fileno()).st_nlink != 1:
+                raise WsbError("journal is a hard link")
             text = handle.read().decode("utf-8")
         found = []
         for number, line in enumerate(text.splitlines(), 1):
@@ -253,7 +269,8 @@ class Journal:
         try:
             if os.fstat(fd).st_nlink != 1:
                 raise WsbError("journal is a hard link")
-            os.write(fd, line)
+            if os.write(fd, line) != len(line):
+                raise WsbError("journal write incomplete; repair the journal before going on")
             os.fsync(fd)
         finally:
             os.close(fd)
@@ -342,9 +359,15 @@ class WsbTestRunner:
         self.runs.append(record)
         self.journal.add("sandbox_start", **record)
 
+        evidence_failed: list[str] = []
+
         def evidence(run: SandboxRun) -> None:  # also on an interrupt (on_result)
             record["sandbox"] = asdict(run)
-            self.journal.add("sandbox_end", run_id=run_id, sandbox=asdict(run))
+            try:
+                self.journal.add("sandbox_end", run_id=run_id, sandbox=asdict(run))
+            except BaseException as exc:  # noqa: BLE001 - judged after the run (WSB15-4)
+                evidence_failed.append(type(exc).__name__)
+                raise
 
         run = run_staged(
             staged,
@@ -356,6 +379,8 @@ class WsbTestRunner:
             free_mb=self.free_mb,
             on_result=evidence,
         )
+        if evidence_failed:  # no durable stop evidence: nothing may follow (WSB15-4)
+            raise self._halt(f"{run_id}: stop evidence not recorded ({evidence_failed[0]})")
         if not wsb_pilot.settled(run):
             raise self._halt(f"{run_id}: {run.status}: {run.problem}"[:400])
         problems = []
@@ -368,12 +393,11 @@ class WsbTestRunner:
             raise self._halt(f"{run_id}: {', '.join(problems)}")
         guest = (run.guest or {}).get("pytest") if run.status == "completed" else None
         if guest is None:
-            # An infrastructure outcome, never a test result of the answer.
+            # No pytest result from the guest: an infrastructure or boundary outcome, never a
+            # test result of the answer (WSB15-3). score_worker is left; the answer is
+            # recorded as unscored, without any pass/fail attribution.
             detail = (run.guest or {}).get("guest_error") or run.problem
-            return TestOutcome(
-                "error", None, tuple(argv), None, started, datetime.now(UTC),
-                f"sandbox: {run.status}: {detail}"[:4000],
-            )  # fmt: skip
+            raise Unscored(run_id, run.status, f"{detail}"[:400])
         return TestOutcome(
             guest["status"],
             guest["exit_code"],
@@ -446,6 +470,7 @@ def run_series(
     launcher: Launcher,
     execute: bool,
     acknowledge_halt: bool = False,
+    retry_unscored: bool = False,
     settings: WsbSettings | None = None,
     clock: Callable[[], float] = time.monotonic,
     sleep: Callable[[float], None] = time.sleep,
@@ -459,10 +484,17 @@ def run_series(
     if not execute or approval is None:
         raise DriverHalt("execution needs an approval in the manifest and execute=True")
     history = journal.records()
-    if any(r.get("event") == "halt" for r in history) and not acknowledge_halt:
-        raise DriverHalt("the journal holds a halt; look at it, then acknowledge it explicitly")
-    done = {r["key"] for r in history if r.get("event") == "answer_done"}
+    open_issues = unresolved(history)
+    if open_issues and not acknowledge_halt:
+        raise DriverHalt(
+            "the journal holds unresolved states; look at them, then acknowledge explicitly: "
+            + "; ".join(open_issues[:5])
+        )
+    finished = {"answer_done"} | (set() if retry_unscored else {"answer_unscored"})
+    done = {r["key"] for r in history if r.get("event") in finished}
     root, tools_digest = preflight(root, launcher, free_mb=free_mb, disk_free=disk_free)
+    if open_issues:
+        journal.add("acknowledged", issues=open_issues)
     # Run ids never collide with an earlier invocation (a run folder is never reused).
     stamp = (stamp or datetime.now(UTC).strftime("%Y%m%d-%H%M%S")) + "-" + secrets.token_hex(3)
     session = {"code_digest": code_digest(), "git_head": git_head(), "tools_digest": tools_digest}
@@ -488,6 +520,17 @@ def run_series(
         try:
             text = read_answer(answer_folder, ref)
             scored = score_worker(tasks[ref.task_id], text, runner=runner)
+        except Unscored as exc:
+            unscored = {
+                "key": ref.key,
+                "category": exc.category,
+                "status": exc.status,
+                "detail": exc.detail,
+                "sandbox_runs": [r["run_id"] for r in runner.runs],
+            }
+            journal.add("answer_unscored", **unscored)
+            results.append({**unscored, "unscored": True})
+            continue
         except DriverHalt as exc:
             journal.add("halt", key=ref.key, reason=str(exc)[:400])
             results.append({"key": ref.key, "halted": str(exc)[:400]})
@@ -517,7 +560,45 @@ def run_series(
         }
         journal.add("answer_done", **outcome)
         results.append(outcome)
-    return {"results": results, "halted": any("halted" in r for r in results)}
+    return {
+        "results": results,
+        "halted": any("halted" in r for r in results),
+        "unscored": sum(1 for r in results if r.get("unscored")),
+    }
+
+
+def unresolved(history: list[dict[str, Any]]) -> list[str]:
+    """States since the last ``acknowledged`` record that forbid an automatic restart
+    (WSB15-2): a halt, an interrupt, a sandbox run without durable end evidence (crash) or
+    with an unsettled end, an answer started but never finished."""
+    last = max((i for i, r in enumerate(history) if r.get("event") == "acknowledged"), default=-1)
+    issues: list[str] = []
+    started: dict[str, int] = {}
+    answers: dict[str, int] = {}
+    for index, record in enumerate(history[last + 1 :], last + 1):
+        event = record.get("event")
+        if event in ("halt", "interrupted", "integrity"):
+            issues.append(f"{event} at line {index + 1}")
+        elif event == "sandbox_start":
+            started[str(record.get("run_id"))] = index
+        elif event == "sandbox_end":
+            run_id = str(record.get("run_id"))
+            started.pop(run_id, None)
+            run = record.get("sandbox") or {}
+            settled = (
+                run.get("stopped") is True
+                and run.get("cleanup_complete") is True
+                and run.get("io_stalled") is False
+            )
+            if not settled:
+                issues.append(f"unsettled sandbox {run_id} ({run.get('status')})")
+        elif event == "answer_start":
+            answers[str(record.get("key"))] = index
+        elif event in ("answer_done", "answer_unscored"):
+            answers.pop(str(record.get("key")), None)
+    issues += [f"sandbox {run_id} without end evidence" for run_id in started]
+    issues += [f"answer {key} not finished" for key in answers]
+    return issues
 
 
 def calibrate(runner: Any, task_ids: Sequence[str] | None = None) -> dict[str, Any]:

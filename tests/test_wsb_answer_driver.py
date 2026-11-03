@@ -323,7 +323,8 @@ def test_a_changed_input_folder_halts_the_series(setup) -> None:
     assert any(r["event"] == "integrity" for r in setup[3].records())
 
 
-def test_an_invalid_guest_result_is_an_infrastructure_outcome(setup) -> None:
+def test_an_invalid_guest_result_is_unscored_not_a_failure(setup) -> None:
+    # counter-check (WSB15-3): 0b4ced5 scored it as a failed answer (passed=False, valid).
     class Broken(GuestLauncher):
         def running(self, handle):
             alive = super().running(handle)
@@ -332,11 +333,29 @@ def test_an_invalid_guest_result_is_an_infrastructure_outcome(setup) -> None:
             return alive
 
     data = _series(setup, Broken())
-    assert not data["halted"]
-    scored = data["results"][0]["scored"]
-    assert scored["passed"] is False
-    assert scored["hidden_tests"]["status"] == "error" and scored["hidden_tests"]["passed"] == 0
-    assert "sandbox: invalid_result" in scored["hidden_tests"]["output"]
+    assert not data["halted"] and data["unscored"] == 2
+    first = data["results"][0]
+    assert first["unscored"] and first["category"] == "infrastructure"
+    assert first["status"] == "invalid_result" and "scored" not in first
+    events = [r["event"] for r in setup[3].records()]
+    assert events.count("answer_unscored") == 2 and "answer_done" not in events
+    # Never retried automatically; only on explicit request.
+    assert _series(setup, GuestLauncher())["results"] == []
+    again = _series(setup, GuestLauncher(), retry_unscored=True)
+    assert len(again["results"]) == 2 and all("scored" in r for r in again["results"])
+
+
+def test_an_output_violation_is_a_boundary_case_for_a_person(setup) -> None:
+    class Flooding(GuestLauncher):
+        def running(self, handle):
+            alive = super().running(handle)
+            if self.staged is not None:
+                (self.staged.output_dir / "extra").mkdir(exist_ok=True)
+            return alive
+
+    data = _series(setup, Flooding())
+    assert data["results"][0]["category"] == "boundary_violation"
+    assert data["results"][0]["status"] == "output_violation"
 
 
 def test_an_interrupt_is_journaled_with_its_stop_evidence(setup) -> None:
@@ -455,3 +474,88 @@ def test_calibration_counts_the_reference_hidden_tests() -> None:
 
     data = wsbdriver.calibrate(TrustedHostRunner(), ["W-E1-slugify"])  # suite code only
     assert data == {"expected_hidden_total": {"W-E1-slugify": 11}, "problems": {}}
+
+
+def test_an_interrupt_blocks_the_next_series_until_acknowledged(setup) -> None:
+    # counter-check (WSB15-2): 0b4ced5 only looked for literal "halt" records.
+    calls = [0]
+
+    def interrupt():
+        calls[0] += 1
+        if calls[0] > 1:
+            raise KeyboardInterrupt
+        return 8000
+
+    with pytest.raises(KeyboardInterrupt):
+        _series(setup, GuestLauncher(), free_mb=interrupt)
+    with pytest.raises(DriverHalt, match="unresolved"):
+        _series(setup, GuestLauncher())
+    data = _series(setup, GuestLauncher(), acknowledge_halt=True)
+    assert len(data["results"]) == 2
+    assert any(r["event"] == "acknowledged" for r in setup[3].records())
+    assert wsbdriver.unresolved(setup[3].records()) == []
+
+
+def test_a_crash_without_end_evidence_is_unresolved() -> None:
+    history = [
+        {"event": "answer_start", "key": "k"},
+        {"event": "sandbox_start", "run_id": "r-1"},
+    ]
+    issues = wsbdriver.unresolved(history)
+    assert "sandbox r-1 without end evidence" in issues and "answer k not finished" in issues
+    stalled = {"stopped": True, "cleanup_complete": True, "io_stalled": True, "status": "x"}
+    history += [{"event": "sandbox_end", "run_id": "r-1", "sandbox": stalled}]
+    assert any("unsettled sandbox r-1" in i for i in wsbdriver.unresolved(history))
+    assert wsbdriver.unresolved([*history, {"event": "acknowledged"}]) == []
+
+
+def test_lost_stop_evidence_halts_before_any_outcome(setup, monkeypatch) -> None:
+    # counter-check (WSB15-4): 0b4ced5 returned "passed" with no sandbox_end on record.
+    journal = setup[3]
+    real_add = journal.add
+
+    def failing_add(event, **facts):
+        if event == "sandbox_end":
+            raise OSError("disk full")
+        real_add(event, **facts)
+
+    monkeypatch.setattr(journal, "add", failing_add)
+    data = _series(setup, GuestLauncher())
+    assert data["halted"] and "stop evidence not recorded" in data["results"][0]["halted"]
+
+
+def test_a_short_journal_write_fails(setup, monkeypatch) -> None:
+    journal = setup[3]
+    monkeypatch.setattr(wsbdriver.os, "write", lambda fd, data: 1)
+    with pytest.raises(WsbError, match="incomplete"):
+        journal.add("probe")
+
+
+def test_a_hard_linked_journal_is_refused_on_replay(setup, tmp_path) -> None:
+    journal = setup[3]
+    journal.add("probe")
+    os.link(journal.path, tmp_path / "alias.jsonl")
+    with pytest.raises(WsbError, match="hard link"):
+        journal.records()
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"schema": True},
+        {"approval": {**APPROVAL, "extra": "x"}},
+        {"approval": {**APPROVAL, "by": "  "}},
+        {"expected_hidden_total": {"R-E1-unknown-dependency": 3}},
+    ],
+)
+def test_manifest_strictness(setup, change) -> None:
+    # counter-check (WSB15-7): 0b4ced5 accepted each of these.
+    with pytest.raises(ManifestError):
+        wsbdriver.load_manifest({**setup[2], **change}, wsbdriver.all_tasks())
+
+
+def test_identifiers_must_match_completely(setup) -> None:
+    manifest = setup[2]
+    manifest["answers"][0]["entry"] = "e1\n"
+    with pytest.raises(ManifestError):
+        wsbdriver.load_manifest(manifest, wsbdriver.all_tasks())

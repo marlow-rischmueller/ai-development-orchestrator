@@ -500,6 +500,7 @@ def cmd_answers(args: argparse.Namespace) -> int:
             launcher=WindowsSandboxLauncher(),
             execute=args.execute,
             acknowledge_halt=args.acknowledge_halt,
+            retry_unscored=args.retry_unscored,
         )
     except (wsbdriver.DriverHalt, wsbdriver.ManifestError, WsbError, OSError, ValueError) as exc:
         print(f"refusing: {type(exc).__name__}: {exc}", file=sys.stderr)
@@ -718,6 +719,9 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--journal", help="run: append-only journal file (outside the pilot root)")
     p.add_argument("--execute", action="store_true", help="run: really start sandboxes")
     p.add_argument("--acknowledge-halt", action="store_true")
+    p.add_argument(
+        "--retry-unscored", action="store_true", help="run: run unscored answers once more"
+    )
     p.set_defaults(func=cmd_answers)
     p = sub.add_parser("evalround", help="blind evaluation round across campaigns")
     p.add_argument("action", choices=("init", "status", "ingest", "collect"))

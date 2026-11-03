@@ -238,9 +238,10 @@ def build_plan(
     tasks, all in profile H, no adaptive stages and no other models.
 
     With ``focused_suite`` the plan is a focused GPU campaign over a separately versioned
-    suite (``suites/<id>``): only the named models and tasks, all in profile A (the common
-    comparison profile, no fallback to B), no adaptive stages. The tasks have their own ids,
-    so the one-shot ledger never confuses them with the 20-task suite.
+    suite (``suites/<id>``): only the named models and tasks, all in the suite's profile
+    (manifest ``profile.id``, default A; worker-v2: W), never another one, no adaptive
+    stages; a suite with ``variants`` freezes each model's wording per task. The tasks have
+    their own ids, so the one-shot ledger never confuses them with the 20-task suite.
     """
     if focused_suite is not None:
         if hybrid_tasks is not None:
@@ -371,8 +372,8 @@ def build_plan(
             adaptive_rules=[
                 "Fokussierte Messung: nur die ausgewählten Modelle und Aufgaben einer getrennt "
                 "versionierten Suite, keine Stufenlogik.",
-                "Alle Aufgaben im gemeinsamen Vergleichsprofil A; ist A für ein Modell nicht "
-                "GPU-geeignet, wird nicht auf B ausgewichen (die Zelle bleibt GPU_NOT_ELIGIBLE).",
+                f"Alle Aufgaben im Profil {focused_profile} der Suite; ist es für ein Modell "
+                "nicht GPU-geeignet, wird nicht ausgewichen (die Zelle bleibt GPU_NOT_ELIGIBLE).",
                 "GPU-Nachweis und Warm-up vor jedem Modell wie in den GPU-Kampagnen; die "
                 "Einmal-Regel gilt über das gemeinsame Ledger.",
             ],

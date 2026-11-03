@@ -515,3 +515,24 @@ def test_the_prepared_oplock_probe_is_opt_in_and_judged_safely() -> None:
     assert outcome(status="completed", **safe) == "oplock_probe_safe"
     assert outcome(status="io_stalled", stopped=True, cleanup_complete=False) == "io_stalled"
     assert outcome(status="host_timeout", **safe) == "host_timeout"
+
+
+def test_an_interrupt_before_the_wait_still_marks_the_inspector(monkeypatch) -> None:
+    # counter-check (WSB15-1): 0b4ced5 left a window between queueing and the try block.
+    inspector = wsb.Inspector(5.0)
+    gate = threading.Event()
+    real_monotonic = time.monotonic
+    calls = [0]
+
+    def interrupting():
+        calls[0] += 1
+        if calls[0] == 1:  # the deadline computed right after the job was queued
+            raise KeyboardInterrupt
+        return real_monotonic()
+
+    monkeypatch.setattr(wsb.time, "monotonic", interrupting)
+    with pytest.raises(KeyboardInterrupt):
+        inspector.call(lambda: gate.wait(60))
+    monkeypatch.setattr(wsb.time, "monotonic", real_monotonic)
+    assert inspector.stalled
+    gate.set()

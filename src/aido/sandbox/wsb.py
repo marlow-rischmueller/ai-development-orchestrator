@@ -1644,9 +1644,9 @@ class Inspector:
             raise InspectionStalled("an earlier output inspection is still blocked")
         box: list[tuple[bool, Any]] = []
         ready = threading.Event()
-        self._jobs.put((call, box, ready))
-        end = time.monotonic() + self.timeout
-        try:
+        try:  # from before the job is queued (WSB15-1): any exit leaves it known or stalled
+            self._jobs.put((call, box, ready))
+            end = time.monotonic() + self.timeout
             while not self._wait(ready, max(0.0, min(self._slice, end - time.monotonic()))):
                 if time.monotonic() >= end:
                     self.stalled = True
