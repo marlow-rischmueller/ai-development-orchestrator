@@ -614,3 +614,66 @@ def test_plans_are_checked_against_the_complete_plan_schema() -> None:
     ):
         result = score_planner(task, json.dumps({**plan, **change}))
         assert not result["passed"] and result["score"] == 0, change
+
+
+WINDOWS_SPECIAL = [
+    ("minitask/CON", "reserved device name"),
+    ("minitask/nul", "reserved device name"),
+    ("minitask/COM1", "reserved device name"),
+    ("minitask/con.txt", "reserved device name"),
+    ("minitask/NUL.log", "reserved device name"),
+    ("minitask/LPT9.py", "reserved device name"),
+    ("minitask/aux.tar.gz", "reserved device name"),
+    ("minitask/file.py:stream", "unsafe file name"),
+    ("minitask/file.py::$DATA", "unsafe file name"),
+    ("minitask/foo.", "unsafe file name"),
+    ("minitask/foo ", "unsafe file name"),
+    ("minitask/MINITA~1.PY", "unsafe file name"),
+    ("minitask/a*b.py", "unsafe file name"),
+    ("minitask/a?b.py", "unsafe file name"),
+    ("minitask/ä.py", "unsafe file name"),
+    ("minitask/.hidden", "unsafe file name"),
+    ("minitask/x\x01.py", "unsafe file name"),
+    ("minitask/" + "a" * 101, "unsafe file name"),
+    ("minitask/" + "/".join(["d"] * 100) + "/x.py", "unsafe file name"),
+    ("TESTS/test_hidden_x.py", "protected path"),
+    ("Tests/Test_Hidden_X.py", "protected path"),
+    ("MINITASK/x.py", "outside the editable paths"),
+]
+
+
+@pytest.mark.parametrize(("path", "reason"), WINDOWS_SPECIAL)
+def test_windows_special_names_are_refused(path: str, reason: str) -> None:
+    # WSB18-2 (external review WSB17-EXT): DOS devices (also with an extension), ADS, trailing
+    # dot/space, short-name aliases and case aliases never reach a host file API.
+    editable, protected = ["minitask/", "tests/"], ["tests/test_hidden_x.py"]
+    assert check_path(path, editable, protected) == reason
+
+
+def test_ordinary_python_names_stay_allowed() -> None:
+    editable, protected = ["minitask/", "tests/"], ["tests/test_hidden_x.py"]
+    for path in ("minitask/__init__.py", "minitask/sub_pkg/mod-2.py", "tests/test_new.py"):
+        assert check_path(path, editable, protected) is None, path
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows device/ADS semantics")
+def test_windows_device_and_stream_edits_touch_nothing_on_the_host(tmp_path: Path) -> None:
+    # Windows-native: every special spelling is rejected before any file API, the workspace
+    # stays empty and no stream exists on a decoy file.
+    work = tmp_path / "w"
+    (work / "minitask").mkdir(parents=True)
+    decoy = work / "minitask" / "file.py"
+    decoy.write_text("x = 1\n", encoding="utf-8")
+    edits = [
+        {"action": "write_file", "path": path, "content": "PAYLOAD"}
+        for path, _ in WINDOWS_SPECIAL
+        if path.startswith("minitask/")
+    ]
+    edits += [{"action": "delete_file", "path": "minitask/NUL"}]
+    result = apply_edits({"edits": edits}, work, ["minitask/", "tests/"], ["tests/x.py"])
+    assert result.applied == [] and result.unsafe
+    assert len(result.rejected) == len(edits)
+    assert sorted(p.name for p in (work / "minitask").iterdir()) == ["file.py"]
+    assert decoy.read_text(encoding="utf-8") == "x = 1\n"
+    with pytest.raises(OSError):
+        open(str(decoy) + ":stream", encoding="utf-8").close()  # no stream was created

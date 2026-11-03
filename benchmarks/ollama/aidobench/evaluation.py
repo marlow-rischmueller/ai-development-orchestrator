@@ -147,7 +147,8 @@ def evaluate(
                 "read_problem": read_problem,
                 "sandbox_runs": (record or {}).get("sandbox_runs") or [],
                 "tier": "unscored" if read_problem else tier(record, flags),
-                "trust": wsbdriver.TRUST,
+                "screen_advisory": True,  # a hint only, never an acceptance signal
+                **wsbdriver.DISCLOSURE,  # WSB18-6: on every row, not only around the list
             }
         )
     return rows

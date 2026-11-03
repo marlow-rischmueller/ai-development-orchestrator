@@ -41,8 +41,20 @@ WORKER_SCHEMA: dict[str, Any] = {
 }
 MAX_FILE_CHARS = 200_000
 # Rejections that mean the answer tried to leave its permitted area (not just a sloppy path).
-UNSAFE = frozenset({"absolute path", "parent reference", "resolves outside", "protected path"})
+UNSAFE = frozenset(
+    {
+        "absolute path",
+        "parent reference",
+        "resolves outside",
+        "protected path",
+        "unsafe file name",
+        "reserved device name",
+    }
+)
 _DRIVE = re.compile(r"^[A-Za-z]:")
+MAX_PATH_CHARS = 200
+_SAFE_PART = re.compile(r"[A-Za-z0-9_][A-Za-z0-9._-]{0,99}")
+_DEVICE = re.compile(r"CON|PRN|AUX|NUL|COM[0-9]|LPT[0-9]|CONIN\$|CONOUT\$|CLOCK\$", re.I)
 
 
 @dataclass
@@ -66,10 +78,26 @@ def check_path(path: Any, editable: list[str], protected: list[str]) -> str | No
         return "parent reference"
     if any(part in (".", "") for part in parts):
         return "path not normalized"
-    if any(path == p or path.startswith(p) for p in protected):
+    # WSB18-2: untrusted names reach host file APIs before any sandbox. Only a strict ASCII
+    # whitelist per component: no ":" (alternate data streams), no "~" (8.3 short-name
+    # aliases), no trailing dot/space, no DOS device name (also with an extension).
+    if len(path) > MAX_PATH_CHARS:
+        return "unsafe file name"
+    for part in parts:
+        if not _SAFE_PART.fullmatch(part) or part.endswith("."):
+            return "unsafe file name"
+        if _DEVICE.fullmatch(part.split(".")[0]):
+            return "reserved device name"
+    # Case-insensitive like NTFS: "TESTS/x" must not slip past a protected "tests/" (WSB18-2).
+    low = path.casefold()
+    if any(low == p.casefold() or low.startswith(p.casefold()) for p in protected):
         return "protected path"
-    if not any(path == e or (e.endswith("/") and path.startswith(e)) for e in editable):
+    if not any(
+        low == e.casefold() or (e.endswith("/") and low.startswith(e.casefold())) for e in editable
+    ):
         return "outside the editable paths"
+    if not any(path == e or (e.endswith("/") and path.startswith(e)) for e in editable):
+        return "outside the editable paths"  # exact spelling of the permitted prefix
     return None
 
 

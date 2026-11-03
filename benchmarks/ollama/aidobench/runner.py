@@ -480,6 +480,19 @@ def cmd_answers(args: argparse.Namespace) -> int:
             handle.write(_dump(data))
         print(_dump(data))
         return 0
+    if args.action == "release":  # WSB18-1: the block to approve; reads files and git only
+        if not args.root:
+            print("release needs --root (pilot root, for the guest tools digest)", file=sys.stderr)
+            return 2
+        try:
+            identity = wsbdriver.release_identity()
+            _root, tools = wsbdriver.preflight_tools(Path(args.root))
+        except (wsbdriver.DriverHalt, WsbError, OSError) as exc:
+            print(f"refusing: {type(exc).__name__}: {exc}", file=sys.stderr)
+            return 2
+        block = {k: identity[k] for k in ("git_sha", "digest", "python")}
+        print(_dump({"release": {**block, "tools_digest": tools}, "files": identity["files"]}))
+        return 0
     if args.action == "summary":  # journal (+ plans) -> pass rates; reads files only
         if not args.journal:
             print("summary needs --journal (and optionally --plans)", file=sys.stderr)
@@ -752,7 +765,7 @@ def main(argv: list[str] | None = None) -> int:
     p = sub.add_parser("answers", help="stored worker answers in Windows Sandbox (approval only)")
     p.add_argument(
         "action",
-        choices=("plan", "run", "calibrate", "reference-manifest", "export", "summary"),
+        choices=("plan", "run", "calibrate", "reference-manifest", "export", "summary", "release"),
     )
     p.add_argument("--plans", help="summary: comma-separated campaign plan.json files")
     p.add_argument("--config", help="export: aidobench.local.json (results root)")

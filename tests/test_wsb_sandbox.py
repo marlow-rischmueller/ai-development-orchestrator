@@ -1813,3 +1813,35 @@ def test_a_failing_result_hook_does_not_change_a_normal_result(root, project) ->
     run = _run(_staged(root, project), FakeLauncher(_finish(GOOD)), on_result=hook)
     assert run.status == "completed" and run.stopped
     assert "result hook failed: RuntimeError" in run.events
+
+
+def test_a_host_volume_below_its_free_floor_stops_the_run(root, project, monkeypatch) -> None:
+    # WSB18-3: polled guard of the host volume (soft, not a quota) - the run is stopped and
+    # verified, nothing is read.
+    monkeypatch.setattr(wsb, "_host_free", lambda path: 1024)
+    launcher = FakeLauncher()
+    run = _run(_staged(root, project), launcher)
+    assert run.status == "output_violation" and "free-space floor" in run.problem
+    assert run.stopped and run.cleanup_complete is True and run.guest is None
+
+
+@pytest.mark.parametrize("check", [lambda: "input changed", lambda: 1 / 0])
+def test_pre_read_integrity_runs_before_the_result_is_opened(root, project, monkeypatch, check):
+    # WSB18-5: after a verified stop and a passing audit, a failed integrity check ends the
+    # run as integrity_failed - the result file is never opened, nothing of the guest is used.
+    def never(self, *args, **kwargs):
+        raise AssertionError("result read before the integrity check")
+
+    monkeypatch.setattr(wsb.OutputWatch, "read_result", never)
+    launcher = FakeLauncher(_finish(GOOD))
+    run = _run(_staged(root, project), launcher, pre_read=check)
+    assert run.status == "integrity_failed" and run.guest is None
+    assert run.stopped and run.cleanup_complete is True
+    assert not wsb_pilot.settled(run) or run.status != "completed"
+
+
+def test_a_passing_pre_read_check_lets_the_result_be_read(root, project) -> None:
+    calls: list[int] = []
+    launcher = FakeLauncher(_finish(GOOD))
+    run = _run(_staged(root, project), launcher, pre_read=lambda: calls.append(1) or "")
+    assert run.status == "completed" and calls == [1]

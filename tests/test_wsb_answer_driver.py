@@ -35,6 +35,9 @@ pytestmark = pytest.mark.skipif(os.name != "nt", reason="Windows Sandbox is Wind
 TASK = "W-E1-slugify"
 OK_MARKER = "# SYNTHETIC-PASS"
 APPROVAL = {"by": "test", "date": "2026-11-03", "scope": "synthetic fixtures only"}
+# A fixed release identity for the synthetic series; the real check is tested on its own.
+IDENTITY = {"git_sha": "a" * 40, "digest": "b" * 64, "files": 1, "python": "3.13.0"}
+RELEASE = {k: IDENTITY[k] for k in ("git_sha", "digest", "python")}
 
 
 def _answer(marker: str = OK_MARKER) -> bytes:
@@ -82,6 +85,7 @@ def setup(root: Path, tmp_path: Path):
         "schema": 1,
         "approval": APPROVAL,
         "expected_hidden_total": {TASK: 3},  # the fake guest reports 3 tests
+        "release": {**RELEASE, "tools_digest": digest},  # WSB18-1 (identity faked below)
         "answers": [_ref("a1.md", good, "e1"), _ref("a2.md", bad, "e2", "other-model:2b")],
     }
     journal = wsbdriver.Journal(tmp_path / "journal.jsonl")
@@ -142,6 +146,7 @@ def _series(setup, launcher, **kwargs):
         free_mb=kwargs.pop("free_mb", lambda: 8000),
         disk_free=kwargs.pop("disk_free", lambda _: 100 * 1024**3),
         stamp="20261103-000000",
+        release=kwargs.pop("release", lambda: IDENTITY),
         **kwargs,
     )
 
@@ -421,6 +426,7 @@ def test_a_stalled_inspection_halts_the_series(setup, monkeypatch) -> None:
             free_mb=lambda: 8000,
             disk_free=lambda _: 100 * 1024**3,
             stamp="20261103-000001",
+            release=lambda: IDENTITY,
         )
     finally:
         release.set()
@@ -643,3 +649,99 @@ def test_execution_needs_a_reference_count_for_every_task(setup) -> None:
     with pytest.raises(DriverHalt, match="expected_hidden_total"):
         _series(setup, launcher, manifest=manifest)
     assert launcher.staged is None and setup[3].records() == []
+
+
+# --- WSB18 (external review WSB17-EXT) -----------------------------------------------------
+
+
+def test_execution_needs_an_approved_release_block(setup) -> None:
+    # WSB18-1: no release identity in the manifest = nothing is admitted.
+    manifest = {k: v for k, v in setup[2].items() if k != "release"}
+    launcher = GuestLauncher()
+    with pytest.raises(wsbdriver.ReleaseError, match="approved release"):
+        _series(setup, launcher, manifest=manifest)
+    assert launcher.staged is None and setup[3].records() == []
+
+
+@pytest.mark.parametrize("key", ["git_sha", "digest", "python"])
+def test_a_different_running_release_is_refused_before_anything(setup, key) -> None:
+    # WSB18-1: a modified tree / other commit / other interpreter never runs an answer.
+    other = {
+        **IDENTITY,
+        key: ("c" * 40 if key == "git_sha" else "d" * 64 if key == "digest" else "3.12.0"),
+    }
+    launcher = GuestLauncher()
+    with pytest.raises(wsbdriver.ReleaseError, match=key):
+        _series(setup, launcher, release=lambda: other)
+    assert launcher.staged is None and setup[3].records() == []
+
+
+def test_an_unknown_provenance_is_refused(setup) -> None:
+    def unknown():
+        raise wsbdriver.ReleaseError("git is not available: provenance unknown")
+
+    launcher = GuestLauncher()
+    with pytest.raises(wsbdriver.ReleaseError, match="provenance"):
+        _series(setup, launcher, release=unknown)
+    assert launcher.staged is None and setup[3].records() == []
+
+
+def test_guest_tools_must_match_the_approved_release(setup) -> None:
+    root, answers, manifest, journal = setup
+    changed = {**manifest, "release": {**manifest["release"], "tools_digest": "e" * 64}}
+    launcher = GuestLauncher()
+    with pytest.raises(wsbdriver.ReleaseError, match="tools"):
+        _series(setup, launcher, manifest=changed)
+    assert launcher.staged is None and journal.records() == []
+
+
+@pytest.mark.parametrize(
+    "release",
+    [
+        {"git_sha": "a" * 40, "digest": "b" * 64, "python": "3.13.0"},  # key missing
+        {"git_sha": "A" * 40, "digest": "b" * 64, "python": "3", "tools_digest": "c" * 64},
+        {"git_sha": "a" * 40, "digest": "short", "python": "3", "tools_digest": "c" * 64},
+        "a" * 40,
+    ],
+)
+def test_a_malformed_release_block_is_refused(setup, release) -> None:
+    with pytest.raises(ManifestError, match="release"):
+        wsbdriver.load_manifest({**setup[2], "release": release}, wsbdriver.all_tasks())
+
+
+def test_the_series_start_records_the_release(setup) -> None:
+    _series(setup, GuestLauncher())
+    start = next(r for r in setup[3].records() if r["event"] == "series_start")
+    assert start["release"] == IDENTITY
+
+
+def test_a_changed_input_is_caught_before_the_result_is_even_opened(setup, monkeypatch) -> None:
+    # WSB18-5: the integrity check runs after the verified stop and *before* read_result.
+    def never(self, *args, **kwargs):
+        raise AssertionError("result read before the integrity check")
+
+    monkeypatch.setattr(wsb.OutputWatch, "read_result", never)
+    data = _series(setup, GuestLauncher(tamper=True))
+    assert data["halted"] and "input changed" in data["results"][0]["halted"]
+    ends = [r for r in setup[3].records() if r["event"] == "sandbox_end"]
+    assert ends[-1]["sandbox"]["status"] == "integrity_failed"
+    assert ends[-1]["sandbox"]["guest"] is None and ends[-1]["sandbox"]["stopped"] is True
+    assert any(r["event"] == "integrity" for r in setup[3].records())
+
+
+def test_every_answer_level_record_carries_the_full_disclosure(setup) -> None:
+    # WSB18-6: done and unscored records and results, not only the envelope.
+    class Broken(GuestLauncher):
+        def running(self, handle):
+            alive = super().running(handle)
+            if self.staged is not None and self.staged.run_id.endswith("02-1"):
+                (self.staged.output_dir / "result.json").write_text("{}", "utf-8")
+            return alive
+
+    data = _series(setup, Broken())
+    records = [r for r in setup[3].records() if r["event"] in ("answer_done", "answer_unscored")]
+    assert {r["event"] for r in records} == {"answer_done", "answer_unscored"}
+    for item in [*records, *data["results"]]:
+        assert item["trust"] == "guest_reported" and item["provisional"] is True
+        assert item["accepted"] is False and "forged-valid" in item["limitation"]
+        assert item["host_output_bound"].startswith("soft")

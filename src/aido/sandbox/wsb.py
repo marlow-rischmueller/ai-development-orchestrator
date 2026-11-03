@@ -43,6 +43,7 @@ import json
 import os
 import queue
 import re
+import shutil
 import stat
 import struct
 import subprocess
@@ -97,7 +98,13 @@ class WsbSettings:
     test_timeout: float = 300.0  # pytest inside the guest
     stop_timeout: float = 90.0
     poll_interval: float = 2.0
+    # WSB18-3: a *detection threshold* checked at every poll and in the final audit - NOT a
+    # quota. The guest-writable host folder can grow beyond it between two looks (or while an
+    # inspection is stalled); the worst case is bounded only by the free space of the host
+    # volume. ``host_free_floor_bytes`` stops the run when the volume falls below it - also a
+    # polled, soft guard. A hard bound needs another transport or a size-limited volume.
     output_limit_bytes: int = 16 * 1024 * 1024
+    host_free_floor_bytes: int = 10 * 1024**3
     output_file_limit: int = 20  # top-level regular files only; no folders allowed
     result_limit_bytes: int = 256 * 1024
     stage_limit_bytes: int = 64 * 1024 * 1024
@@ -1784,21 +1791,44 @@ def default_lock_path() -> Path:
     return Path(os.environ.get("LOCALAPPDATA") or Path.home()) / "AIDO" / "wsb-exclusive.lock"
 
 
+GLOBAL_MUTEX = "Global" + chr(92) + "AIDO-WSB-Exclusive-v1"
+_ERROR_ALREADY_EXISTS = 183
+
+
 class ExclusiveLock:
-    """Machine-wide lock of cooperating AIDO sandbox processes (pilot and answer driver,
-    WSB17-1): held for the whole series - journal admission and every sandbox lifecycle -
-    so two cooperating processes never start sandboxes side by side or share a journal.
+    """Exclusivity of cooperating AIDO sandbox processes (pilot and answer driver), held for
+    the whole series - journal admission and every sandbox lifecycle.
 
-    An OS byte-range lock on an open handle: it ends with the handle or the process, so the
-    file is never a stale lock and is never deleted. It cannot stop a sandbox someone opens
-    by hand; those are caught (best effort, not atomically) by the empty-snapshot checks
-    right before ``wsb start`` (``run_staged`` and ``WindowsSandboxLauncher.start``)."""
+    Two layers (WSB17-1, WSB18-4):
 
-    def __init__(self, path: Path | None = None) -> None:
+    * a **machine-wide named mutex** in the ``Global`` kernel namespace (Windows): one object
+      for every account and session. It must be *created* by us; if it already exists (held by
+      a process of any account) or cannot be opened (another account's object, access denied),
+      the lock is refused - fail closed. It dies with the last handle, so it is never stale;
+    * an OS byte-range lock on a file in the profile (journal admission of the same account,
+      and the only layer on other platforms). The file is never deleted.
+
+    Neither layer can stop a sandbox someone opens by hand or a non-cooperating launcher;
+    those are caught only best effort (not atomically) by the empty-snapshot checks right
+    before ``wsb start`` (``run_staged`` and ``WindowsSandboxLauncher.start``)."""
+
+    def __init__(self, path: Path | None = None, mutex_name: str | None = GLOBAL_MUTEX) -> None:
         self.path = path or default_lock_path()
+        self.mutex_name = mutex_name if os.name == "nt" else None
         self._fd: int | None = None
+        self._mutex: int | None = None
 
     def __enter__(self) -> ExclusiveLock:
+        if self.mutex_name is not None:
+            self._mutex = _create_global_mutex(self.mutex_name)
+        try:
+            self._fd = self._file_lock()
+        except BaseException:
+            self._release_mutex()
+            raise
+        return self
+
+    def _file_lock(self) -> int:
         self.path.parent.mkdir(parents=True, exist_ok=True)
         fd = os.open(self.path, os.O_RDWR | os.O_CREAT | getattr(os, "O_BINARY", 0), 0o600)
         try:
@@ -1815,23 +1845,52 @@ class ExclusiveLock:
             raise WsbError(
                 f"another AIDO sandbox pilot/driver holds {self.path}; nothing started"
             ) from exc
-        self._fd = fd
-        return self
+        return fd
+
+    def _release_mutex(self) -> None:
+        handle, self._mutex = self._mutex, None
+        if handle is None:
+            return
+        import ctypes
+
+        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        kernel32.ReleaseMutex(ctypes.c_void_p(handle))
+        kernel32.CloseHandle(ctypes.c_void_p(handle))
 
     def __exit__(self, *exc: object) -> None:
         fd, self._fd = self._fd, None
-        if fd is None:
-            return
         try:
-            if os.name == "nt":
-                import msvcrt
+            if fd is not None:
+                try:
+                    if os.name == "nt":
+                        import msvcrt
 
-                os.lseek(fd, 0, os.SEEK_SET)
-                msvcrt.locking(fd, msvcrt.LK_UNLCK, 1)
-        except OSError:
-            pass  # closing the handle releases the lock in any case
+                        os.lseek(fd, 0, os.SEEK_SET)
+                        msvcrt.locking(fd, msvcrt.LK_UNLCK, 1)
+                except OSError:
+                    pass  # closing the handle releases the lock in any case
+                finally:
+                    os.close(fd)
         finally:
-            os.close(fd)
+            self._release_mutex()
+
+
+def _create_global_mutex(name: str) -> int:
+    """Create (and own) the named mutex, or raise ``WsbError`` - never wait, never share."""
+    import ctypes
+    from ctypes import wintypes
+
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel32.CreateMutexW.restype = wintypes.HANDLE
+    kernel32.CreateMutexW.argtypes = [ctypes.c_void_p, wintypes.BOOL, wintypes.LPCWSTR]
+    handle = kernel32.CreateMutexW(None, True, name)
+    error = ctypes.get_last_error()
+    if not handle:  # e.g. 5 = another account's object: someone else holds it
+        raise WsbError(f"machine-wide sandbox lock {name} unavailable ({error}); nothing started")
+    if error == _ERROR_ALREADY_EXISTS:  # a handle exists elsewhere: we do not own it
+        kernel32.CloseHandle(ctypes.c_void_p(handle))
+        raise WsbError(f"another AIDO sandbox process holds {name}; nothing started")
+    return int(handle)
 
 
 class GuestProcess(Protocol):
@@ -1995,7 +2054,8 @@ RECONCILE_QUIET = 20.0  # seconds without any of our ids before "stopped" is bel
 class SandboxRun:
     run_id: str
     status: str  # completed, host_timeout, output_violation, invalid_result, launch_error,
-    #             busy, unavailable, cancelled, stop_failed, refused, io_stalled;
+    #             busy, unavailable, cancelled, stop_failed, refused, io_stalled,
+    #             integrity_failed (WSB18-5: input/tools changed, nothing read);
     #             incomplete = marker seen, not yet audited/read (never a final state)
     guest: dict | None = None
     problem: str = ""
@@ -2017,6 +2077,14 @@ class SandboxRun:
     client_state: str = "not_launched"
     # WSB13-2: a call on the output did not return in time; nothing was read, stop the series.
     io_stalled: bool = False
+
+
+def _host_free(path: Path) -> int:
+    """Free bytes of the host volume of a host-only folder; 0 (stop) if unknown."""
+    try:
+        return int(shutil.disk_usage(path).free)
+    except (OSError, ValueError):
+        return 0
 
 
 def _free_mb() -> int | None:
@@ -2172,15 +2240,20 @@ def run_staged(
     cancelled: Callable[[], bool] = lambda: False,
     free_mb: Callable[[], int | None] = _free_mb,
     on_result: Callable[[SandboxRun], None] | None = None,
+    pre_read: Callable[[], str] | None = None,
 ) -> SandboxRun:
     """Start, watch, always stop what we started, then read the result as untrusted data.
+
+    ``pre_read`` (WSB18-5) runs after the verified stop, the ended client and the passing
+    final output audit, *before* the result file is opened: a non-empty answer (e.g. changed
+    input or tools) ends the run as ``integrity_failed`` and nothing of the guest is read.
 
     ``on_result`` (evidence, WSB9-3) receives the final ``SandboxRun`` exactly once - also
     when an interrupt is re-raised after the cleanup, where no return value exists. It runs
     after the cleanup, can change nothing about it and never replaces the interrupt."""
     run = SandboxRun(staged.run_id, "launch_error")
     try:
-        _run_staged(staged, run, launcher, settings, clock, sleep, cancelled, free_mb)
+        _run_staged(staged, run, launcher, settings, clock, sleep, cancelled, free_mb, pre_read)
     except BaseException as exc:
         if run.status == "incomplete":  # WSB14-2: never reported as a finished run
             run.status = "cancelled" if not isinstance(exc, Exception) else "launch_error"
@@ -2216,6 +2289,7 @@ def _run_staged(
     sleep: Callable[[float], None],
     cancelled: Callable[[], bool],
     free_mb: Callable[[], int | None],
+    pre_read: Callable[[], str] | None = None,
 ) -> SandboxRun:
     if not launcher.available():
         run.status, run.problem = "unavailable", "wsb.exe (Windows Sandbox) is not installed"
@@ -2270,6 +2344,7 @@ def _run_staged(
             before,
             watch,
             inspector,
+            pre_read,
         )
     finally:
         if inspector.stalled:  # every path, also an interrupt, before on_result (WSB14-1)
@@ -2290,6 +2365,7 @@ def _supervise(
     before: set[str],
     watch: OutputWatch,
     inspector: Inspector,
+    pre_read: Callable[[], str] | None = None,
 ) -> SandboxRun:
     """Start, watch through ``watch`` (output entries are only opened relative to the held
     folder, as themselves, for metadata while the guest may run - nothing is followed),
@@ -2319,6 +2395,9 @@ def _supervise(
             run.status, run.problem = "output_violation", state.violation
         elif state.bytes > settings.output_limit_bytes:
             run.status, run.problem = "output_violation", f"{state.bytes} bytes"
+        elif (free := _host_free(staged.run_dir)) < settings.host_free_floor_bytes:
+            run.status = "output_violation"  # WSB18-3: polled guard of the host volume
+            run.problem = f"host volume below its free-space floor ({free} bytes free)"
         elif clock() >= deadline:  # before the marker counts (WSB13-2)
             run.status, run.problem = "host_timeout", "no result before the host deadline"
         elif state.done:  # same look as the link check; the marker's content is never read
@@ -2433,6 +2512,14 @@ def _supervise(
             run.status = "output_violation"
             run.problem = final.violation or "completion marker gone after the stop"
             return run
+        if pre_read is not None:  # WSB18-5: integrity before the result is even opened
+            try:
+                broken = pre_read()
+            except Exception as exc:  # noqa: BLE001 - a failing check is a failed check
+                broken = f"integrity check failed: {type(exc).__name__}"
+            if broken:
+                run.status, run.problem = "integrity_failed", f"{broken}"[:400]
+                return run
         try:
             guest, problem = inspector.call(
                 lambda: watch.read_result(staged.run_id, settings.result_limit_bytes)

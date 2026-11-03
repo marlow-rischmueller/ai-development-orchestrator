@@ -31,10 +31,12 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import platform
 import re
 import secrets
 import shutil
 import subprocess
+import sys
 import threading
 import time
 from collections.abc import Callable, Sequence
@@ -77,6 +79,8 @@ DISCLOSURE = {
         "forge a valid-looking report (forged-valid); the hidden-test count check is a "
         "plausibility check for claimed passes only, not proof. Never an acceptance of code."
     ),
+    # WSB18-3: stated with every result - the output limit is detected, not enforced.
+    "host_output_bound": "soft: polled threshold and free-space floor, not a quota",
 }
 CODE_FILES = (
     Path(wsb.__file__),
@@ -136,8 +140,18 @@ def load_manifest(data: Any, tasks: dict[str, Task]) -> tuple[dict | None, list[
         raise ManifestError("manifest schema must be 1")
     if data["schema"] != SCHEMA:
         raise ManifestError("manifest schema must be 1")
-    if not set(data) <= {"schema", "approval", "answers", "expected_hidden_total"}:
+    if not set(data) <= {"schema", "approval", "answers", "expected_hidden_total", "release"}:
         raise ManifestError("unknown manifest field")
+    release = data.get("release")
+    if release is not None and not (
+        isinstance(release, dict)
+        and set(release) == RELEASE_KEYS
+        and all(isinstance(release[k], str) for k in RELEASE_KEYS)
+        and re.fullmatch(r"[0-9a-f]{40}", release["git_sha"])
+        and SHA256.fullmatch(release["digest"])
+        and SHA256.fullmatch(release["tools_digest"])
+    ):
+        raise ManifestError("release must have git_sha (40 hex), digest, tools_digest, python")
     expected = data.get("expected_hidden_total", {})
     if not isinstance(expected, dict) or not all(
         k in tasks and tasks[k].role == "worker" and type(v) is int and v > 0
@@ -243,6 +257,102 @@ def git_head() -> str:
         return "unknown"
     head = done.stdout.strip()
     return head if done.returncode == 0 and re.fullmatch(r"[0-9a-f]{40}", head) else "unknown"
+
+
+# --- release binding (WSB18-1) ------------------------------------------------------------
+
+RELEASE_SCOPE = ("src", "benchmarks/ollama", "pyproject.toml")
+RELEASE_KEYS = {"git_sha", "digest", "python", "tools_digest"}
+_IGNORED_OK = ("__pycache__/", ".pytest_cache/")
+
+
+class ReleaseError(DriverHalt):
+    """The running code is not exactly the approved, clean release (WSB18-1)."""
+
+
+def repo_root() -> Path:
+    return Path(__file__).resolve().parents[3]
+
+
+def check_loaded_modules(root: Path) -> None:
+    """Every loaded ``aido``/``aidobench`` module comes from ``root`` (no stray copy, e.g. an
+    editable install of another worktree shadowing the reviewed one)."""
+    root = root.resolve()
+    for name, module in list(sys.modules.items()):
+        if name.split(".")[0] not in ("aido", "aidobench"):
+            continue
+        origin = getattr(module, "__file__", None)
+        if origin is None:  # namespace package: nothing executes from it
+            continue
+        if root not in Path(origin).resolve().parents:
+            raise ReleaseError(f"module {name} is loaded from outside the release tree")
+
+
+def _git(git: str, root: Path, *args: str) -> bytes:
+    try:
+        done = subprocess.run(  # noqa: S603 - fixed argv, no shell
+            [git, "-C", str(root), *args], capture_output=True, timeout=60, check=False
+        )
+    except (OSError, subprocess.SubprocessError) as exc:
+        raise ReleaseError(f"git failed: {type(exc).__name__}") from exc
+    if done.returncode != 0:
+        raise ReleaseError(f"git {args[0]} failed ({done.returncode})")
+    return done.stdout
+
+
+def release_identity(
+    root: Path | None = None, *, git: str | None = "", check_modules: bool = True
+) -> dict[str, Any]:
+    """Identity of the running code, fail closed: exact commit, **clean** scope (no change, no
+    untracked file, no ignored file except caches) and a digest over the bytes of every
+    tracked file in ``RELEASE_SCOPE`` - all driver/sandbox/guest code, suites, tasks,
+    hidden tests and fixtures. Raises ``ReleaseError`` on any doubt (no git = no release)."""
+    root = (root or repo_root()).resolve()
+    if check_modules:
+        check_loaded_modules(root)
+    git = shutil.which("git") if git == "" else git
+    if not git:
+        raise ReleaseError("git is not available: provenance unknown")
+    sha = _git(git, root, "rev-parse", "HEAD").decode("ascii", "replace").strip()
+    if not re.fullmatch(r"[0-9a-f]{40}", sha):
+        raise ReleaseError("HEAD is not a commit")
+    status = _git(
+        git,
+        root,
+        "status",
+        "--porcelain=v1",
+        "-z",
+        "--untracked-files=all",
+        "--ignored=matching",
+        "--",
+        *RELEASE_SCOPE,
+    )
+    for entry in filter(None, status.decode("utf-8", "replace").split("\0")):
+        if entry.startswith("!! ") and any(part in entry for part in _IGNORED_OK):
+            continue
+        raise ReleaseError(f"release scope is not clean: {entry[:120]!r}")
+    files = sorted(
+        filter(None, _git(git, root, "ls-files", "-z", "--", *RELEASE_SCOPE).decode().split("\0"))
+    )
+    digest = hashlib.sha256()
+    for rel in files:
+        digest.update(rel.encode() + b"\0")
+        digest.update(hashlib.sha256((root / rel).read_bytes()).digest())
+    return {
+        "git_sha": sha,
+        "digest": digest.hexdigest(),
+        "files": len(files),
+        "python": platform.python_version(),
+    }
+
+
+def check_release(approved: Any, identity: dict[str, Any]) -> None:
+    """The approved release block must match the running identity exactly."""
+    if not isinstance(approved, dict):
+        raise ReleaseError("execution needs an approved release block in the manifest")
+    for key in ("git_sha", "digest", "python"):
+        if approved.get(key) != identity.get(key):
+            raise ReleaseError(f"release {key} differs from the approved one")
 
 
 class Journal:
@@ -380,6 +490,14 @@ class WsbTestRunner:
                 evidence_failed.append(type(exc).__name__)
                 raise
 
+        def integrity() -> str:  # WSB18-5: after the verified stop, before the result is read
+            problems = []
+            if wsb_pilot.tree_digest(staged.input_dir) != input_digest:
+                problems.append("input changed")
+            if wsb_pilot.tree_digest(self.root / "tools") != self.tools_digest:
+                problems.append("tools changed")
+            return ", ".join(problems)
+
         run = run_staged(
             staged,
             launcher=self.launcher,
@@ -389,9 +507,13 @@ class WsbTestRunner:
             cancelled=cancel.is_set,
             free_mb=self.free_mb,
             on_result=evidence,
+            pre_read=integrity,
         )
         if evidence_failed:  # no durable stop evidence: nothing may follow (WSB15-4)
             raise self._halt(f"{run_id}: stop evidence not recorded ({evidence_failed[0]})")
+        if run.status == "integrity_failed":  # nothing of the guest was read (WSB18-5)
+            self.journal.add("integrity", run_id=run_id, problems=[run.problem])
+            raise self._halt(f"{run_id}: {run.problem}")
         if not wsb_pilot.settled(run):
             raise self._halt(f"{run_id}: {run.status}: {run.problem}"[:400])
         problems = []
@@ -420,6 +542,19 @@ class WsbTestRunner:
         )
 
 
+def preflight_tools(root: Path) -> tuple[Path, str]:
+    """Checked pilot root and the guest tools digest, which must equal its manifest."""
+    root = wsb.check_pilot_root(root, forbidden=[wsb_pilot.REPO])
+    manifest_path = root / "tools-manifest.json"
+    check_chain(manifest_path)
+    with os.fdopen(open_regular_nofollow(manifest_path), "rb") as handle:
+        manifest = json.loads(handle.read().decode("utf-8"))
+    digest = wsb_pilot.tree_digest(root / "tools")
+    if digest != manifest.get("digest"):
+        raise DriverHalt("tool folder differs from its manifest")
+    return root, digest
+
+
 def preflight(
     root: Path,
     launcher: Launcher,
@@ -429,14 +564,7 @@ def preflight(
 ) -> tuple[Path, str]:
     """Before any start: pilot root, tools digest = manifest, wsb.exe, no sandbox running,
     enough RAM and disk. Returns (checked root, tools digest); raises DriverHalt."""
-    root = wsb.check_pilot_root(root, forbidden=[wsb_pilot.REPO])
-    manifest_path = root / "tools-manifest.json"
-    check_chain(manifest_path)
-    with os.fdopen(open_regular_nofollow(manifest_path), "rb") as handle:
-        manifest = json.loads(handle.read().decode("utf-8"))
-    digest = wsb_pilot.tree_digest(root / "tools")
-    if digest != manifest.get("digest"):
-        raise DriverHalt("tool folder differs from its manifest")
+    root, digest = preflight_tools(root)
     if not launcher.available():
         raise DriverHalt("wsb.exe is not available")
     if launcher.any_running():
@@ -489,6 +617,7 @@ def run_series(
     disk_free: Callable[[str], int] = lambda p: shutil.disk_usage(p).free,
     stamp: str | None = None,
     lock_path: Path | None = None,
+    release: Callable[[], dict[str, Any]] = release_identity,
 ) -> dict[str, Any]:
     """Score every not-yet-recorded answer, one after the other; stop at the first halt."""
     tasks = all_tasks()
@@ -501,6 +630,9 @@ def run_series(
     missing = sorted({ref.task_id for ref in refs} - set(expected))
     if missing:
         raise DriverHalt(f"execution needs expected_hidden_total for every task: {missing[:5]}")
+    # WSB18-1: the exact approved, clean release - before the lock, the journal or a sandbox.
+    identity = release()
+    check_release(manifest.get("release"), identity)
     # WSB17-1: journal admission and every sandbox of the series under one machine-wide
     # lock of cooperating processes (pilot and driver).
     with wsb.ExclusiveLock(lock_path):
@@ -514,6 +646,8 @@ def run_series(
         finished = {"answer_done"} | (set() if retry_unscored else {"answer_unscored"})
         done = {r["key"] for r in history if r.get("event") in finished}
         root, tools_digest = preflight(root, launcher, free_mb=free_mb, disk_free=disk_free)
+        if tools_digest != manifest["release"]["tools_digest"]:
+            raise ReleaseError("guest tools differ from the approved release")
         if open_issues:
             journal.add("acknowledged", issues=open_issues)
         # Run ids never collide with an earlier invocation (a run folder is never reused).
@@ -523,7 +657,9 @@ def run_series(
             "git_head": git_head(),
             "tools_digest": tools_digest,
         }
-        journal.add("series_start", approval=approval, answers=len(refs), **session)
+        journal.add(
+            "series_start", approval=approval, answers=len(refs), release=identity, **session
+        )
         results = []
         for number, ref in enumerate(refs, 1):
             if ref.key in done:
@@ -547,6 +683,7 @@ def run_series(
                 scored = score_worker(tasks[ref.task_id], text, runner=runner)
             except Unscored as exc:
                 unscored = {
+                    **DISCLOSURE,  # WSB18-6: every answer-level record carries it
                     "key": ref.key,
                     "category": exc.category,
                     "status": exc.status,
@@ -583,9 +720,7 @@ def run_series(
                 "key": ref.key,
                 "plausible": plausible,
                 "valid": not (claimed_pass and plausible is False),
-                "trust": TRUST,
-                "provisional": True,
-                "accepted": False,  # never an acceptance of the code
+                **DISCLOSURE,  # never an acceptance of the code (WSB18-6: incl. limitation)
                 "sandbox_runs": [r["run_id"] for r in runner.runs],
                 "scored": scored,
             }
