@@ -92,3 +92,7 @@ Vorbedingung in `run_series` und den CLI-Export).
 **Ergebnis: keine Modellantwort ausgeführt.** Ausführung erst nach freigebendem Ergebnis
 (`REVIEW_RESULT_WSB17-EXT.md` ohne offene kritische/hohe/mittlere Befunde) bzw. nach einer
 erneuten Codex-Runde ab 04.11.2026 17:56.
+
+## 7. Externes Paket WSB17-EXT
+
+`C:\Users\Darts\Projects\AIDO-Reviews\WSB17-EXT_20261103\AIDO_review_WSB17-EXT_49d399f.zip`, sha256 `ae6dda108b775ef4f28214a18426358485883af4dea8d71920a5b9b949c6f207`, REVIEWED_SHA `49d399f` (Code `c8190be`), 413 Dateien, Manifest geprüft, Datenschutz-Scan ohne echten Treffer (einziger Treffer: Redaktions-Regex in `agents/process.py`). Auftrag `REVIEW_TASK_WSB17-EXT.md` daneben; Ergebnis als `REVIEW_RESULT_WSB17-EXT.md` dorthin. Ein vorbereitetes Paket ist keine bestandene Prüfung.

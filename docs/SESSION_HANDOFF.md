@@ -28,7 +28,7 @@ Nachweise: [WSB17_RECORD.md](evidence/wsb-pilot-20261030/wsb17/WSB17_RECORD.md),
   `2459f5e`: 8 Standardfälle 8/8, Abbruch+Strg+C bestanden, Oplock-Probe *inconclusive* (Gast
   bekommt kein Batch-Oplock, Fehler 1), Referenz-Probelauf 3/3; `c8190be`: Referenz-Probelauf 3/3.
 - **Gate für die 24 (+23) Antworten: NICHT erfüllt** – unabhängige Prüfung von `c8190be` fehlt.
-  Paket **WSB17-EXT**: `C:\Users\Darts\Projects\AIDO-Reviews\WSB17-EXT_20261103\` (Name/Prüfsumme im Folge-Commit). Ergebnis als
+  Paket **WSB17-EXT**: `C:\Users\Darts\Projects\AIDO-Reviews\WSB17-EXT_20261103\AIDO_review_WSB17-EXT_49d399f.zip`, sha256 `ae6dda108b775ef4f28214a18426358485883af4dea8d71920a5b9b949c6f207`, REVIEWED_SHA `49d399f` (Code `c8190be`), 413 Dateien, Manifest geprüft, Datenschutz-Scan ohne echten Treffer (einziger Treffer: Redaktions-Regex in `agents/process.py`). Ergebnis als
   `REVIEW_RESULT_WSB17-EXT.md` dorthin; bei APPROVED ohne kritische/hohe/mittlere Befunde
   dürfen die Antworten gemäß Nutzerfreigabe §5 ausgeführt werden (Exporte bereit unter
   `%LOCALAPPDATA%\AIDO\benchmark-import\`, je Manifest `approval` + `expected_hidden_total`
