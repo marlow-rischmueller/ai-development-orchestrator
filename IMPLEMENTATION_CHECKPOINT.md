@@ -29,7 +29,9 @@ Gesamtnachweis: [WSB13_RECORD.md](docs/evidence/wsb-pilot-20261030/wsb13/WSB13_R
   ausgeführt (keine `loopback`/`git_transport`-Tests berührt).
 - **Freigaben nötig:** (1) Live-Plan [WSB13_LIVE_PLAN.md](docs/evidence/wsb-pilot-20261030/wsb13/WSB13_LIVE_PLAN.md)
   (Regression, Strg+C, Oplock-Probe, Referenz-Probelauf); (2) externes Review **WSB16-EXT**
-  (Paket `C:\Users\Darts\Projects\AIDO-Reviews\WSB16-EXT_20261103\`); (3) Export/Ausführung der
+  (Paket `C:\Users\Darts\Projects\AIDO-Reviews\WSB16-EXT_20261103\AIDO_review_WSB16-EXT_6f9cdfd.zip`,
+  sha256 `197fe60f91f3d58d2066da721eafb2c69ed4a5063736f1d685caf8b940540513`, REVIEWED_SHA `6f9cdfd`,
+  404 Dateien, Manifest geprüft; Ergebnis als `REVIEW_RESULT_WSB16-EXT.md` dorthin); (3) Export/Ausführung der
   24 Altantworten; (4) Modellaufrufe (RTX-PC).
 - **Worktrees:** `C:\Users\Darts\Projects\aw13a` (Suite-A-Läufe) und `aw14c` (Codex) –
   beide sowie aw13c nach den Läufen sauber entfernt (git worktree remove ohne --force; nur selbst erzeugte pytest-Temp-Ordner vorher gelöscht). Keine Sandbox-Starts, keine Modellaufrufe, keine Antwort ausgeführt.
