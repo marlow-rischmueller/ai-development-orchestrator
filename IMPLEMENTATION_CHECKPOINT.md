@@ -1,3 +1,34 @@
+# Aktueller Arbeitsstand: WSB18 (externes Review WSB17-EXT) bearbeitet, Gate weiter geschlossen (03.11.2026, abends)
+
+**Strategische Priorität (unverändert):** AIDO nur als Werkzeug; Ziel ist ein sicherer, unabhängig
+geprüfter Ausführungsweg für die vorhandenen Modellantworten – [STRATEGIC_PRIORITY_2026-11-03.md](docs/STRATEGIC_PRIORITY_2026-11-03.md).
+Die Dartssoftware wird in einer **separaten Claude-Code-Session** entwickelt; diese AIDO-Session
+ändert nichts an `CustomDartSoftware`.
+
+Branch `feat/windows-sandbox-pilot-20261030` (lokal). **Code `bb0cde9`**, danach nur Doku.
+`main` = `fa22d4b` unverändert. Nachweis: [WSB18_RECORD.md](docs/evidence/wsb-pilot-20261030/wsb18/WSB18_RECORD.md),
+Live-Plan [WSB18_LIVE_PLAN.md](docs/evidence/wsb-pilot-20261030/wsb18/WSB18_LIVE_PLAN.md).
+
+- **Externes Review WSB17-EXT** (auf `49d399f`): CHANGES_REQUESTED, WSB18-1…4 medium, 5/6 low; alle
+  am Code bestätigt.
+- **Commits:** `370496a` WSB18-1…6; `79bd9a2`/`d0ca696`/`7cc1822`/`bb0cde9` Härtung der
+  Release-Bindung (Blob-IDs, Caches, `hash-object`, `GIT_*`, `pycache_prefix`, Filter, Neuprüfung je
+  Antwort; interne Claude-Prüfung SUB18: APPROVE mit M1/M2 → behoben).
+- **Stand:** WSB18-1, -2, -5, -6 behoben; WSB18-4 behoben für kooperierende Prozesse (globaler
+  Mutex; zweites Konto nicht testbar); **WSB18-3 OFFEN** (Ausgabegrenze nur weich; Live-Beleg 48 MiB
+  bei 16-MiB-Schwelle) – Varianten A (VHDX fester Größe, einmalig Admin) / B (`wsb exec`-Ausgabe,
+  Live-Probe) / E (Restrisiko ausdrücklich annehmen) brauchen eine **Nutzerentscheidung**.
+- **Tests:** Suite A `bb0cde9` 1378/33/214; relevante Dateien 644 passed/4 skipped; Gegenproben
+  57/57 (WSB18) + 7/7 (SUB18) scheitern am Vorstand; Ruff/Format/`git diff --check` sauber.
+- **Codex:** Limit bis 04.11.2026 17:56 – nicht versucht. Externes Paket **WSB18-EXT**: PKG18_LINE.
+- **Keine Live-Starts, keine Modellantwort ausgeführt.** Gate für die 47 Antworten **geschlossen**:
+  WSB18-3 offen, unabhängige Prüfung von `bb0cde9` fehlt, Live-Plan L0–L3 (13 Starts) nicht
+  ausgeführt.
+- **Betrieb ab jetzt:** Treiber nur aus einem sauberen detached Worktree auf dem geprüften SHA,
+  `python -X pycache_prefix=<außerhalb>`; Release-Block per `answers release` ins Manifest.
+
+---
+
 # Aktueller Arbeitsstand: lokale Modelle gemessen, WSB17 behoben, Live-Nachweise, Gate wartet auf WSB17-EXT (03.11.2026, Tag)
 
 **Strategische Priorität (Nutzer, dauerhaft ab 03.11.2026):** AIDO ist nur Werkzeug; nur noch
