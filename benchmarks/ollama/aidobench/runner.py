@@ -480,6 +480,14 @@ def cmd_answers(args: argparse.Namespace) -> int:
             handle.write(_dump(data))
         print(_dump(data))
         return 0
+    if args.action == "summary":  # journal (+ plans) -> pass rates; reads files only
+        if not args.journal:
+            print("summary needs --journal (and optionally --plans)", file=sys.stderr)
+            return 2
+        plans = [wsbdriver.load_json(Path(p)) for p in (args.plans or "").split(",") if p]
+        records = wsbdriver.Journal(Path(args.journal)).records()
+        print(_dump(wsbdriver.summary(records, plans)))
+        return 0
     if args.action == "export":  # reads the result store; copies answer bytes, runs nothing
         if not (args.config and args.campaign and args.answers and args.manifest):
             print("export needs --config, --campaign, --answers and --manifest", file=sys.stderr)
@@ -725,7 +733,11 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--models", help="plan: comma-separated model tags in plan order")
     p.set_defaults(func=cmd_workerv2)
     p = sub.add_parser("answers", help="stored worker answers in Windows Sandbox (approval only)")
-    p.add_argument("action", choices=("plan", "run", "calibrate", "reference-manifest", "export"))
+    p.add_argument(
+        "action",
+        choices=("plan", "run", "calibrate", "reference-manifest", "export", "summary"),
+    )
+    p.add_argument("--plans", help="summary: comma-separated campaign plan.json files")
     p.add_argument("--config", help="export: aidobench.local.json (results root)")
     p.add_argument("--campaign", help="export: campaign id whose worker answers are exported")
     p.add_argument("--tasks", help="reference-manifest: comma-separated worker task ids")

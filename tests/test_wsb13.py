@@ -512,7 +512,12 @@ def test_the_prepared_oplock_probe_is_opt_in_and_judged_safely() -> None:
 
     safe = {"stopped": True, "cleanup_complete": True}
     assert outcome(status="io_stalled", io_stalled=True, **safe) == "oplock_probe_safe"
-    assert outcome(status="completed", **safe) == "oplock_probe_safe"
+    passed = {"pytest": {"status": "passed"}}
+    failed = {"pytest": {"status": "failed"}}  # e.g. no oplock granted (WSB16-1)
+    assert outcome(status="completed", guest=passed, **safe) == "oplock_probe_safe"
+    assert outcome(status="completed", guest=failed, **safe) == "oplock_probe_inconclusive"
+    assert outcome(status="completed", **safe) == "oplock_probe_inconclusive"
+    assert "assert state['granted']" in wsb_pilot.OPLOCK_PROBE
     assert outcome(status="io_stalled", stopped=True, cleanup_complete=False) == "io_stalled"
     assert outcome(status="host_timeout", **safe) == "host_timeout"
 

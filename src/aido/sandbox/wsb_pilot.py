@@ -299,6 +299,7 @@ OPLOCK_PROBE = (
     "    state = {'granted': (not ok) and error == 997, 'error': error}\n"
     "    with open(os.path.join(out, 'oplock.json'), 'w') as handle:\n"
     "        json.dump(state, handle)\n"
+    "    assert state['granted'], state  # no oplock = nothing exercised (WSB16-1)\n"
     "    time.sleep(45)  # never acknowledge a break while the host keeps looking\n"
     "    state['broken'] = k32.WaitForSingleObject(wintypes.HANDLE(event), 0) == 0\n"
     "    print('OPLOCKPROBE ' + json.dumps(state))\n"
@@ -349,8 +350,13 @@ def oplock_probe_outcome(run: SandboxRun) -> str:
     A blocked run is still not "settled", so the pilot ends after it (by design)."""
     if not (run.stopped and run.cleanup_complete is True):
         return run.status
-    if run.status == "io_stalled" or run.status == "completed":
+    if run.status == "io_stalled":  # the host was held and still stopped the sandbox
         return "oplock_probe_safe"
+    if run.status == "completed":
+        # Only a passed guest test proves the oplock was granted and held (WSB16-1);
+        # anything else exercised nothing and proves nothing.
+        status = ((run.guest or {}).get("pytest") or {}).get("status")
+        return "oplock_probe_safe" if status == "passed" else "oplock_probe_inconclusive"
     return run.status
 
 

@@ -559,3 +559,18 @@ def test_identifiers_must_match_completely(setup) -> None:
     manifest["answers"][0]["entry"] = "e1\n"
     with pytest.raises(ManifestError):
         wsbdriver.load_manifest(manifest, wsbdriver.all_tasks())
+
+
+def test_summary_counts_valid_results_and_keeps_unscored_apart(setup) -> None:
+    _series(setup, GuestLauncher())
+    data = wsbdriver.summary(setup[3].records())
+    assert data["trust"] == "guest_reported" and data["provisional"] is True
+    cells = {c["model"]: c for c in data["cells"]}
+    assert cells["synthetic-model:1b"]["passed"] == 1 and cells["other-model:2b"]["failed"] == 1
+    records = [
+        {"event": "answer_start", "key": "k", "task_id": TASK, "model": "m", "campaign": "c"},
+        {"event": "answer_unscored", "key": "k"},
+    ]
+    plan = {"campaign": "c", "models": [{"tag": "m", "variants": {TASK: "goal"}}]}
+    unscored = wsbdriver.summary(records, [plan])
+    assert unscored["cells"][0]["unscored"] == 1 and unscored["cells"][0]["variant"] == "goal"

@@ -698,6 +698,46 @@ def export_campaign(store: Any, campaign: str, folder: Path) -> dict[str, Any]:
     }
 
 
+def summary(records: list[dict[str, Any]], plans: Sequence[dict[str, Any]] = ()) -> dict:
+    """Driver journal (+ frozen campaign plans for the wording) -> ``workerv2.summarize``.
+
+    One row per answer: ``passed`` from ``answer_done`` only when ``valid``; ``answer_unscored``
+    and implausible results count as unscored (None), never as a failure. The values stay
+    guest-reported and provisional."""
+    tasks = all_tasks()
+    started = {r["key"]: r for r in records if r.get("event") == "answer_start"}
+    variants: dict[tuple[str, str, str], str] = {}
+    for plan in plans:
+        for model in plan.get("models") or []:
+            for task_id, variant in (model.get("variants") or {}).items():
+                variants[(str(plan.get("campaign")), str(model.get("tag")), task_id)] = variant
+    rows = []
+    for record in records:
+        event = record.get("event")
+        if event not in ("answer_done", "answer_unscored") or record.get("key") not in started:
+            continue
+        ref = started[record["key"]]
+        task = tasks.get(str(ref.get("task_id")))
+        if task is None:
+            continue
+        passed = None
+        if event == "answer_done" and record.get("valid") is True:
+            passed = bool((record.get("scored") or {}).get("passed"))
+        rows.append(
+            {
+                "model": ref.get("model"),
+                "task": task.id,
+                "variant": variants.get(
+                    (str(ref.get("campaign")), str(ref.get("model")), task.id), "single"
+                ),
+                "difficulty": task.difficulty,
+                "family": task.spec.get("family", task.id),
+                "passed": passed,
+            }
+        )
+    return {"trust": TRUST, "provisional": True, **workerv2.summarize(rows)}
+
+
 def load_json(path: Path) -> Any:
     check_chain(path)
     with os.fdopen(open_regular_nofollow(path), "rb") as handle:
