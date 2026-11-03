@@ -1,0 +1,30 @@
+{
+  "expected_hidden_total": {
+    "W-E1-slugify": 11,
+    "W-E2-duration-bug": 14,
+    "W-H1-durable-store": 13,
+    "W-H2-safe-join": 20,
+    "W-M1-retry-limit": 6,
+    "W-M2-dependency-graph": 6,
+    "W2-E1-config-env": 18,
+    "W2-E2-workspace-list": 6,
+    "W2-E3-backoff-bug": 6,
+    "W2-E4-paging-bug": 11,
+    "W2-E5-config-validation": 23,
+    "W2-E6-api-errors": 15,
+    "W2-H1-lease-fencing": 10,
+    "W2-H2-claim-cap": 8,
+    "W2-H3-resumable-archive": 6,
+    "W2-H4-atomic-export": 12,
+    "W2-H5-safe-zip": 14,
+    "W2-H6-workspace-guard": 23,
+    "W2-M1-due-date-migration": 10,
+    "W2-M2-task-tags": 13,
+    "W2-M3-cursor-pagination": 16,
+    "W2-M4-dependency-update": 6,
+    "W2-M5-event-feed": 19,
+    "W2-M6-retry-scheduling": 7
+  },
+  "problems": {}
+}
+

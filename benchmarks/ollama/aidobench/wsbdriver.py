@@ -520,6 +520,59 @@ def run_series(
     return {"results": results, "halted": any("halted" in r for r in results)}
 
 
+def calibrate(runner: Any, task_ids: Sequence[str] | None = None) -> dict[str, Any]:
+    """Hidden-test counts of the suite's own reference solutions (``expected_hidden_total``).
+
+    Runs only reference code written for the suite, like ``workerv2 self-check`` (trusted
+    host runner); never a model answer. A task whose reference does not pass is reported and
+    left out of the counts."""
+    tasks = all_tasks()
+    chosen = sorted(task_ids or [t for t, task in tasks.items() if task.role == "worker"])
+    counts: dict[str, int] = {}
+    problems: dict[str, str] = {}
+    for task_id in chosen:
+        scored = score_worker(
+            tasks[task_id], workerv2.reference_answer(tasks[task_id]), runner=runner
+        )
+        hidden = scored.get("hidden_tests") or {}
+        if scored.get("passed") and hidden.get("total", 0) > 0:
+            counts[task_id] = int(hidden["total"])
+        else:
+            problems[task_id] = "reference does not pass"
+    return {"expected_hidden_total": counts, "problems": problems}
+
+
+def reference_manifest(folder: Path, task_ids: Sequence[str]) -> dict[str, Any]:
+    """Answer files and a manifest made from the suite's *reference* solutions: the first
+    supervised sandbox trial checks the whole chain (toolchain in the guest, counts, stop
+    evidence) with trusted code before any model answer. ``approval`` stays null; the user
+    fills it in. Files are created new (never overwritten)."""
+    tasks = all_tasks()
+    folder = local_fixed_path(folder, "answer folder")
+    check_chain(folder)
+    answers = []
+    for task_id in task_ids:
+        task = tasks.get(task_id)
+        if task is None or task.role != "worker":
+            raise ManifestError(f"unknown worker task {task_id}")
+        data = workerv2.reference_answer(task).encode("utf-8")
+        name = f"reference-{task_id}.json"
+        with open(folder / name, "xb") as handle:
+            handle.write(data)
+        answers.append(
+            {
+                "entry": f"reference-{task_id}",
+                "campaign": "reference-trial",
+                "task_id": task_id,
+                "model": "reference",
+                "model_digest": "",
+                "answer_file": name,
+                "answer_sha256": hashlib.sha256(data).hexdigest(),
+            }
+        )
+    return {"schema": SCHEMA, "approval": None, "answers": answers}
+
+
 def load_json(path: Path) -> Any:
     check_chain(path)
     with os.fdopen(open_regular_nofollow(path), "rb") as handle:

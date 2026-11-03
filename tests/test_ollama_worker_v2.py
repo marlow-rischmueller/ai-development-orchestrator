@@ -234,3 +234,18 @@ def test_summary_counts_and_pairs_without_inventing_significance() -> None:
         "incomplete": 1,
     }
     assert "p_value" not in json.dumps(summary)
+
+
+def test_tasks_with_a_known_objective_limit_are_reported_apart() -> None:
+    rows = [
+        {"model": "m", "task": "W2-M5-event-feed", "variant": "goal", "difficulty": "medium",
+         "family": "query-api", "passed": True},
+        {"model": "m", "task": "W2-M3-cursor-pagination", "variant": "detailed",
+         "difficulty": "medium", "family": "query-api", "passed": False},
+    ]  # fmt: skip
+    summary = workerv2.summarize(rows)
+    assert [c["n"] for c in summary["cells"]] == [1]  # only W2-M3 counts
+    assert summary["cells"][0]["passed"] == 0
+    assert [r["task"] for r in summary["limited"]] == ["W2-M5-event-feed"]
+    assert summary["pairs"]["m"]["incomplete"] == 1
+    assert len(workerv2.summarize(rows, limited={})["cells"]) == 2  # explicit opt-out

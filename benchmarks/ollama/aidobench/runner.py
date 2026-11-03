@@ -465,6 +465,24 @@ def cmd_answers(args: argparse.Namespace) -> int:
     from aido.sandbox.wsb import WindowsSandboxLauncher, WsbError
     from aidobench import wsbdriver
 
+    if args.action == "calibrate":  # the suite's own reference code only, on the host
+        from aidobench.execution import TrustedHostRunner
+
+        data = wsbdriver.calibrate(TrustedHostRunner())
+        print(_dump(data))
+        return 1 if data["problems"] else 0
+    if args.action == "reference-manifest":  # trusted reference answers for the first trial
+        if not (args.answers and args.tasks and args.manifest):
+            print("reference-manifest needs --answers, --tasks and --manifest", file=sys.stderr)
+            return 2
+        data = wsbdriver.reference_manifest(Path(args.answers), args.tasks.split(","))
+        with open(args.manifest, "x", encoding="utf-8") as handle:
+            handle.write(_dump(data))
+        print(_dump(data))
+        return 0
+    if not (args.manifest and args.answers):
+        print("plan/run need --manifest and --answers", file=sys.stderr)
+        return 2
     try:
         manifest = wsbdriver.load_json(Path(args.manifest))
         if args.action == "plan":
@@ -692,9 +710,10 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--models", help="plan: comma-separated model tags in plan order")
     p.set_defaults(func=cmd_workerv2)
     p = sub.add_parser("answers", help="stored worker answers in Windows Sandbox (approval only)")
-    p.add_argument("action", choices=("plan", "run"))
-    p.add_argument("--manifest", required=True, help="answer manifest (schema 1)")
-    p.add_argument("--answers", required=True, help="local import folder with the answer files")
+    p.add_argument("action", choices=("plan", "run", "calibrate", "reference-manifest"))
+    p.add_argument("--tasks", help="reference-manifest: comma-separated worker task ids")
+    p.add_argument("--manifest", help="answer manifest (schema 1)")
+    p.add_argument("--answers", help="local import folder with the answer files")
     p.add_argument("--root", help="run: Windows Sandbox pilot root")
     p.add_argument("--journal", help="run: append-only journal file (outside the pilot root)")
     p.add_argument("--execute", action="store_true", help="run: really start sandboxes")

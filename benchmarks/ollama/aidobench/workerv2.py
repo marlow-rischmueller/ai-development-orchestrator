@@ -31,6 +31,12 @@ from aidobench.suite import Task, extra_suite, load_tasks, materialize, problems
 
 SUITE_ID = "worker-v2"
 VARIANTS = ("goal", "detailed")
+# Tasks whose hidden tests are a known approximation (README "Bekannte Grenze", reviews
+# W5-W7, two open medium findings): reported separately, never part of the objective pass
+# rate; their content rating decides (decision 03.11.2026, reversible).
+LIMITED_OBJECTIVE: dict[str, str] = {
+    "W2-M5-event-feed": "selection in the database is only approximated by the hidden test",
+}
 DIFFICULTIES = ("easy", "medium", "hard")
 # Rough upper bound of prompt tokens for the 32k profile W (16k reserved for the answer).
 PROMPT_TOKEN_BUDGET = 14_000
@@ -162,14 +168,21 @@ def assignment(
     return plan
 
 
-def summarize(results: Iterable[dict[str, Any]]) -> dict[str, Any]:
+def summarize(
+    results: Iterable[dict[str, Any]], limited: dict[str, str] | None = None
+) -> dict[str, Any]:
     """Pass rates per model x difficulty x variant and paired goal/detailed comparisons.
 
     ``results``: one entry per measured task with ``model``, ``task``, ``variant``,
     ``difficulty``, ``family`` and ``passed`` (True/False; None = not objectively scored,
     e.g. infrastructure - counted separately, never as a failure). No significance is
-    claimed: the paired counts are reported as they are.
+    claimed: the paired counts are reported as they are. Tasks in ``limited`` (default
+    ``LIMITED_OBJECTIVE``) are listed under ``limited`` only and count nowhere else.
     """
+    limited = LIMITED_OBJECTIVE if limited is None else limited
+    results = list(results)
+    held_back = [r for r in results if str(r["task"]) in limited]
+    results = [r for r in results if str(r["task"]) not in limited]
     cells: dict[tuple[str, str, str], dict[str, int]] = defaultdict(
         lambda: {"passed": 0, "failed": 0, "unscored": 0}
     )
@@ -210,7 +223,15 @@ def summarize(results: Iterable[dict[str, Any]]) -> dict[str, Any]:
             pairs[model]["only_goal"] += 1
         else:
             pairs[model]["neither"] += 1
-    return {"cells": table, "pairs": dict(pairs)}
+    return {
+        "cells": table,
+        "pairs": dict(pairs),
+        "limited": [
+            {k: r.get(k) for k in ("model", "task", "variant", "passed")}
+            | {"reason": limited[str(r["task"])]}
+            for r in held_back
+        ],
+    }
 
 
 def reference_answer(task: Task) -> str:

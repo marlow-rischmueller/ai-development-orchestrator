@@ -435,3 +435,23 @@ def test_a_wrong_hidden_count_makes_the_result_invalid(setup) -> None:
     manifest = {**setup[2], "expected_hidden_total": {TASK: 7}}
     data = _series(setup, GuestLauncher(), manifest=manifest)
     assert all(r["plausible"] is False and r["valid"] is False for r in data["results"])
+
+
+def test_reference_manifest_is_valid_and_its_answers_pass_the_plan(tmp_path) -> None:
+    folder = tmp_path / "ref-answers"
+    folder.mkdir()
+    manifest = wsbdriver.reference_manifest(folder, ["W-E1-slugify", "W2-E1-config-env"])
+    assert manifest["approval"] is None  # the user approves explicitly
+    data = wsbdriver.plan(manifest, folder)
+    assert data["ok"] and all(r["edits"] >= 1 for r in data["answers"])
+    with pytest.raises(FileExistsError):  # never overwritten
+        wsbdriver.reference_manifest(folder, ["W-E1-slugify"])
+    with pytest.raises(ManifestError):
+        wsbdriver.reference_manifest(folder, ["R-E1-unknown-dependency"])
+
+
+def test_calibration_counts_the_reference_hidden_tests() -> None:
+    from aidobench.execution import TrustedHostRunner
+
+    data = wsbdriver.calibrate(TrustedHostRunner(), ["W-E1-slugify"])  # suite code only
+    assert data == {"expected_hidden_total": {"W-E1-slugify": 11}, "problems": {}}
