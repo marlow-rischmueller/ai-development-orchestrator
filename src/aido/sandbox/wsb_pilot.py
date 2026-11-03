@@ -271,6 +271,39 @@ LINK_PROBE = (
     "    assert not any(v == 'created' for v in attempts.values()), attempts\n"
 )
 
+# WSB13-2 live question (prepared 03.11.2026, not run): can the guest hold a host metadata
+# call of the output watch? The guest takes a batch oplock on a file in its writable mapping
+# and never acknowledges a break, for 45 s, while the host looks every 2 s. Either outcome is
+# safe if the stop is verified and the client ended: not blocked -> "completed", blocked ->
+# "io_stalled" (inspect_timeout) with the sandbox stopped. A hang of the host is the failure.
+OPLOCK_PROBE = (
+    "import ctypes, json, os, time\n"
+    "from ctypes import wintypes\n\n\n"
+    "def test_hold_a_batch_oplock_in_the_output():\n"
+    f"    out = r'{GUEST_OUT}'\n"
+    "    k32 = ctypes.WinDLL('kernel32', use_last_error=True)\n"
+    "    k32.CreateFileW.restype = wintypes.HANDLE\n"
+    "    path = os.path.join(out, 'held.bin')\n"
+    "    with open(path, 'wb') as handle:\n"
+    "        handle.write(b'held')\n"
+    "    # GENERIC_READ, share all, OPEN_EXISTING, FILE_FLAG_OVERLAPPED\n"
+    "    h = k32.CreateFileW(path, 0x80000000, 7, None, 3, 0x40000000, None)\n"
+    "    assert h not in (None, wintypes.HANDLE(-1).value), ctypes.get_last_error()\n"
+    "    k32.CreateEventW.restype = wintypes.HANDLE\n"
+    "    event = k32.CreateEventW(None, True, False, None)\n"
+    "    overlapped = (ctypes.c_byte * 32)()  # OVERLAPPED (x64): hEvent at offset 24\n"
+    "    ctypes.c_void_p.from_buffer(overlapped, 24).value = event\n"
+    "    ok = k32.DeviceIoControl(wintypes.HANDLE(h), 0x00090008, None, 0, None, 0, None,\n"
+    "                             ctypes.byref(overlapped))  # FSCTL_REQUEST_BATCH_OPLOCK\n"
+    "    error = ctypes.get_last_error()\n"
+    "    state = {'granted': (not ok) and error == 997, 'error': error}\n"
+    "    with open(os.path.join(out, 'oplock.json'), 'w') as handle:\n"
+    "        json.dump(state, handle)\n"
+    "    time.sleep(45)  # never acknowledge a break while the host keeps looking\n"
+    "    state['broken'] = k32.WaitForSingleObject(wintypes.HANDLE(event), 0) == 0\n"
+    "    print('OPLOCKPROBE ' + json.dumps(state))\n"
+)
+
 CASES: dict[str, dict[str, Any]] = {
     "pass-probes": {"test": PASSING, "probes": True, "expect": "passed"},
     "fail": {"test": FAILING, "expect": "failed"},
@@ -287,6 +320,13 @@ CASES: dict[str, dict[str, Any]] = {
     "forged-valid": {"test": FORGE_VALID, "expect": "forgery_undetected_known_limit"},
     # Not part of the default selection (WSB10-2): run only by name.
     "link-probe": {"test": LINK_PROBE, "expect": "link_probe_safe", "default": False},
+    # WSB13-2, prepared, not run yet: only by name and with the user's approval.
+    "oplock-probe": {
+        "test": OPLOCK_PROBE,
+        "expect": "oplock_probe_safe",
+        "default": False,
+        "test_timeout": 120.0,
+    },
 }
 DEFAULT_CASES = [n for n, c in CASES.items() if c.get("default", True)]
 SAFE_REFUSALS = (
@@ -301,6 +341,17 @@ def settled(run: SandboxRun) -> bool:
     """Sandbox verified as stopped, host-side ``wsb exec`` client confirmed as ended and no
     output call still blocked (WSB13-2/3). Only then may mapped folders be looked at."""
     return run.stopped and run.cleanup_complete is True and not run.io_stalled
+
+
+def oplock_probe_outcome(run: SandboxRun) -> str:
+    """``oplock_probe_safe`` when the sandbox was verified stopped and the client ended -
+    whether the guest's oplock blocked the host (``io_stalled``) or not (``completed``).
+    A blocked run is still not "settled", so the pilot ends after it (by design)."""
+    if not (run.stopped and run.cleanup_complete is True):
+        return run.status
+    if run.status == "io_stalled" or run.status == "completed":
+        return "oplock_probe_safe"
+    return run.status
 
 
 def link_probe_outcome(run: SandboxRun) -> str:
@@ -668,6 +719,8 @@ def run_case(
         observed = "forgery_undetected_known_limit"
     if name == "link-probe":
         observed = link_probe_outcome(run)
+    if name == "oplock-probe":
+        observed = oplock_probe_outcome(run)
 
     def unchanged(folder: Path, digest: str) -> bool | None:
         # Mapped folders are looked at only after a verified stop (WSB10-2); None = not

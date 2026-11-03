@@ -499,3 +499,19 @@ def test_recorder_controls_for_the_verified_stop_boundary(monkeypatch) -> None:
     assert problems(content, ("VERIFIED", {}))
     assert problems(("VERIFIED", {}), content) == []  # after the verified stop: allowed
     assert problems(("native", {**native, "access": metadata}), ("VERIFIED", {})) == []
+
+
+def test_the_prepared_oplock_probe_is_opt_in_and_judged_safely() -> None:
+    compile(wsb_pilot.OPLOCK_PROBE, "oplock-probe", "exec")
+    assert "oplock-probe" in wsb_pilot.CASES and "oplock-probe" not in wsb_pilot.DEFAULT_CASES
+    for forbidden in ("192.168.", "Users", "Z:", "DevShare"):
+        assert forbidden not in wsb_pilot.OPLOCK_PROBE
+
+    def outcome(**kw):
+        return wsb_pilot.oplock_probe_outcome(wsb.SandboxRun("r", **kw))
+
+    safe = {"stopped": True, "cleanup_complete": True}
+    assert outcome(status="io_stalled", io_stalled=True, **safe) == "oplock_probe_safe"
+    assert outcome(status="completed", **safe) == "oplock_probe_safe"
+    assert outcome(status="io_stalled", stopped=True, cleanup_complete=False) == "io_stalled"
+    assert outcome(status="host_timeout", **safe) == "host_timeout"
