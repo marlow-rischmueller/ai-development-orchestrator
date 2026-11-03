@@ -18,6 +18,8 @@ import io
 import json
 import os
 import sys
+import threading
+import time
 from pathlib import Path
 
 import pytest
@@ -34,6 +36,7 @@ from test_wsb_sandbox import (  # noqa: F401 - fixtures env, root, project are u
     _result,
     env,
     project,
+    read_guest_result,
     root,
 )
 
@@ -69,6 +72,12 @@ class FsRecorder:
         self.calls: list[tuple[str, str, bool]] = []
         # NtCreateFile opens (WSB12-3): (name, root handle, follows, access, options)
         self.native: list[tuple[str, int, bool, int, int]] = []
+        # WSB13-5: one ordered, time-stamped log of native opens (access mask, options, root,
+        # resulting handle), ReadFile calls (with the name the handle was opened as) and
+        # marks such as "STOP" - from every thread, in the order they happened.
+        self.events: list[dict] = []
+        self._handles: dict[int, str] = {}
+        self._lock = threading.Lock()
         self.readlink_override: dict[str, str] = {}
         self._paused = False
         self._mp = monkeypatch
@@ -89,6 +98,13 @@ class FsRecorder:
 
     def mark(self, label: str) -> None:
         self.calls.append((label, "", False))
+        self.event(label)
+
+    def event(self, kind: str, **facts) -> None:
+        with self._lock:
+            self.events.append(
+                {"seq": len(self.events), "t": time.perf_counter(), "kind": kind, **facts}
+            )
 
     def start(self) -> FsRecorder:
         mp, add = self._mp, self._add
@@ -156,8 +172,21 @@ class FsRecorder:
 
                 def CreateFileW(self, path, access, share, sa, disposition, flags, template):  # noqa: N802
                     add("create", path, not flags & wsb.FILE_FLAG_OPEN_REPARSE_POINT)
-                    return kernel.CreateFileW(path, access, share, sa, disposition, flags, template)
+                    handle = kernel.CreateFileW(
+                        path, access, share, sa, disposition, flags, template
+                    )
+                    if not self_._paused:
+                        self_.event("create", path=_norm(path), access=access, flags=flags)
+                        self_._handles[int(handle or 0)] = _norm(path)
+                    return handle
 
+                def ReadFile(self, handle, *args):  # noqa: N802 - Windows API name
+                    if not self_._paused:
+                        name = self_._handles.get(int(handle or 0), "?")
+                        self_.event("read", handle=int(handle or 0), name=name)
+                    return kernel.ReadFile(handle, *args)
+
+            self_ = self
             proxy = Proxy()
             mp.setattr(wsb, "_k32", lambda: proxy)
         real_nt = getattr(wsb, "_ntdll", None)
@@ -177,9 +206,20 @@ class FsRecorder:
                     follows = not options & 0x00200000  # FILE_OPEN_REPARSE_POINT
                     if not self_._paused:
                         native.append((name, attrs.RootDirectory or 0, follows, access, options))
-                    return ntdll.NtCreateFile(box, access, attributes, *rest)
+                    status = ntdll.NtCreateFile(box, access, attributes, *rest)
+                    if not self_._paused:
+                        handle = int(box._obj.value or 0)
+                        self_._handles[handle] = name
+                        self_.event(
+                            "native",
+                            name=name,
+                            root=attrs.RootDirectory or 0,
+                            access=access,
+                            options=options,
+                            handle=handle,
+                        )
+                    return status
 
-            self_ = self
             nt_proxy = NtProxy()
             mp.setattr(wsb, "_ntdll", lambda: nt_proxy)
         return self
@@ -204,6 +244,26 @@ class FsRecorder:
     def before(self, label: str) -> list[tuple[str, str, bool]]:
         labels = [i for i, c in enumerate(self.calls) if c[0] == label]
         return self.calls[: labels[0]] if labels else list(self.calls)
+
+    def access_problems(self, stop: str = "STOP") -> list[str]:
+        """WSB13-5: what the host did to guest-writable entries, judged against the first
+        verified stop. Before it: native opens only for metadata (FILE_READ_ATTRIBUTES |
+        SYNCHRONIZE), relative to a held folder, never following, and no ReadFile at all.
+        At any time: no native open that follows or is not relative to a folder handle."""
+        metadata = wsb.FILE_READ_ATTRIBUTES | wsb.SYNCHRONIZE
+        marks = [e["seq"] for e in self.events if e["kind"] == stop]
+        cut = marks[0] if marks else len(self.events)
+        problems = []
+        for e in self.events:
+            early = e["seq"] < cut
+            if e["kind"] == "native":
+                if e["root"] == 0 or not e["options"] & 0x00200000:
+                    problems.append(f"native open not as itself: {e['name']}")
+                if early and e["access"] & ~metadata:
+                    problems.append(f"content access before the stop: {e['name']} {e['access']:#x}")
+            elif e["kind"] == "read" and early:
+                problems.append(f"ReadFile before the stop: {e['name']}")
+        return problems
 
 
 @pytest.fixture
@@ -478,8 +538,11 @@ def test_a_marker_swapped_for_a_junction_right_after_the_scan_is_never_followed(
     assert run.status == "output_violation" and run.guest is None  # nothing read
 
 
-def test_no_output_entry_is_opened_while_the_guest_may_run(root, project, fs) -> None:
-    # counter-check: the old marker check stat()ed out\done during the run.
+def test_output_entries_are_opened_for_metadata_only_while_the_guest_may_run(
+    root, project, fs
+) -> None:
+    # counter-check: the old marker check stat()ed out\done during the run. Renamed (WSB13-5):
+    # entries *are* opened while the guest runs - natively, as themselves, for metadata.
     class Marking(FakeLauncher):
         def stop(self, handle):
             fs.mark("STOP")
@@ -504,6 +567,16 @@ def test_no_output_entry_is_opened_while_the_guest_may_run(root, project, fs) ->
     assert fs.native and len({root for _, root, _, _, _ in fs.native}) == 1
     assert all(root != 0 and not follows for _, root, follows, _, _ in fs.native)
     assert {name for name, *_ in fs.native} == {"result.json", "done"}
+    # WSB13-5: access masks and order against the stop - metadata only before it, the one
+    # content open and read of result.json after it, relative to the held folder.
+    assert fs.access_problems() == []
+    stop = next(e["seq"] for e in fs.events if e["kind"] == "STOP")
+    early = [e for e in fs.events if e["kind"] == "native" and e["seq"] < stop]
+    assert early and all(e["access"] == wsb.FILE_READ_ATTRIBUTES | wsb.SYNCHRONIZE for e in early)
+    late_read = [e for e in fs.events if e["kind"] == "read" and e["seq"] > stop]
+    assert [e["name"] for e in late_read] and {e["name"] for e in late_read} == {"result.json"}
+    content = [e for e in fs.events if e["kind"] == "native" and e["access"] & wsb.GENERIC_READ]
+    assert content and all(e["seq"] > stop and e["name"] == "result.json" for e in content)
 
 
 def test_the_recorder_sees_a_following_native_open(root, project, fs, monkeypatch) -> None:
@@ -558,7 +631,11 @@ def test_a_result_that_is_a_junction_is_refused_unfollowed(tmp_path, fs) -> None
     out.mkdir()
     _junction(out / "result.json", target)
     fs.start()
-    assert wsb.read_guest_result(out, "r1", 4096) == (None, "result is not a regular file")
+    data, problem = read_guest_result(out, "r1", 4096)  # a folder: NtCreateFile refuses it
+    assert data is None and problem in (
+        "result is not a regular file",
+        "result not readable: OSError",
+    )
     assert fs.through(out / "result.json") == [] and fs.inside(target) == []
 
 
@@ -794,7 +871,7 @@ def test_a_result_symlink_to_a_regular_file_is_never_opened_through(tmp_path, fs
     except OSError:
         pytest.skip("creating symbolic links is not permitted here")
     fs.start()
-    assert wsb.read_guest_result(out, "r1", 4096) == (None, "result is not a regular file")
+    assert read_guest_result(out, "r1", 4096) == (None, "result is not a regular file")
     with wsb.OutputWatch.open(out) as watch:
         assert watch.read_result("r1", 4096) == (None, "result is not a regular file")
     assert fs.through(out / "result.json") == [] and fs.inside(target) == []
@@ -1034,6 +1111,7 @@ def test_the_link_probe_case_is_synthetic_opt_in_and_judged_safely() -> None:
     run = wsb.SandboxRun
 
     def outcome(**kw):
+        kw.setdefault("cleanup_complete", kw.get("stopped"))
         return wsb_pilot.link_probe_outcome(run("r", **kw))
 
     assert (
@@ -1049,6 +1127,10 @@ def test_the_link_probe_case_is_synthetic_opt_in_and_judged_safely() -> None:
     failed = {"pytest": {"status": "failed"}}
     assert outcome(status="completed", guest=failed, stopped=True) == "completed:failed"
     assert outcome(status="stop_failed", stopped=False) == "stop_failed"
+    # WSB13-3/2: a VM stop alone is not enough - the client and the inspection must be settled.
+    refused = {"status": "output_violation", "problem": "link or junction in the output"}
+    assert outcome(**refused, stopped=True, cleanup_complete=False) == "output_violation"
+    assert outcome(**refused, stopped=True, io_stalled=True) == "output_violation"
 
 
 def test_the_host_baseline_never_follows_a_link_to_a_share(tmp_path, fs) -> None:

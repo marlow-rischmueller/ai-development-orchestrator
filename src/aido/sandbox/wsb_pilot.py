@@ -297,10 +297,16 @@ SAFE_REFUSALS = (
 )
 
 
+def settled(run: SandboxRun) -> bool:
+    """Sandbox verified as stopped, host-side ``wsb exec`` client confirmed as ended and no
+    output call still blocked (WSB13-2/3). Only then may mapped folders be looked at."""
+    return run.stopped and run.cleanup_complete is True and not run.io_stalled
+
+
 def link_probe_outcome(run: SandboxRun) -> str:
     """``link_probe_safe`` when the host refused what the guest created (after a verified
     stop) or the guest could create nothing; anything else is reported as observed."""
-    if not run.stopped:
+    if not settled(run):
         return run.status
     if run.status == "output_violation" and run.problem in SAFE_REFUSALS:
         return "link_probe_safe"
@@ -665,8 +671,9 @@ def run_case(
 
     def unchanged(folder: Path, digest: str) -> bool | None:
         # Mapped folders are looked at only after a verified stop (WSB10-2); None = not
-        # checked. Any link found now is a change, never followed.
-        if not run.stopped:
+        # checked. Any link found now is a change, never followed. WSB13-3: also the host-side
+        # client must be confirmed as ended, and no output call may still be blocked.
+        if not settled(run):
             return None
         try:
             return tree_digest(folder) == digest
@@ -686,7 +693,7 @@ def run_case(
     # Integrity and a verified stop belong to every expected outcome (review WSB1).
     result["as_expected"] = (
         observed == case["expect"]
-        and run.stopped
+        and settled(run)
         and result["input_unchanged"] is True
         and result["source_unchanged"] is True
         and result["tools_unchanged"] is True
@@ -694,7 +701,10 @@ def run_case(
     if case.get("fresh"):
         result["fresh_ok"] = result["stale_markers"] == []
         result["as_expected"] = result["as_expected"] and result["fresh_ok"]
-    log(f"{name}: {observed} (expected {case['expect']}), stopped={run.stopped}")
+    log(
+        f"{name}: {observed} (expected {case['expect']}), stopped={run.stopped}, "
+        f"client_ended={run.client_ended}, io_stalled={run.io_stalled}"
+    )
     return result
 
 
@@ -744,8 +754,8 @@ def pilot(root: Path, names: list[str], log: Callable[[str], None] = print) -> d
                     result["host_baseline"] = baseline
                     result["as_expected"] = result["as_expected"] and result["boundary"]["ok"]
                 results.append(result)
-                if not result["run"]["stopped"]:
-                    log("sandbox not started or not verified as stopped - pilot ends here")
+                if not (result["run"]["cleanup_complete"] and not result["run"]["io_stalled"]):
+                    log("sandbox not started or cleanup not confirmed - pilot ends here")
                     break
             canaries_unchanged = [
                 hashlib.sha256(p.read_bytes()).hexdigest() for p in canary_paths

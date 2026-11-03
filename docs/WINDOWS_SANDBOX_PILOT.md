@@ -148,6 +148,38 @@ unlesbares XML – ist ein Befund.
   Weitere reguläre Dateien im Ergebnisordner werden nicht gelesen, aber geprüft und
   mitgezählt (s. Überwachung). Kaputte/fehlende Ergebnisse sind
   Infrastrukturfehler, kein Testergebnis.
+- **WSB13 (03.11.2026) – vier getrennte Zustände, die nicht verwechselt werden dürfen:**
+  1. *Metadatenzugriffe während des Laufs:* Einträge des Ausgabeordners werden geöffnet,
+     aber nur relativ zum gehaltenen Handle, als sie selbst und nur mit
+     `FILE_READ_ATTRIBUTES | SYNCHRONIZE` (kein Inhalt, kein `ReadFile`). Alle diese Aufrufe
+     laufen auf einem eigenen Prüf-Thread (`Inspector`); der Überwachungs-Thread wartet je
+     Aufruf höchstens `inspect_timeout` (Standard 30 s Echtzeit) und berührt den Ordner
+     selbst nie (WSB13-2). Kehrt ein Aufruf nicht rechtzeitig zurück: Status `io_stalled`,
+     Sandbox wird über `wsb.exe`-Unterprozesse des Überwachungs-Threads gestoppt, nichts wird
+     gelesen, der Pilot endet. Der blockierte Aufruf wird **nicht** abgebrochen (dafür gibt
+     es keinen verlässlichen Weg); er behält sein Handle bis zur Rückkehr bzw. zum
+     Prozessende. Die Frist wird nach jeder Abfrage **vor** der Fertig-Markierung geprüft:
+     eine verspätete Abfrage mit `done` ist `host_timeout`.
+  2. *Inhaltszugriffe nach verifiziertem Stopp:* `final_audit` (Ordneridentität, strenge
+     Abfrage) und erst nach dessen Bestehen `read_result` – beide ebenfalls zeitbegrenzt über
+     den Prüf-Thread. `read_result` verweigert ohne bestandenes `final_audit` desselben
+     Objekts (WSB13-1). Einen pfadbasierten Ergebnisleser gibt es nicht mehr
+     (`read_guest_result` entfernt: eine Pfadangabe kann über ein verlinktes
+     **Eltern**verzeichnis führen).
+  3. *VM-Stopp* (`stopped`): nur die Sandbox; 20-s-Ruhefenster erfolgreicher `wsb list`.
+  4. *Host-Client-Beendigung* (`client_ended`, WSB13-3): der `wsb exec`-Client auf dem Host,
+     getrennt geprüft. `cleanup_complete` ist nur wahr, wenn 3 **und** 4 bestätigt sind;
+     sonst `stop_failed` – auch bei Strg+C, wo die ursprüngliche Unterbrechung weiter
+     gewinnt, `on_result` aber bereits `stop_failed`, `client_ended=False` sieht. Der
+     Pilot prüft Ordner und startet weiter nur bei `cleanup_complete` und ohne `io_stalled`
+     (`wsb_pilot.settled`).
+  5. *Ergebnisintegrität* ist davon unabhängig: auch ein vollständig sauberer Lauf liefert
+     nur ein **gastberichtetes** Ergebnis (s. Grenze 1, `forged-valid`).
+- **WSB13-4:** Beim Kopieren in die Eingabe wird jede Datei mit mehr als einem Namen
+  (Hardlink, geprüft am geöffneten Objekt) abgelehnt; ein Hardlink könnte private Daten
+  außerhalb des Quellbaums einbringen. Ausgenommen ist nur AIDOs eigener Gast-Runner.
+  Ungeprüfte Modellantworten werden ohnehin nicht als Verzeichnis importiert
+  (`aido.sandbox.wsb_answers` erzeugt frische Dateien aus geprüften Bytes).
 
 ## 3. Geplante Live-Prüfungen (`python -m aido.sandbox.wsb_pilot run`)
 
@@ -269,6 +301,16 @@ dem Host, um zu zeigen, dass sie ein Leck erkennen würde):
    austauschen. Härtung durch eigene ACLs/Handles wäre ein späterer Schritt.
 10. Die Ausgabeprüfung läuft alle 2 s; die Verstoßerkennung (Ordner/Links/Anzahl) ist
     begrenzt, verhindert aber nicht, dass der Gast zwischendurch kurzzeitig mehr anlegt.
+11. **Kein garantierter harter Zeitabbruch nativer Aufrufe (WSB13-2, offen).** Der
+    Überwachungs-Thread bleibt bei einem blockierten Metadatenaufruf handlungsfähig (in
+    Fakes mit echt blockiertem Thread nachgewiesen), der blockierte Aufruf selbst endet aber
+    erst, wenn Windows ihn freigibt. Ob die Sandbox-Ordnerfreigabe solche Blockaden
+    (Oplocks, Redirector) überhaupt zulässt und ob sie nach dem VM-Stopp enden, ist **nicht
+    live gemessen**; vorbereitete Gegenprobe: `docs/evidence/wsb-pilot-20261030/wsb13/`.
+    Ein Prozess mit hängendem Prüf-Thread darf keinen weiteren Lauf starten.
+12. Auch die Stoppbefehle (`wsb list/stop`) sind Unterprozesse mit eigenen Zeitlimits
+    (60–300 s); hängt `wsb.exe` selbst, verlängert sich das Aufräumen entsprechend, endet
+    aber begrenzt und meldet dann `stop_failed`.
 
 ## 6. Benötigte Freigabe: Aktivierung (macht der Nutzer selbst)
 

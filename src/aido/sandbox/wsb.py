@@ -4,9 +4,11 @@ One run = one fresh Windows Sandbox VM. The host stages a *copy* of the test pro
 small guest runner into a per-run input folder, maps it read-only together with a
 read-only offline Python/pytest folder, and maps one empty per-run output folder writable.
 The guest copies the project to its own disk, runs pytest with a timeout, writes a bounded
-``result.json`` and shuts down. The host waits with its own hard timeout, watches the output
-folder, always stops the VM it started and reads ``result.json`` - as untrusted data, and
-only after the VM is verified to be stopped.
+``result.json`` and shuts down. The host waits with its own deadline, watches the output
+folder (every call on it bounded in time on a separate thread - WSB13-2; a blocked OS call
+is abandoned, not cancelled), always stops the VM it started and reads ``result.json`` - as
+untrusted data, and only after the VM is verified to be stopped, the host-side ``wsb exec``
+client is confirmed as ended (WSB13-3) and a strict final audit passed (WSB13-1).
 
 Hard rules enforced here (see docs/WINDOWS_SANDBOX_PILOT.md):
 
@@ -39,10 +41,12 @@ import contextlib
 import functools
 import json
 import os
+import queue
 import re
 import stat
 import struct
 import subprocess
+import threading
 import time
 from collections.abc import Callable, Iterable, Iterator, Sequence
 from dataclasses import dataclass, field
@@ -98,6 +102,9 @@ class WsbSettings:
     result_limit_bytes: int = 256 * 1024
     stage_limit_bytes: int = 64 * 1024 * 1024
     stage_file_limit: int = 5000  # files and folders together
+    # Real seconds one call on the guest-writable output may take before the supervisor
+    # gives up on it, stops the sandbox and reports ``io_stalled`` (WSB13-2).
+    inspect_timeout: float = 30.0
 
     def __post_init__(self) -> None:
         # The user approved 4 GB; any other size needs a separate, explicit approval (WSB7-2).
@@ -863,13 +870,19 @@ def open_regular_nofollow(path: str | Path) -> int:
     return _fd_of_regular(handle, path)
 
 
-def _copy_file_bounded(source: Path, target: Path, budget: int) -> int:
-    """Copy one regular file without following links; reads at most ``budget`` + 1 bytes."""
+def _copy_file_bounded(source: Path, target: Path, budget: int, *, single_link: bool = True) -> int:
+    """Copy one regular file without following links; reads at most ``budget`` + 1 bytes.
+
+    ``single_link`` (WSB13-4): the opened file must have exactly one name. A hard link is
+    the same file as another name that may lie outside the source tree (private data); it
+    is refused, judged on the opened object itself (``nNumberOfLinks``), not by its path."""
     try:
         fd = open_regular_nofollow(source)
     except OSError as exc:
         raise WsbError(f"not a regular file: {source} ({type(exc).__name__})") from exc
     try:
+        if single_link and os.fstat(fd).st_nlink != 1:
+            raise WsbError(f"hard link refused: {source}")
         data = b""
         while len(data) <= budget:
             chunk = os.read(fd, min(1024 * 1024, budget + 1 - len(data)))
@@ -886,10 +899,13 @@ def _copy_file_bounded(source: Path, target: Path, budget: int) -> int:
 
 
 def copy_tree_safe(source: Path, target: Path, *, max_bytes: int, max_files: int) -> int:
-    """Copy regular files and folders only; links, junctions and devices abort the copy.
+    """Copy regular files and folders only; links, junctions, hard links (WSB13-4) and
+    devices abort the copy.
 
     Files are read through checked handles with a byte budget; folders count towards
-    ``max_files``. The finished copy is verified again (review WSB1)."""
+    ``max_files``. The finished copy is verified again (review WSB1). Only for trees whose
+    origin is known; untrusted answers are not imported as trees at all
+    (``aido.sandbox.wsb_answers`` writes fresh files from checked bytes)."""
     check_chain(source)
     if not source.is_dir():
         raise WsbError(f"source must be a plain folder: {source}")
@@ -1222,7 +1238,8 @@ def stage_run(
         max_files=settings.stage_file_limit,
     )
     runner = Path(__file__).with_name(GUEST_RUNNER)
-    _copy_file_bounded(runner, input_dir / GUEST_RUNNER, 1024 * 1024)
+    # AIDO's own code (an installer may hard-link package files): not an untrusted import.
+    _copy_file_bounded(runner, input_dir / GUEST_RUNNER, 1024 * 1024, single_link=False)
     job = {
         "run_id": run_id,
         "pytest_args": list(pytest_args),
@@ -1321,10 +1338,15 @@ class OutputWatch:
     or other reparse point the guest creates or swaps in is reported, never followed
     (WSB11-3). The completion marker is taken from the same look as the link check, so
     there is no check-then-use gap; the marker's content is never read. ``result.json`` is
-    read (``read_result``) only after the sandbox is verified as stopped."""
+    read (``read_result``) only after the sandbox is verified as stopped and a strict
+    ``final_audit`` of this same object passed (WSB13-1).
+
+    While a sandbox may run, every call goes through an ``Inspector`` thread, so a call that
+    blocks in the OS cannot hold up the supervisor (WSB13-2)."""
 
     def __init__(self, path: Path, handle: int | None, fd: int | None) -> None:
         self.path, self._handle, self._fd = path, handle, fd
+        self._audited = False  # set only by a passing final_audit (WSB13-1)
 
     @classmethod
     def open(cls, path: Path) -> OutputWatch:
@@ -1532,17 +1554,23 @@ class OutputWatch:
     def final_audit(self, *, max_files: int, max_bytes: int) -> OutputState:
         """After the verified stop only: the folder path still names the watched object, then
         one strict look (every entry opened as itself, all streams counted)."""
+        self._audited = False
         if not self.still_at_path():
             return OutputState(0, 0, "output folder was replaced")
         state = self.usage(max_files=max_files, strict=True)
         if not state.violation and state.bytes > max_bytes:
             return OutputState(state.bytes, state.files, f"{state.bytes} bytes")
+        self._audited = not state.violation
         return state
 
     def read_result(self, run_id: str, limit: int) -> tuple[dict | None, str]:
         """``result.json`` opened relative to the held folder as itself (never followed) and
-        read through that same handle; only after the verified stop. Same checks as
-        ``read_guest_result``."""
+        read through that same handle; only after a passing ``final_audit`` of this object,
+        which the supervisor runs only after the verified stop (WSB13-1). This is the only
+        reader of guest results: there is no path-based one (a path's parent components
+        could be links). At most ``limit`` + 1 bytes are read; strict schema and run id."""
+        if not self._audited:
+            return None, "output not audited after a verified stop; nothing read"
         try:
             with self.entry(RESULT_FILE, GENERIC_READ | SYNCHRONIZE, regular=True) as handle:
                 if handle is None:
@@ -1568,6 +1596,68 @@ def output_usage(output_dir: Path, *, max_files: int) -> OutputState:
             return watch.usage(max_files=max_files)
     except (WsbError, OSError):
         return OutputState(0, 0, "output folder became a link")
+
+
+class InspectionStalled(RuntimeError):
+    """A call on the guest-writable output did not return within its time (WSB13-2)."""
+
+
+class Inspector:
+    """One dedicated daemon thread for every call on the guest-writable output (WSB13-2).
+
+    The supervisor only *waits* for this thread - at most ``timeout`` seconds of real time
+    per call, in short slices, so Ctrl+C still arrives - and never touches the output
+    itself. A metadata call that blocks in the OS (an oplock, the folder redirector) can
+    therefore not keep the supervisor from its deadline or from stopping the sandbox: that
+    stop runs through ``wsb.exe`` subprocesses of the supervisor thread, each with its own
+    timeout. A blocked call is *not* cancelled (no reliable way exists): the inspector is
+    then ``stalled``, refuses every later call, and the folder handle stays with the blocked
+    thread - it is never closed under a running call. A stalled run reads nothing and ends
+    every series (fail closed); the thread may stay blocked until the process exits."""
+
+    def __init__(self, timeout: float, *, slice_s: float = 0.2) -> None:
+        self.timeout, self._slice = timeout, slice_s
+        self.stalled = False
+        self._jobs: queue.SimpleQueue[Any] = queue.SimpleQueue()
+        self._thread = threading.Thread(target=self._serve, name="aido-wsb-inspect", daemon=True)
+        self._thread.start()
+
+    def _serve(self) -> None:
+        while True:
+            job = self._jobs.get()
+            if job is None:
+                return
+            call, box, ready = job
+            try:
+                box.append((True, call()))
+            except BaseException as exc:  # noqa: BLE001 - handed to the waiting caller
+                box.append((False, exc))
+            finally:
+                ready.set()
+
+    def call(self, call: Callable[[], Any]) -> Any:
+        """``call()`` on the inspector thread; its result or exception, or InspectionStalled
+        once ``timeout`` real seconds passed (then the inspector stays stalled)."""
+        if self.stalled:
+            raise InspectionStalled("an earlier output inspection is still blocked")
+        box: list[tuple[bool, Any]] = []
+        ready = threading.Event()
+        self._jobs.put((call, box, ready))
+        end = time.monotonic() + self.timeout
+        while not ready.wait(max(0.0, min(self._slice, end - time.monotonic()))):
+            if time.monotonic() >= end:
+                self.stalled = True
+                raise InspectionStalled(f"output inspection blocked for {self.timeout}s")
+        ok, value = box[0]
+        if not ok:
+            raise value
+        return value
+
+    def close(self, watch: OutputWatch) -> None:
+        """Closes ``watch`` on the inspector thread after any call still running there, then
+        ends the thread; never waits. A stalled call keeps its handle (see class)."""
+        self._jobs.put((watch.close, [], threading.Event()))
+        self._jobs.put(None)
 
 
 def _bounded_str(value: Any, limit: int) -> bool:
@@ -1623,24 +1713,6 @@ def _clean_result(data: Any, run_id: str) -> tuple[dict | None, str]:
     return clean, ""
 
 
-def read_guest_result(output_dir: Path, run_id: str, limit: int) -> tuple[dict | None, str]:
-    """Read ``result.json`` as untrusted data. Returns (result, problem); problem is ''.
-
-    Every malformed input becomes a problem string, never an exception (review WSB1). The
-    file is opened as itself - a link, junction or other reparse point is refused, never
-    followed (WSB10-2)."""
-    path = output_dir / RESULT_FILE
-    try:
-        fd = open_regular_nofollow(path)
-    except FileNotFoundError:
-        return None, "no result file"
-    except WsbError:
-        return None, "result is not a regular file"
-    except OSError as exc:
-        return None, f"result not readable: {type(exc).__name__}"
-    return _read_result_fd(fd, run_id, limit)
-
-
 def _read_bounded(read: Callable[[int], bytes], limit: int) -> bytes:
     """At most ``limit`` + 1 bytes, however the reads are split."""
     raw = b""
@@ -1663,18 +1735,9 @@ def _read_handle(handle: int, size: int) -> bytes:
     return buffer.raw[: done.value]
 
 
-def _read_result_fd(fd: int, run_id: str, limit: int) -> tuple[dict | None, str]:
-    """Bounded read and strict decoding of an opened result file; closes ``fd``."""
-    try:
-        if os.fstat(fd).st_size > limit:
-            return None, "result file too large"
-        raw = _read_bounded(lambda n: os.read(fd, n), limit)
-    finally:
-        os.close(fd)
-    return _decode_result(raw, run_id, limit)
-
-
 def _decode_result(raw: bytes, run_id: str, limit: int) -> tuple[dict | None, str]:
+    """Untrusted bytes to a clean result; every malformed input becomes a problem string,
+    never an exception (review WSB1)."""
     if len(raw) > limit:
         return None, "result file too large"
     try:
@@ -1860,7 +1923,7 @@ RECONCILE_QUIET = 20.0  # seconds without any of our ids before "stopped" is bel
 class SandboxRun:
     run_id: str
     status: str  # completed, host_timeout, output_violation, invalid_result, launch_error,
-    #             busy, unavailable, cancelled, stop_failed, refused
+    #             busy, unavailable, cancelled, stop_failed, refused, io_stalled
     guest: dict | None = None
     problem: str = ""
     seconds: float = 0.0
@@ -1871,6 +1934,13 @@ class SandboxRun:
     events: list[str] = field(default_factory=list)
     # One record per reconciliation attempt (WSB9-3): queries, quiet window, timing, ids.
     stop_checks: list[dict[str, Any]] = field(default_factory=list)
+    # WSB13-3: ``stopped`` covers the sandbox VM only. The host-side ``wsb exec`` client is
+    # reported separately (None = none was launched), and ``cleanup_complete`` is True only
+    # when both are confirmed; None = nothing was started, so nothing needed cleaning up.
+    client_ended: bool | None = None
+    cleanup_complete: bool | None = None
+    # WSB13-2: a call on the output did not return in time; nothing was read, stop the series.
+    io_stalled: bool = False
 
 
 def _free_mb() -> int | None:
@@ -2089,8 +2159,15 @@ def _run_staged(
     except (WsbError, OSError) as exc:
         run.status, run.problem = "refused", f"output folder: {exc}"[:400]
         return run
+    inspector = Inspector(settings.inspect_timeout)
     try:
-        if watch.usage(max_files=1).files:
+        try:
+            empty = not inspector.call(lambda: watch.usage(max_files=1)).files
+        except (InspectionStalled, WsbError, OSError) as exc:
+            run.status, run.problem = "refused", f"output folder: {type(exc).__name__}"
+            run.io_stalled = inspector.stalled
+            return run
+        if not empty:
             run.status, run.problem = "refused", "output folder is not empty before the launch"
             return run
         try:
@@ -2099,10 +2176,22 @@ def _run_staged(
             run.status, run.problem = "busy", f"sandbox state unknown ({exc}); nothing started"
             return run
         return _supervise(
-            staged, run, launcher, settings, clock, sleep, cancelled, free_mb, before, watch
+            staged,
+            run,
+            launcher,
+            settings,
+            clock,
+            sleep,
+            cancelled,
+            free_mb,
+            before,
+            watch,
+            inspector,
         )
     finally:
-        watch.close()
+        if inspector.stalled:
+            run.events.append("output folder handle left with the blocked inspection thread")
+        inspector.close(watch)
 
 
 def _supervise(
@@ -2116,10 +2205,17 @@ def _supervise(
     free_mb: Callable[[], int | None],
     before: set[str],
     watch: OutputWatch,
+    inspector: Inspector,
 ) -> SandboxRun:
     """Start, watch through ``watch`` (output entries are only opened relative to the held
     folder, as themselves, for metadata while the guest may run - nothing is followed),
-    always stop, then - only after a verified stop - audit strictly and read."""
+    always stop, then - only after a verified stop *and* a confirmed end of the host-side
+    ``wsb exec`` client - audit strictly and read.
+
+    This thread is the watchdog (WSB13-2): every call on the output runs on ``inspector``
+    and is waited for at most ``settings.inspect_timeout`` real seconds; the deadline is
+    judged after every look, before a completion marker counts, so a look that returns late
+    with ``done`` is still a ``host_timeout``."""
     started = clock()
     deadline = started + settings.test_timeout + settings.start_timeout
     handle: str | None = None
@@ -2128,6 +2224,23 @@ def _supervise(
     body_error: BaseException | None = None  # interrupt of the start/watch body (WSB8-4)
     known: set[str] = set()
     attempted = False
+    limit = settings.output_file_limit
+
+    def judge(state: OutputState) -> str:
+        """'' to go on; otherwise the run ends here with the status set."""
+        run.output_bytes, run.output_files = state.bytes, state.files
+        if state.violation:
+            run.status, run.problem = "output_violation", state.violation
+        elif state.bytes > settings.output_limit_bytes:
+            run.status, run.problem = "output_violation", f"{state.bytes} bytes"
+        elif clock() >= deadline:  # before the marker counts (WSB13-2)
+            run.status, run.problem = "host_timeout", "no result before the host deadline"
+        elif state.done:  # same look as the link check; the marker's content is never read
+            run.status = "completed"
+        else:
+            return ""
+        return run.status
+
     try:
         attempted = True  # from here on, cleanup reconciles whatever may have started
         handle = launcher.start(staged, known)
@@ -2138,31 +2251,13 @@ def _supervise(
             free = free_mb()
             if free is not None:
                 run.host_min_free_mb = min(free, run.host_min_free_mb or free)
-            state = watch.usage(max_files=settings.output_file_limit)
-            run.output_bytes, run.output_files = state.bytes, state.files
-            if state.violation:
-                run.status, run.problem = "output_violation", state.violation
-                break
-            if state.bytes > settings.output_limit_bytes:
-                run.status, run.problem = "output_violation", f"{state.bytes} bytes"
-                break
-            if state.done:  # same look as the link check; the marker's content is never read
-                run.status = "completed"
+            if judge(inspector.call(lambda: watch.usage(max_files=limit))):
                 break
             code = guest_process.poll()
             if code not in (None, 0):
                 # One more look, judged right here (WSB11-2): a violation stops, a marker that
                 # appeared just now completes, anything else is the failed client.
-                again = watch.usage(max_files=settings.output_file_limit)
-                run.output_bytes, run.output_files = again.bytes, again.files
-                problem = again.violation or (
-                    f"{again.bytes} bytes" if again.bytes > settings.output_limit_bytes else ""
-                )
-                if problem:
-                    run.status, run.problem = "output_violation", problem
-                elif again.done:
-                    run.status = "completed"
-                else:
+                if not judge(inspector.call(lambda: watch.usage(max_files=limit))):
                     run.status, run.problem = "launch_error", f"wsb exec failed ({code})"
                 break
             if cancelled():
@@ -2175,6 +2270,9 @@ def _supervise(
                 run.status, run.problem = "invalid_result", "sandbox ended without a result"
                 break
             sleep(settings.poll_interval)
+    except InspectionStalled as exc:
+        run.io_stalled = True
+        run.status, run.problem = "io_stalled", f"{exc}; sandbox stopped, nothing read"
     except Exception as exc:  # noqa: BLE001 - any start/watch failure: reported, then cleanup
         run.status, run.problem = "launch_error", f"{type(exc).__name__}: {exc}"[:400]
         if isinstance(exc, StartUnclear):
@@ -2195,6 +2293,10 @@ def _supervise(
                 # Host-side client only; the sandbox itself was stopped above (WSB7-4).
                 client_pending, client_ended = _end_client(guest_process, run)  # always runs
                 pending = pending or client_pending
+                run.client_ended = client_ended
+            # WSB13-3: judged *before* any interrupt is re-raised, so on_result and every
+            # caller see an incomplete cleanup on the interrupt path too.
+            _settle(run, client_ended)
             run.seconds = round(clock() - started, 1)
             if body_error is not None:
                 if pending is not None and pending is not body_error:
@@ -2207,21 +2309,19 @@ def _supervise(
         run.seconds = round(clock() - started, 1)
         if body_error is not None:
             raise body_error
-    if attempted and not client_ended:
-        run.events.append("WARNING: the wsb exec client could not be confirmed as ended")
-        run.status, run.problem = "stop_failed", "exec client may still run; result not read"
-        return run
-    if attempted and not run.stopped:
-        run.events.append("WARNING: sandbox not verified as stopped (or ownership unknown)")
-        run.status, run.problem = "stop_failed", "sandbox may still run; result not read"
-        return run
+    if attempted and not run.cleanup_complete:
+        return run  # stop_failed, set by _settle: nothing is read
     if run.status == "completed":
         # The guest is verified as stopped: a last look at everything it left, every entry
-        # opened only as itself, before the one result file is read.
+        # opened only as itself, before the one result file is read - both bounded too.
         try:
-            final = watch.final_audit(
-                max_files=settings.output_file_limit, max_bytes=settings.output_limit_bytes
+            final = inspector.call(
+                lambda: watch.final_audit(max_files=limit, max_bytes=settings.output_limit_bytes)
             )
+        except InspectionStalled as exc:
+            run.io_stalled = True
+            run.status, run.problem = "io_stalled", f"{exc} after the stop; nothing read"
+            return run
         except (WsbError, OSError) as exc:
             final = OutputState(0, 0, f"output not inspectable: {type(exc).__name__}")
         run.output_bytes, run.output_files = final.bytes, final.files
@@ -2229,12 +2329,39 @@ def _supervise(
             run.status = "output_violation"
             run.problem = final.violation or "completion marker gone after the stop"
             return run
-        guest, problem = watch.read_result(staged.run_id, settings.result_limit_bytes)
+        try:
+            guest, problem = inspector.call(
+                lambda: watch.read_result(staged.run_id, settings.result_limit_bytes)
+            )
+        except InspectionStalled as exc:
+            run.io_stalled = True
+            run.status, run.problem = "io_stalled", f"{exc} while reading; nothing used"
+            return run
         if guest is None:
             run.status, run.problem = "invalid_result", problem
         else:
             run.guest = guest
     return run
+
+
+def _settle(run: SandboxRun, client_ended: bool) -> None:
+    """``cleanup_complete`` = sandbox verified as stopped *and* host-side client confirmed as
+    ended (WSB13-3). Otherwise the run is ``stop_failed`` - whatever it was before, which is
+    kept in ``problem`` and the events; nothing is read and no further run may start."""
+    run.cleanup_complete = run.stopped and client_ended
+    if run.cleanup_complete:
+        return
+    missing = []
+    if not client_ended:
+        run.events.append("WARNING: the wsb exec client could not be confirmed as ended")
+        missing.append("exec client may still run")
+    if not run.stopped:
+        run.events.append("WARNING: sandbox not verified as stopped (or ownership unknown)")
+        missing.append("sandbox may still run")
+    before = f"{run.status}: {run.problem}" if run.problem else run.status
+    run.events.append(f"status before the incomplete cleanup: {before}"[:400])
+    run.status = "stop_failed"
+    run.problem = f"{'; '.join(missing)}; result not read (was {before})"[:400]
 
 
 def _cleanup(

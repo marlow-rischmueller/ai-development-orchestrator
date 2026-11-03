@@ -19,7 +19,6 @@ from aido.sandbox.wsb import (
     WsbError,
     WsbSettings,
     check_pilot_root,
-    read_guest_result,
     run_staged,
     stage_run,
 )
@@ -253,6 +252,14 @@ GOOD = {
         "output_tail": "1 passed",
     },
 }
+
+
+def read_guest_result(out: Path, run_id: str, limit: int) -> tuple[dict | None, str]:
+    """The only result reader left (WSB13-1): relative to a held folder handle. Its audit
+    gate is tested separately; here it is opened so the reader's own checks are exercised."""
+    with wsb.OutputWatch.open(out) as watch:
+        watch._audited = True  # test only: the reader's own checks, without the audit gate
+        return watch.read_result(run_id, limit)
 
 
 def test_result_reader_accepts_only_bounded_well_formed_results(tmp_path: Path) -> None:
