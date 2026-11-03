@@ -175,6 +175,18 @@ unlesbares XML – ist ein Befund.
      (`wsb_pilot.settled`).
   5. *Ergebnisintegrität* ist davon unabhängig: auch ein vollständig sauberer Lauf liefert
      nur ein **gastberichtetes** Ergebnis (s. Grenze 1, `forged-valid`).
+- **WSB14 (Codex-Runde WSB13-CODEX, 03.11.2026):** (1) Wird das Warten auf einen noch
+  laufenden Prüfaufruf unterbrochen (Strg+C), gilt der Prüf-Thread als hängend
+  (`io_stalled`), nie als sauber beendet. (2) Die Fertig-Markierung setzt nur den
+  Zwischenstatus `incomplete`; `completed` erst nach Aufräumen, strengem Audit und gültigem
+  Ergebnis – bricht der Lauf danach ab, sieht `on_result` `cancelled`/`launch_error`, nie
+  `completed`. (3) `client_state`: `not_launched`, `unknown` (`launch_guest` kehrte nicht
+  zurück, z. B. Strg+C nach dem Prozessstart), `not_created` (nur `LauncherError`: `Popen`
+  scheiterte), `launched`, `ended`, `alive`; `unknown`/`alive` ergeben `stop_failed`.
+  (4) Die Prüfungen **vor** dem Start (`recheck_staged`, Öffnen des Ausgabeordners) haben
+  keine Zeitgrenze – zu diesem Zeitpunkt existiert noch keine Sandbox. (5) Der
+  Werkzeugordner und AIDOs Gast-Runner sind vertrauenswürdige Quellen (eigener Bau bzw.
+  Repository); für sie gilt nur die Link-, nicht die Hardlink-Prüfung.
 - **WSB13-4:** Beim Kopieren in die Eingabe wird jede Datei mit mehr als einem Namen
   (Hardlink, geprüft am geöffneten Objekt) abgelehnt; ein Hardlink könnte private Daten
   außerhalb des Quellbaums einbringen. Ausgenommen ist nur AIDOs eigener Gast-Runner.

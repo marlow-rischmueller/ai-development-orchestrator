@@ -100,11 +100,11 @@ class FsRecorder:
         self.calls.append((label, "", False))
         self.event(label)
 
-    def event(self, kind: str, **facts) -> None:
+    def event(self, kind: str, **facts) -> dict:
         with self._lock:
-            self.events.append(
-                {"seq": len(self.events), "t": time.perf_counter(), "kind": kind, **facts}
-            )
+            record = {"seq": len(self.events), "t": time.perf_counter(), "kind": kind, **facts}
+            self.events.append(record)
+            return record
 
     def start(self) -> FsRecorder:
         mp, add = self._mp, self._add
@@ -172,11 +172,13 @@ class FsRecorder:
 
                 def CreateFileW(self, path, access, share, sa, disposition, flags, template):  # noqa: N802
                     add("create", path, not flags & wsb.FILE_FLAG_OPEN_REPARSE_POINT)
+                    record = None
+                    if not self_._paused:
+                        record = self_.event("create", path=_norm(path), access=access, flags=flags)
                     handle = kernel.CreateFileW(
                         path, access, share, sa, disposition, flags, template
                     )
-                    if not self_._paused:
-                        self_.event("create", path=_norm(path), access=access, flags=flags)
+                    if record is not None:
                         self_._handles[int(handle or 0)] = _norm(path)
                     return handle
 
@@ -189,6 +191,15 @@ class FsRecorder:
             self_ = self
             proxy = Proxy()
             mp.setattr(wsb, "_k32", lambda: proxy)
+        real_reconcile = wsb._reconcile
+
+        def reconcile(*args, **kwargs):  # WSB14-5: the verified stop, as its own mark
+            verified = real_reconcile(*args, **kwargs)
+            if verified:
+                self.mark("VERIFIED")
+            return verified
+
+        mp.setattr(wsb, "_reconcile", reconcile)
         real_nt = getattr(wsb, "_ntdll", None)
         if real_nt is not None:
             ntdll = real_nt()
@@ -204,20 +215,23 @@ class FsRecorder:
                     name = text.Buffer[: text.Length // 2] if text.Buffer else ""
                     options = rest[5]
                     follows = not options & 0x00200000  # FILE_OPEN_REPARSE_POINT
+                    record = None
                     if not self_._paused:
                         native.append((name, attrs.RootDirectory or 0, follows, access, options))
-                    status = ntdll.NtCreateFile(box, access, attributes, *rest)
-                    if not self_._paused:
-                        handle = int(box._obj.value or 0)
-                        self_._handles[handle] = name
-                        self_.event(
+                        # Logged when the call *begins* (WSB14-5): an open that starts before
+                        # the verified stop counts as before it, however long it takes.
+                        record = self_.event(
                             "native",
                             name=name,
                             root=attrs.RootDirectory or 0,
                             access=access,
                             options=options,
-                            handle=handle,
+                            handle=0,
                         )
+                    status = ntdll.NtCreateFile(box, access, attributes, *rest)
+                    if record is not None:
+                        record["handle"] = int(box._obj.value or 0)
+                        self_._handles[record["handle"]] = name
                     return status
 
             nt_proxy = NtProxy()
@@ -245,18 +259,29 @@ class FsRecorder:
         labels = [i for i, c in enumerate(self.calls) if c[0] == label]
         return self.calls[: labels[0]] if labels else list(self.calls)
 
-    def access_problems(self, stop: str = "STOP") -> list[str]:
-        """WSB13-5: what the host did to guest-writable entries, judged against the first
-        verified stop. Before it: native opens only for metadata (FILE_READ_ATTRIBUTES |
-        SYNCHRONIZE), relative to a held folder, never following, and no ReadFile at all.
-        At any time: no native open that follows or is not relative to a folder handle."""
+    def access_problems(self, stop: str = "VERIFIED", output: Path | None = None) -> list[str]:
+        """WSB13-5/WSB14-5: what the host did to guest-writable entries, judged against the
+        first *verified* stop (not a stop attempt; opens by the time they began). Before it:
+        native opens only for metadata (FILE_READ_ATTRIBUTES | SYNCHRONIZE), relative to a
+        held folder, never following, no ReadFile; CreateFileW on ``output`` or below only
+        for listing/metadata. At any time: nothing that follows a link."""
         metadata = wsb.FILE_READ_ATTRIBUTES | wsb.SYNCHRONIZE
+        listing = metadata | wsb.FILE_LIST_DIRECTORY
+        out = _norm(output) if output is not None else None
         marks = [e["seq"] for e in self.events if e["kind"] == stop]
         cut = marks[0] if marks else len(self.events)
         problems = []
         for e in self.events:
             early = e["seq"] < cut
-            if e["kind"] == "native":
+            if e["kind"] == "create":
+                if not e["flags"] & wsb.FILE_FLAG_OPEN_REPARSE_POINT:
+                    problems.append(f"CreateFileW follows links: {e['path']}")
+                inside = out is not None and (
+                    e["path"] == out or e["path"].startswith(out + chr(92))
+                )
+                if early and inside and e["access"] & ~listing:
+                    problems.append(f"content open before the stop: {e['path']}")
+            elif e["kind"] == "native":
                 if e["root"] == 0 or not e["options"] & 0x00200000:
                     problems.append(f"native open not as itself: {e['name']}")
                 if early and e["access"] & ~metadata:
@@ -567,10 +592,11 @@ def test_output_entries_are_opened_for_metadata_only_while_the_guest_may_run(
     assert fs.native and len({root for _, root, _, _, _ in fs.native}) == 1
     assert all(root != 0 and not follows for _, root, follows, _, _ in fs.native)
     assert {name for name, *_ in fs.native} == {"result.json", "done"}
-    # WSB13-5: access masks and order against the stop - metadata only before it, the one
-    # content open and read of result.json after it, relative to the held folder.
-    assert fs.access_problems() == []
-    stop = next(e["seq"] for e in fs.events if e["kind"] == "STOP")
+    # WSB13-5/WSB14-5: access masks and order against the *verified* stop - metadata only
+    # before it, the one content open and read of result.json after it.
+    assert fs.access_problems(output=staged.output_dir) == []
+    stop = next(e["seq"] for e in fs.events if e["kind"] == "VERIFIED")
+    assert stop > next(e["seq"] for e in fs.events if e["kind"] == "STOP")
     early = [e for e in fs.events if e["kind"] == "native" and e["seq"] < stop]
     assert early and all(e["access"] == wsb.FILE_READ_ATTRIBUTES | wsb.SYNCHRONIZE for e in early)
     late_read = [e for e in fs.events if e["kind"] == "read" and e["seq"] > stop]
@@ -873,6 +899,11 @@ def test_a_result_symlink_to_a_regular_file_is_never_opened_through(tmp_path, fs
     fs.start()
     assert read_guest_result(out, "r1", 4096) == (None, "result is not a regular file")
     with wsb.OutputWatch.open(out) as watch:
+        # WSB14-4: without a passing audit nothing is read; the audit itself refuses the link.
+        assert watch.read_result("r1", 4096)[0] is None
+        assert watch.final_audit(max_files=20, max_bytes=1 << 20).violation
+        assert watch.read_result("r1", 4096)[0] is None
+        watch._audited = True  # test only: the reader's own refusal, without the audit gate
         assert watch.read_result("r1", 4096) == (None, "result is not a regular file")
     assert fs.through(out / "result.json") == [] and fs.inside(target) == []
 

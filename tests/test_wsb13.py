@@ -353,3 +353,149 @@ def test_recorder_sees_a_read_before_the_stop(root, project, fs, monkeypatch) ->
 def test_recorder_sees_a_following_open(root, project, fs, monkeypatch) -> None:
     monkeypatch.setattr(wsb, "_FILE_OPEN_REPARSE_POINT", 0)  # mutation: follow links
     assert any("not as itself" in p for p in _recorded_run(root, project, fs))
+
+
+# --- WSB14 (Codex round WSB13-CODEX on 3722f5a) ------------------------------------------------
+
+
+class _InterruptingInspector(wsb.Inspector):
+    """Delivers Ctrl+C inside the wait for a call that is still running (WSB14-1)."""
+
+    armed = threading.Event()
+
+    def _wait(self, ready, seconds):
+        if self.armed.is_set() and not ready.is_set():
+            self.armed.clear()
+            raise KeyboardInterrupt
+        return ready.wait(seconds)
+
+
+def test_an_interrupted_wait_leaves_the_inspector_stalled() -> None:
+    # counter-check: 3722f5a left stalled=False after an interrupted wait.
+    inspector = _InterruptingInspector(5.0)
+    gate = threading.Event()
+    _InterruptingInspector.armed.set()
+    with pytest.raises(KeyboardInterrupt):
+        inspector.call(lambda: gate.wait(60))
+    assert inspector.stalled
+    gate.set()
+    done = _InterruptingInspector(5.0)
+    assert done.call(lambda: 7) == 7 and not done.stalled  # finished calls stay clean
+
+
+def test_ctrl_c_during_a_blocked_look_is_never_settled(root, project, monkeypatch) -> None:
+    # counter-check (WSB14-1): 3722f5a reported cancelled, io_stalled=False, settled=True.
+    release = _blocking(monkeypatch, "usage", after=1)
+    monkeypatch.setattr(wsb, "Inspector", _InterruptingInspector)
+    seen: list = []
+    real_running = FakeLauncher.running
+
+    class Arming(FakeLauncher):
+        def running(self, handle):
+            _InterruptingInspector.armed.set()  # the next blocked wait gets Ctrl+C
+            return real_running(self, handle)
+
+    def arm_on_start(self, staged, owned):
+        _InterruptingInspector.armed.set()
+        return FakeLauncher.start(self, staged, owned)
+
+    monkeypatch.setattr(Arming, "start", arm_on_start)
+    try:
+        box = _bounded(_staged(root, project), Arming(_guest_ok), on_result=seen.append)
+    finally:
+        release.set()
+    assert isinstance(box.get("error"), KeyboardInterrupt)
+    (run,) = seen
+    assert run.io_stalled and run.status == "cancelled" and run.guest is None
+    assert run.stopped and not wsb_pilot.settled(run)
+
+
+def test_completed_is_never_reported_before_the_result_was_read(root, project) -> None:
+    # counter-check (WSB14-2): an interrupt in the first stop attempt after the marker made
+    # on_result see "completed" with no result.
+    class InterruptedStop(FakeLauncher):
+        interrupted = False
+
+        def stop(self, handle):
+            super().stop(handle)
+            if not self.interrupted:
+                self.interrupted = True
+                raise KeyboardInterrupt
+
+    seen: list = []
+    box = _bounded(_staged(root, project), InterruptedStop(_guest_ok), on_result=seen.append)
+    assert isinstance(box.get("error"), KeyboardInterrupt)
+    (run,) = seen
+    assert run.status != "completed" and run.guest is None
+    assert run.status == "cancelled" and "completion marker" in run.problem
+
+
+def test_an_error_in_the_final_audit_is_not_reported_as_completed(
+    root, project, monkeypatch
+) -> None:
+    def broken(self, **kwargs):
+        raise RuntimeError("unexpected")
+
+    monkeypatch.setattr(wsb.OutputWatch, "final_audit", broken)
+    seen: list = []
+    box = _bounded(_staged(root, project), FakeLauncher(_guest_ok), on_result=seen.append)
+    assert isinstance(box.get("error"), RuntimeError)
+    (run,) = seen
+    assert run.status == "launch_error" and run.guest is None
+
+
+def test_a_normal_run_still_ends_completed_with_its_result(root, project) -> None:
+    run = _bounded(_staged(root, project), FakeLauncher(_guest_ok))["run"]
+    assert run.status == "completed" and run.problem == "" and run.guest is not None
+
+
+def test_an_interrupt_inside_launch_guest_leaves_the_client_unknown(root, project) -> None:
+    # counter-check (WSB14-3): 3722f5a reported client_ended=None, cleanup_complete=True.
+    created: list = []
+
+    class LeakyLaunch(FakeLauncher):
+        def launch_guest(self, handle):
+            created.append(FakeGuestProcess())  # the process exists ...
+            raise KeyboardInterrupt  # ... but never reaches the supervisor
+
+    seen: list = []
+    box = _bounded(_staged(root, project), LeakyLaunch(), on_result=seen.append)
+    assert isinstance(box.get("error"), KeyboardInterrupt)
+    (run,) = seen
+    assert run.client_state == "unknown" and run.client_ended is False
+    assert run.cleanup_complete is False and run.status == "stop_failed"
+    assert run.stopped and not wsb_pilot.settled(run)
+
+
+def test_a_launcher_error_means_no_client_was_created(root, project) -> None:
+    launcher = FakeLauncher(_guest_ok, launch_error=wsb.LauncherError("wsb exec failed: OSError"))
+    run = _bounded(_staged(root, project), launcher)["run"]
+    assert run.client_state == "not_created" and run.cleanup_complete is True
+    assert run.status == "launch_error"
+
+
+def test_recorder_controls_for_the_verified_stop_boundary(monkeypatch) -> None:
+    # WSB14-5: synthetic event streams; the recorder must flag each of these.
+    from test_wsb_nofollow import FsRecorder
+
+    metadata = wsb.FILE_READ_ATTRIBUTES | wsb.SYNCHRONIZE
+    reparse = 0x00200000
+
+    def problems(*events) -> list[str]:
+        fs = FsRecorder(monkeypatch)
+        for kind, facts in events:
+            fs.event(kind, **facts)
+        return fs.access_problems(output=Path("C:/out"))
+
+    native = {"name": "result.json", "root": 4, "options": reparse, "handle": 8}
+    read = ("native", {**native, "access": wsb.GENERIC_READ})
+    assert problems(("STOP", {}), read, ("VERIFIED", {}))  # between attempt and verification
+    assert problems(("STOP", {}), ("read", {"handle": 8, "name": "result.json"}), ("VERIFIED", {}))
+    assert problems(read, ("STOP", {}), ("VERIFIED", {}))  # begun before the stop
+    out = os.path.normcase(str(Path("C:/out/result.json")))
+    following = ("create", {"path": out, "access": metadata, "flags": 0})
+    assert problems(("VERIFIED", {}), following)  # following CreateFileW, at any time
+    content = ("create", {"path": out, "access": wsb.GENERIC_READ, "flags": 0x00200000})
+    assert problems(content, ("VERIFIED", {}))
+    assert problems(("VERIFIED", {}), content) == []  # after the verified stop: allowed
+    assert problems(("native", {**native, "access": metadata}), ("VERIFIED", {})) == []

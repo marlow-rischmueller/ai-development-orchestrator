@@ -1637,21 +1637,32 @@ class Inspector:
 
     def call(self, call: Callable[[], Any]) -> Any:
         """``call()`` on the inspector thread; its result or exception, or InspectionStalled
-        once ``timeout`` real seconds passed (then the inspector stays stalled)."""
+        once ``timeout`` real seconds passed (then the inspector stays stalled). A wait left
+        by an interrupt while the call is still unresolved also marks the inspector stalled
+        (WSB14-1): its outcome is unknown and the folder handle stays with that call."""
         if self.stalled:
             raise InspectionStalled("an earlier output inspection is still blocked")
         box: list[tuple[bool, Any]] = []
         ready = threading.Event()
         self._jobs.put((call, box, ready))
         end = time.monotonic() + self.timeout
-        while not ready.wait(max(0.0, min(self._slice, end - time.monotonic()))):
-            if time.monotonic() >= end:
+        try:
+            while not self._wait(ready, max(0.0, min(self._slice, end - time.monotonic()))):
+                if time.monotonic() >= end:
+                    self.stalled = True
+                    raise InspectionStalled(f"output inspection blocked for {self.timeout}s")
+        except BaseException:
+            if not ready.is_set():
                 self.stalled = True
-                raise InspectionStalled(f"output inspection blocked for {self.timeout}s")
+            raise
         ok, value = box[0]
         if not ok:
             raise value
         return value
+
+    @staticmethod
+    def _wait(ready: threading.Event, seconds: float) -> bool:
+        return ready.wait(seconds)  # one slice; a seam for interrupt tests
 
     def close(self, watch: OutputWatch) -> None:
         """Closes ``watch`` on the inspector thread after any call still running there, then
@@ -1923,7 +1934,8 @@ RECONCILE_QUIET = 20.0  # seconds without any of our ids before "stopped" is bel
 class SandboxRun:
     run_id: str
     status: str  # completed, host_timeout, output_violation, invalid_result, launch_error,
-    #             busy, unavailable, cancelled, stop_failed, refused, io_stalled
+    #             busy, unavailable, cancelled, stop_failed, refused, io_stalled;
+    #             incomplete = marker seen, not yet audited/read (never a final state)
     guest: dict | None = None
     problem: str = ""
     seconds: float = 0.0
@@ -1939,6 +1951,9 @@ class SandboxRun:
     # when both are confirmed; None = nothing was started, so nothing needed cleaning up.
     client_ended: bool | None = None
     cleanup_complete: bool | None = None
+    # not_launched | unknown (launch_guest did not return) | not_created | launched | ended |
+    # alive (WSB14-3); only not_launched, not_created and ended allow cleanup_complete.
+    client_state: str = "not_launched"
     # WSB13-2: a call on the output did not return in time; nothing was read, stop the series.
     io_stalled: bool = False
 
@@ -2105,7 +2120,11 @@ def run_staged(
     run = SandboxRun(staged.run_id, "launch_error")
     try:
         _run_staged(staged, run, launcher, settings, clock, sleep, cancelled, free_mb)
-    except BaseException:
+    except BaseException as exc:
+        if run.status == "incomplete":  # WSB14-2: never reported as a finished run
+            run.status = "cancelled" if not isinstance(exc, Exception) else "launch_error"
+            run.problem = f"{type(exc).__name__} after the completion marker; nothing read"
+            run.guest = None
         _report(on_result, run, swallow_all=True)  # the original exception always wins
         raise
     _report(on_result, run, swallow_all=False)
@@ -2189,7 +2208,8 @@ def _run_staged(
             inspector,
         )
     finally:
-        if inspector.stalled:
+        if inspector.stalled:  # every path, also an interrupt, before on_result (WSB14-1)
+            run.io_stalled = True
             run.events.append("output folder handle left with the blocked inspection thread")
         inspector.close(watch)
 
@@ -2212,8 +2232,10 @@ def _supervise(
     always stop, then - only after a verified stop *and* a confirmed end of the host-side
     ``wsb exec`` client - audit strictly and read.
 
-    This thread is the watchdog (WSB13-2): every call on the output runs on ``inspector``
-    and is waited for at most ``settings.inspect_timeout`` real seconds; the deadline is
+    This thread is the watchdog (WSB13-2): from the launch on, every call on the output
+    runs on ``inspector`` and is waited for at most ``settings.inspect_timeout`` real
+    seconds (the pre-launch checks and opening the folder run before any sandbox exists and
+    have no such bound - WSB14-6); the deadline is
     judged after every look, before a completion marker counts, so a look that returns late
     with ``done`` is still a ``host_timeout``."""
     started = clock()
@@ -2236,7 +2258,8 @@ def _supervise(
         elif clock() >= deadline:  # before the marker counts (WSB13-2)
             run.status, run.problem = "host_timeout", "no result before the host deadline"
         elif state.done:  # same look as the link check; the marker's content is never read
-            run.status = "completed"
+            # Provisional (WSB14-2): "completed" only after cleanup, audit and a valid result.
+            run.status, run.problem = "incomplete", "completion marker seen; not yet read"
         else:
             return ""
         return run.status
@@ -2245,7 +2268,13 @@ def _supervise(
         attempted = True  # from here on, cleanup reconciles whatever may have started
         handle = launcher.start(staged, known)
         run.events.append(f"started {handle}")
-        guest_process = launcher.launch_guest(handle)
+        run.client_state = "unknown"  # from here until launch_guest returns (WSB14-3)
+        try:
+            guest_process = launcher.launch_guest(handle)
+        except LauncherError:
+            run.client_state = "not_created"  # Popen failed: no client process exists
+            raise
+        run.client_state = "launched"
         run.events.append("guest runner launched (wsb exec)")
         while True:
             free = free_mb()
@@ -2294,6 +2323,12 @@ def _supervise(
                 client_pending, client_ended = _end_client(guest_process, run)  # always runs
                 pending = pending or client_pending
                 run.client_ended = client_ended
+                run.client_state = "ended" if client_ended else "alive"
+            elif run.client_state == "unknown":
+                # launch_guest was left without a result (e.g. an interrupt after the process
+                # was created): a client may run that nothing can reach (WSB14-3).
+                client_ended = run.client_ended = False
+                run.events.append("exec client launch outcome unknown")
             # WSB13-3: judged *before* any interrupt is re-raised, so on_result and every
             # caller see an incomplete cleanup on the interrupt path too.
             _settle(run, client_ended)
@@ -2311,7 +2346,7 @@ def _supervise(
             raise body_error
     if attempted and not run.cleanup_complete:
         return run  # stop_failed, set by _settle: nothing is read
-    if run.status == "completed":
+    if run.status == "incomplete":
         # The guest is verified as stopped: a last look at everything it left, every entry
         # opened only as itself, before the one result file is read - both bounded too.
         try:
@@ -2341,6 +2376,7 @@ def _supervise(
             run.status, run.problem = "invalid_result", problem
         else:
             run.guest = guest
+            run.status, run.problem = "completed", ""
     return run
 
 
