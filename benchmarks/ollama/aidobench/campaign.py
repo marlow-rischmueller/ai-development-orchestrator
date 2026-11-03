@@ -94,6 +94,15 @@ PROFILES: dict[str, dict[str, Any]] = {
         "think": "off",
         "hybrid": True,
     },
+    # Worker stage 2 (``suites/worker-v2``, focused campaigns only): like A, but 32k context,
+    # because the whole taskhub project is part of every prompt (suite manifest, profile W).
+    "W": {
+        "label": "W - wie A, 32k Kontext (worker-v2, ganzes Projekt im Prompt)",
+        "ctx_ladder": [32768],
+        "sampling": {"temperature": 0.2, "top_p": 0.9},
+        "num_predict": 16384,
+        "think": "off",
+    },
 }
 HYBRID_PROFILE = "H"
 FOCUSED_PROFILE = "A"  # focused campaigns over separately versioned suites
@@ -248,7 +257,20 @@ def build_plan(
         overlap = sorted(ids & {t.id for t in load_tasks()})
         if overlap:
             raise ValueError(f"suite reuses ids of the main suite: {', '.join(overlap)}")
+        all_suite_tasks = tasks
         tasks = [t for t in tasks if t.id in set(focused_tasks)]
+        focused_profile = str((manifest.get("profile") or {}).get("id") or FOCUSED_PROFILE)
+        if focused_profile not in PROFILES or PROFILES[focused_profile].get("hybrid"):
+            raise ValueError(f"suite profile {focused_profile!r} is not a known GPU profile")
+        variants: dict[str, dict[str, str]] = {}
+        if manifest.get("variants"):
+            # Every model sees every task once, in one wording, counterbalanced within the
+            # suite's pairs by the position of the model in --models (worker-v2).
+            from aidobench import workerv2
+
+            if list(models) != list(dict.fromkeys(models)):
+                raise ValueError("a model is listed twice")
+            variants = workerv2.assignment(list(models), all_suite_tasks)
     else:
         tasks = load_tasks()
         ids = {t.id for t in tasks}
@@ -291,7 +313,9 @@ def build_plan(
             if hybrid_tasks is not None:
                 record["assignment"] = dict.fromkeys(sorted(set(hybrid_tasks)), HYBRID_PROFILE)
             elif focused_suite is not None:
-                record["assignment"] = dict.fromkeys(sorted(t.id for t in tasks), FOCUSED_PROFILE)
+                record["assignment"] = dict.fromkeys(sorted(t.id for t in tasks), focused_profile)
+                if variants:
+                    record["variants"] = {t.id: variants[name][t.id] for t in tasks}
             else:
                 record["assignment"] = assignment(record["index"])
         entries.append(record)
@@ -340,7 +364,9 @@ def build_plan(
             suite_digest=extra_suite_digest(focused_suite),
             main_suite_digest=suite_digest(),
             focused_tasks=sorted(t.id for t in tasks),
-            profiles={FOCUSED_PROFILE: PROFILES[FOCUSED_PROFILE]},
+            focused_profile=focused_profile,
+            variants=bool(variants),
+            profiles={focused_profile: PROFILES[focused_profile]},
             pairs=[],
             adaptive_rules=[
                 "Fokussierte Messung: nur die ausgewählten Modelle und Aufgaben einer getrennt "
@@ -350,7 +376,7 @@ def build_plan(
                 "GPU-Nachweis und Warm-up vor jedem Modell wie in den GPU-Kampagnen; die "
                 "Einmal-Regel gilt über das gemeinsame Ledger.",
             ],
-            order="per model: the selected tasks in profile A",
+            order=f"per model: the selected tasks in profile {focused_profile}",
         )
     environment = {
         "at": _now(),
@@ -576,7 +602,11 @@ class Runner:
 
     def passes(self) -> None:
         if self.hybrid or self.focused:  # only the selected tasks, no stage rule
-            profile = HYBRID_PROFILE if self.hybrid else FOCUSED_PROFILE
+            profile = (
+                HYBRID_PROFILE
+                if self.hybrid
+                else str(self.plan.get("focused_profile") or FOCUSED_PROFILE)
+            )
             for model in self.models():
                 for stage in STAGES:
                     self.run_stage(model, profile, stage)
@@ -715,7 +745,16 @@ class Runner:
     def run_case(self, model: dict[str, Any], profile: str, task: Task) -> None:
         rel = self.case_rel(model, task.id)
         num_ctx = int(self.loaded.num_ctx or 0)
-        prompt, schema = render(task)
+        variant = (model.get("variants") or {}).get(task.id)
+        if task.variants:
+            if variant is None:  # a variant task never runs without its planned wording
+                self.log(f"{model['tag']}: no planned variant for {task.id}; skipped")
+                return
+            from aidobench import workerv2
+
+            prompt, schema = workerv2.render(task, variant)
+        else:
+            prompt, schema = render(task)
         think = think_for(profile, model["tag"], model.get("capabilities") or [])
         options = options_for(profile, num_ctx)
         request = chat_request(model["tag"], prompt, schema, options, KEEP_ALIVE, think)
@@ -740,6 +779,8 @@ class Runner:
             "profile": profile,
             "planned_profile": model["assignment"][task.id],
             "stage": task.difficulty,
+            **({"variant": variant} if variant is not None else {}),
+            "prompt_sha256": hashlib.sha256(prompt.encode("utf-8")).hexdigest(),
             "case": rel,
             "claimed_at": _now(),
         }
@@ -763,6 +804,7 @@ class Runner:
             "relocated": profile != model["assignment"][task.id],
             "model": model["tag"],
             "digest": model["digest"],
+            **({"variant": variant, "family": task.spec.get("family")} if variant else {}),
         }
         metrics: dict[str, Any] = {
             "started_at": started.isoformat(timespec="milliseconds"),
