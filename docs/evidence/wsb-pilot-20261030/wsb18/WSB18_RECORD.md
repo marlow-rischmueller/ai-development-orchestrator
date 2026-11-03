@@ -69,3 +69,7 @@ APPROVE ohne kritische/hohe Befunde. Umgesetzt in `7cc1822` und `bb0cde9`:
 
 Auftragsgemäß keine neue Sandbox, keine Modellantwort ausgeführt. Begrenzter Plan für die noch
 nötigen Gegenproben: [WSB18_LIVE_PLAN.md](WSB18_LIVE_PLAN.md).
+
+## 5. Externes Paket WSB18-EXT
+
+`C:\Users\Darts\Projects\AIDO-Reviews\WSB18-EXT_20261103\AIDO_review_WSB18-EXT_776c03b.zip`, sha256 `a38aff4b20510e8fd64d1d7a8081988fa69479a605f66fc6b41fa00dbf2b091c`, REVIEWED_SHA `776c03b` (Code `bb0cde9`), 842 Dateien, Manifest geprüft; enthält Git-Bundle, Release-Identität (`fab1013d…`, 376 Dateien), Rohprotokolle (Suite A, Live-Läufe, Journale, `runs/<id>/`), keine Modellantworten; Datenschutz-Scan: nur synthetische Test-Token in Tests. Auftrag `REVIEW_TASK_WSB18-EXT.md` daneben; Ergebnis als `REVIEW_RESULT_WSB18-EXT.md` dorthin. Ein vorbereitetes Paket ist keine bestandene Prüfung. Codex nicht versucht (Limit bis 04.11.2026 17:56).

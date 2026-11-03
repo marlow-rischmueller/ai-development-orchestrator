@@ -20,7 +20,7 @@ Live-Plan [WSB18_LIVE_PLAN.md](evidence/wsb-pilot-20261030/wsb18/WSB18_LIVE_PLAN
   Live-Probe) / E (Restrisiko ausdrücklich annehmen) brauchen eine **Nutzerentscheidung**.
 - **Tests:** Suite A `bb0cde9` 1378/33/214; relevante Dateien 644 passed/4 skipped; Gegenproben
   57/57 (WSB18) + 7/7 (SUB18) scheitern am Vorstand; Ruff/Format/`git diff --check` sauber.
-- **Codex:** Limit bis 04.11.2026 17:56 – nicht versucht. Externes Paket **WSB18-EXT**: PKG18_LINE.
+- **Codex:** Limit bis 04.11.2026 17:56 – nicht versucht. Externes Paket **WSB18-EXT**: `C:\Users\Darts\Projects\AIDO-Reviews\WSB18-EXT_20261103\AIDO_review_WSB18-EXT_776c03b.zip`, sha256 `a38aff4b20510e8fd64d1d7a8081988fa69479a605f66fc6b41fa00dbf2b091c`, REVIEWED_SHA `776c03b` (Code `bb0cde9`), 842 Dateien, Manifest geprüft; enthält Git-Bundle, Release-Identität (`fab1013d…`, 376 Dateien), Rohprotokolle (Suite A, Live-Läufe, Journale, `runs/<id>/`), keine Modellantworten; Datenschutz-Scan: nur synthetische Test-Token in Tests.
 - **Keine Live-Starts, keine Modellantwort ausgeführt.** Gate für die 47 Antworten **geschlossen**:
   WSB18-3 offen, unabhängige Prüfung von `bb0cde9` fehlt, Live-Plan L0–L3 (13 Starts) nicht
   ausgeführt.
