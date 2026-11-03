@@ -288,10 +288,17 @@ def check_loaded_modules(root: Path) -> None:
             raise ReleaseError(f"module {name} is loaded from outside the release tree")
 
 
-def _git(git: str, root: Path, *args: str) -> bytes:
+def _git(git: str, root: Path, *args: str, stdin: bytes | None = None) -> bytes:
+    # No inherited GIT_DIR/GIT_WORK_TREE/GIT_INDEX_FILE etc.: the tree at ``root`` decides.
+    env = {k: v for k, v in os.environ.items() if not k.upper().startswith("GIT_")}
     try:
         done = subprocess.run(  # noqa: S603 - fixed argv, no shell
-            [git, "-C", str(root), *args], capture_output=True, timeout=60, check=False
+            [git, "-C", str(root), *args],
+            input=stdin,
+            capture_output=True,
+            timeout=120,
+            check=False,
+            env=env,
         )
     except (OSError, subprocess.SubprocessError) as exc:
         raise ReleaseError(f"git failed: {type(exc).__name__}") from exc
@@ -342,6 +349,15 @@ def release_identity(
             raise ReleaseError(f"release scope holds a {kind} {mode}: {rel[:120]!r}")
         entries.append((rel, oid))
     files = sorted(entries)
+    # ``git status`` hides files flagged assume-unchanged/skip-worktree: hash every file on disk
+    # as git would store it and require exactly the committed blob (WSB18-1).
+    paths = "\n".join(rel for rel, _oid in files).encode("utf-8") + b"\n"
+    on_disk = _git(git, root, "hash-object", "--stdin-paths", stdin=paths).decode().split()
+    if len(on_disk) != len(files):
+        raise ReleaseError("could not hash every file of the release scope")
+    for (rel, oid), found in zip(files, on_disk, strict=True):
+        if found != oid:
+            raise ReleaseError(f"file on disk differs from the commit: {rel[:120]!r}")
     digest = hashlib.sha256()
     for rel, oid in files:
         digest.update(rel.encode() + b"\0" + oid.encode() + b"\n")

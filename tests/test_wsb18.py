@@ -267,3 +267,23 @@ def test_every_evaluation_json_row_carries_the_disclosure(tmp_path: Path) -> Non
     for key, value in wsbdriver.DISCLOSURE.items():
         assert row[key] == value
     assert row["accepted"] is False and row["screen_advisory"] is True
+
+
+@needs_git
+@pytest.mark.parametrize("flag", ["--assume-unchanged", "--skip-worktree"])
+def test_hidden_modifications_are_found_by_hashing(repo: Path, flag: str) -> None:
+    # git status does not show files flagged like this; the blob comparison does.
+    target = "src/aido/sandbox/wsb.py"
+    _git(repo, "update-index", flag, target)
+    (repo / target).write_text("X = 666\n", encoding="utf-8")
+    with pytest.raises(wsbdriver.ReleaseError, match="differs from the commit"):
+        _identity(repo)
+
+
+@needs_git
+def test_git_environment_variables_cannot_redirect_the_check(repo, tmp_path, monkeypatch):
+    other = tmp_path / "other"
+    other.mkdir()
+    _git(other, "init", "-q")
+    monkeypatch.setenv("GIT_DIR", str(other / ".git"))
+    assert _identity(repo)["files"] == 4  # still the tree at ``repo``
