@@ -102,7 +102,8 @@ class WsbSettings:
     # quota. The guest-writable host folder can grow beyond it between two looks (or while an
     # inspection is stalled); the worst case is bounded only by the free space of the host
     # volume. ``host_free_floor_bytes`` stops the run when the volume falls below it - also a
-    # polled, soft guard. A hard bound needs another transport or a size-limited volume.
+    # polled, soft guard. The size bound comes from the dedicated output volume (variant A,
+    # ``check_output_volume``), which answer execution requires.
     output_limit_bytes: int = 16 * 1024 * 1024
     host_free_floor_bytes: int = 10 * 1024**3
     output_file_limit: int = 20  # top-level regular files only; no folders allowed
@@ -618,6 +619,10 @@ class VolumeFacts:
     volume_guid: str
     total_bytes: int
     free_bytes: int
+    device: str = ""  # "<VendorId>|<ProductId>" of the disk descriptor, "" = unknown
+
+
+VIRTUAL_DISK_DEVICE = "Msft|Virtual Disk"  # what Windows reports for an attached VHD(X)
 
 
 def _volume_facts(drive: str) -> VolumeFacts:
@@ -639,9 +644,11 @@ def _volume_facts(drive: str) -> VolumeFacts:
     free, total = ctypes.c_ulonglong(), ctypes.c_ulonglong()
     if not k32.GetDiskFreeSpaceExW(root, ctypes.byref(free), ctypes.byref(total), None):
         raise WsbError(f"size of {drive} unavailable ({ctypes.get_last_error()})")
+    bus, device = _disk_descriptor(drive)
     return VolumeFacts(
         drive_type=int(k32.GetDriveTypeW(root)),
-        bus_type=_bus_type(drive),
+        bus_type=bus,
+        device=device,
         file_system=fs.value,
         label=name.value,
         serial=f"{serial.value:08x}",
@@ -651,8 +658,10 @@ def _volume_facts(drive: str) -> VolumeFacts:
     )
 
 
-def _bus_type(drive: str) -> int | None:
-    """STORAGE_BUS_TYPE of the disk behind a drive letter (opened with no access rights)."""
+def _disk_descriptor(drive: str) -> tuple[int | None, str]:
+    """(STORAGE_BUS_TYPE, "<vendor>|<product>") of the disk behind a drive letter, read from
+    STORAGE_DEVICE_DESCRIPTOR with a handle opened without access rights; (None, "") if
+    unknown."""
     import ctypes
     from ctypes import wintypes
 
@@ -677,9 +686,10 @@ def _bus_type(drive: str) -> int | None:
         ctypes.POINTER(wintypes.DWORD),
         ctypes.c_void_p,
     ]
+    k32.CloseHandle.argtypes = [wintypes.HANDLE]  # SUB19-L3
     handle = k32.CreateFileW("\\\\.\\" + drive, 0, 3, None, 3, 0, None)
     if not handle or handle == wintypes.HANDLE(-1).value:
-        return None
+        return None, ""
     try:
         query = (ctypes.c_ubyte * 12)()  # STORAGE_PROPERTY_QUERY: DeviceProperty, Standard
         out = (ctypes.c_ubyte * 1024)()
@@ -688,8 +698,17 @@ def _bus_type(drive: str) -> int | None:
             not k32.DeviceIoControl(handle, 0x2D1400, query, 12, out, 1024, ctypes.byref(got), None)
             or got.value < 32
         ):
-            return None
-        return int.from_bytes(bytes(out[28:32]), "little")  # STORAGE_DEVICE_DESCRIPTOR.BusType
+            return None, ""
+        raw = bytes(out[: got.value])
+
+        def text(offset_at: int) -> str:  # VendorIdOffset @12, ProductIdOffset @16
+            offset = int.from_bytes(raw[offset_at : offset_at + 4], "little")
+            if not 0 < offset < len(raw):
+                return ""
+            return raw[offset:].split(b"\0", 1)[0].decode("ascii", "replace").strip()
+
+        bus = int.from_bytes(raw[28:32], "little")  # STORAGE_DEVICE_DESCRIPTOR.BusType
+        return bus, f"{text(12)}|{text(16)}"
     finally:
         k32.CloseHandle(handle)
 
@@ -729,6 +748,8 @@ def check_output_volume(
         problems.append("not a fixed drive")
     if facts.bus_type != BUS_FILE_BACKED_VIRTUAL:
         problems.append(f"not a file-backed virtual disk (bus type {facts.bus_type})")
+    if facts.device != VIRTUAL_DISK_DEVICE:  # SUB19-M1: Windows' own VHD(X) disk only
+        problems.append(f"not a Windows virtual disk (device {facts.device!r})")
     if facts.file_system != "NTFS":
         problems.append(f"file system {facts.file_system!r}")
     if facts.label != spec["label"]:
@@ -1490,12 +1511,12 @@ def recheck_staged(staged: StagedRun) -> None:
     root = check_pilot_root(staged.root, forbidden=staged.forbidden)
     if not same_location(root, staged.root):
         raise WsbError("pilot root changed its identity since staging")
+    output_root = None
+    if staged.output_volume:  # the volume first, once more: letter, GUID, size (WSB18-3)
+        output_root = check_output_volume(dict(staged.output_volume))
     for folder in (staged.input_dir, staged.tools_dir, staged.output_dir):
         check_chain(_spelled_local(folder, "mapped folder"))  # WSB10-1: before resolving
         local_fixed_path(folder, "mapped folder")
-    output_root = None
-    if staged.output_volume:  # the volume once more: letter, GUID, size, free (WSB18-3)
-        output_root = check_output_volume(dict(staged.output_volume))
     problems = audit_config(
         staged.config_xml,
         allowed_root=staged.root,

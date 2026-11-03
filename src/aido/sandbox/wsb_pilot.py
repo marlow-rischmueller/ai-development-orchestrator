@@ -799,6 +799,7 @@ def run_case(
         "stale_markers": (run.guest or {}).get("stale_markers"),
         # WSB18-3 evidence: system volume and output volume around the run (read-only).
         "host_exposure": {"before": exposure_before, "after": exposure_after},
+        "output_location": "dedicated volume" if output_volume else "run dir (soft bound only)",
     }
     # Integrity and a verified stop belong to every expected outcome (review WSB1).
     result["as_expected"] = (
@@ -913,6 +914,8 @@ def volume_spec(drive: str, max_volume_mib: int) -> dict[str, Any]:
     user as <pilot root>\\output-volume.json. Refuses anything that would not pass."""
     if not (len(drive) == 2 and drive[0].isalpha() and drive[1] == ":"):
         raise WsbError("--drive must be a drive letter like W:")
+    if not 0 < max_volume_mib <= 8192:
+        raise WsbError("--max-volume-mib must be 1..8192")
     facts = _volume_facts(drive.upper())
     spec = {
         "root": f"{drive.upper()}\\AIDO-WSB-OUT",
@@ -923,7 +926,14 @@ def volume_spec(drive: str, max_volume_mib: int) -> dict[str, Any]:
         "min_free_bytes": 64 * 1024 * 1024,
     }
     check_output_volume(spec)  # the same check the driver applies
-    return {"output_volume": spec, "facts": asdict(facts)}
+    return {
+        "output_volume": spec,
+        "facts": asdict(facts),
+        "review": (
+            "GUID, serial and label are read from this very drive: confirm it is the AIDO "
+            "VHDX (Disk Management / Get-DiskImage) before saving output-volume.json"
+        ),
+    }
 
 
 def main(argv: list[str] | None = None) -> int:

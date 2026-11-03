@@ -94,6 +94,7 @@ def fake_volume(root: Path, monkeypatch: pytest.MonkeyPatch, **facts) -> dict:
         "volume_guid": VOLUME_GUID,
         "total_bytes": 1024**3 - 4096,
         "free_bytes": 900 * 1024**2,
+        "device": wsb.VIRTUAL_DISK_DEVICE,
         **facts,
     }
     monkeypatch.setattr(wsb, "_volume_facts", lambda drive: wsb.VolumeFacts(**values))
@@ -777,7 +778,7 @@ def test_every_answer_level_record_carries_the_full_disclosure(setup) -> None:
     for item in [*records, *data["results"]]:
         assert item["trust"] == "guest_reported" and item["provisional"] is True
         assert item["accepted"] is False and "forged-valid" in item["limitation"]
-        assert item["host_output_bound"].startswith("hard: dedicated fixed-size output volume")
+        assert item["host_output_bound"].startswith("bounded by the size of the dedicated")
 
 
 def test_a_release_change_during_the_series_halts_before_the_next_answer(setup) -> None:
@@ -821,6 +822,8 @@ def test_outputs_land_on_the_dedicated_volume(setup) -> None:
         ({"volume_guid": "\\\\?\\volume{11111111-0000-0000-0000-000000000000}\\"}, "GUID"),
         ({"total_bytes": 2 * 1024**3}, "larger than approved"),
         ({"free_bytes": 1024}, "bytes free"),
+        ({"device": "|KBG50ZNS256G NVMe KIOXIA 256GB"}, "Windows virtual disk"),
+        ({"device": ""}, "Windows virtual disk"),
     ],
 )
 def test_a_wrong_output_volume_starts_nothing(setup, monkeypatch, facts, reason) -> None:

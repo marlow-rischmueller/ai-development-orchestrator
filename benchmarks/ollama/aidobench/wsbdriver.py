@@ -82,8 +82,8 @@ DISCLOSURE = {
     # WSB18-3: execution requires the approved fixed-size output volume; the 16 MiB
     # threshold and the host free-space floor stay polled (soft) checks on top of it.
     "host_output_bound": (
-        "hard: dedicated fixed-size output volume (approved maximum); "
-        "16 MiB threshold and free-space floor polled (soft)"
+        "bounded by the size of the dedicated output volume (approved maximum, checked as a "
+        "Windows virtual disk); 16 MiB threshold and free-space floor polled (soft)"
     ),
 }
 CODE_FILES = (

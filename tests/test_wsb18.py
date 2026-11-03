@@ -225,7 +225,7 @@ def test_the_default_is_the_global_namespace() -> None:
 def test_the_output_bound_statement_is_exact() -> None:
     # Variant A: hard only through the dedicated volume; the 16 MiB threshold stays soft.
     text = wsbdriver.DISCLOSURE["host_output_bound"]
-    assert text.startswith("hard: dedicated fixed-size output volume")
+    assert text.startswith("bounded by the size of the dedicated output volume")
     assert "16 MiB threshold" in text and "(soft)" in text
     assert wsb.WsbSettings().output_limit_bytes == 16 * 1024 * 1024
     assert wsb.WsbSettings().host_free_floor_bytes >= 10 * 1024**3
@@ -342,6 +342,7 @@ def _facts(**over) -> wsb.VolumeFacts:
         "volume_guid": "\\\\?\\volume{00000000-0000-0000-0000-00000000a1d0}\\",
         "total_bytes": 1024**3 - 4096,
         "free_bytes": 900 * 1024**2,
+        "device": wsb.VIRTUAL_DISK_DEVICE,
     }
     return wsb.VolumeFacts(**{**values, **over})
 
@@ -389,3 +390,16 @@ def test_host_exposure_records_both_volumes(monkeypatch) -> None:
     facts = wsb_pilot.host_exposure({"root": r"W:\AIDO-WSB-OUT"})
     assert facts["output_volume"] == {"total": 1024**3 - 4096, "free": 5}
     assert facts["system_free_bytes"] > 0
+
+
+def test_volume_spec_is_capped_and_asks_for_a_review(monkeypatch) -> None:
+    from aido.sandbox import wsb_pilot
+
+    with pytest.raises(WsbError, match="1..8192"):
+        wsb_pilot.volume_spec("W:", 9000)
+    monkeypatch.setattr(wsb, "_volume_facts", lambda d: _facts())
+    monkeypatch.setattr(wsb_pilot, "_volume_facts", lambda d: _facts())
+    monkeypatch.setattr(wsb, "check_chain", lambda p: None)
+    monkeypatch.setattr(wsb, "_spelled_local", lambda p, what, drive=True: str(p))
+    monkeypatch.setattr(wsb, "local_fixed_path", lambda p, what="": Path(tempfile.gettempdir()))
+    assert "confirm it is the AIDO VHDX" in wsb_pilot.volume_spec("W:", 1024)["review"]
