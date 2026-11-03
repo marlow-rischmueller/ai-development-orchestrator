@@ -1,3 +1,49 @@
+# Aktueller Arbeitsstand: lokale Modelle gemessen, WSB17 behoben, Live-Nachweise, Gate wartet auf WSB17-EXT (03.11.2026, Tag)
+
+**Strategische Priorität (Nutzer, dauerhaft ab 03.11.2026):** AIDO ist nur Werkzeug; nur noch
+das, was den schnellsten sicheren Einsatz lokaler Coding-Modelle und die Zielanwendung voranbringt –
+[STRATEGIC_PRIORITY_2026-11-03.md](STRATEGIC_PRIORITY_2026-11-03.md). Alles andere zurückgestellt.
+
+Branch `feat/windows-sandbox-pilot-20261030` (lokal, nicht gepusht). **Code `c8190be`**, danach nur
+Doku. `main` = `fa22d4b` unverändert; keine Pushes, Merges, Branch-Löschungen.
+Nachweise: [WSB17_RECORD.md](evidence/wsb-pilot-20261030/wsb17/WSB17_RECORD.md),
+[MEASUREMENTS_20261103.md](ollama/MEASUREMENTS_20261103.md),
+[LOCAL_MODEL_ASSESSMENT_20261103.md](ollama/LOCAL_MODEL_ASSESSMENT_20261103.md).
+
+- **Commits:** `7d579f0` Auswertemodul `aidobench.evaluation` (Tiers + hostseitiges Text-Screening,
+  nur Lesen); `2459f5e` WSB17-1…4 (Codex WSB16-CODEX); `c8190be` SUB-M1/L1 (interne Claude-Prüfung).
+- **Ollama (Nutzerfreigabe):** 0.40.13, 13 Modelle, Digests = Ledger, nichts installiert.
+  27 Worker-v2-Aufrufe (`wv2-r1-20261103`: 12 = 2 Modelle × 6; `wv2-r2-q38-20261103`: 11 nur
+  `qwen3.8:27b`) + 4 Reviewer-v2 (`rv2-20261103`); alle `stop`, GPU_FULL(_ATTESTED), nie zwei
+  Modelle geladen. Budget: 23/36 Worker, 4/4 Reviewer. `W2-M5` gesperrt (W7 ungeklärt).
+- **Inhaltsurteil** (1 blinder Claude-Bewerter, keine Ausführung): `qwen3.8:27b` 17 Aufgaben
+  7A/7B/3C, ⌀ 62 (leicht ⌀ 79); `qwen3-coder:30b` 6 Aufgaben 0A/3B/3C, ⌀ 33 → gestoppt.
+  Objektive Tests aller 47 Antworten **ausstehend** (Gate).
+- **Codex:** WSB16-CODEX auf `a2eecd1` CHANGES_REQUESTED (WSB17-1/2 medium, 3/4 low) → behoben;
+  Nachprüfung WSB17-CODEX scheiterte am **Codex-Limit (bis 04.11.2026 17:56)**, nicht wiederholt.
+- **Tests:** Suite A `7d579f0` 1300/33/214, `2459f5e` 1310/33/214, `c8190be` 1312/33/214 (12:06 min);
+  WSB-/Treiberdateien `c8190be` 532 passed/3 skipped; Gegenproben 12/12 (WSB17) + 2/2 (SUB);
+  Ruff/Format/`git diff --check` sauber. Suite B nicht nötig (nicht berührt).
+- **Live (vertrauenswürdiger Code, 23 Starts, jeder Stopp verifiziert, `wsb list` leer):**
+  `2459f5e`: 8 Standardfälle 8/8, Abbruch+Strg+C bestanden, Oplock-Probe *inconclusive* (Gast
+  bekommt kein Batch-Oplock, Fehler 1), Referenz-Probelauf 3/3; `c8190be`: Referenz-Probelauf 3/3.
+- **Gate für die 24 (+23) Antworten: NICHT erfüllt** – unabhängige Prüfung von `c8190be` fehlt.
+  Paket **WSB17-EXT**: `C:\Users\Darts\Projects\AIDO-Reviews\WSB17-EXT_20261103\` (Name/Prüfsumme im Folge-Commit). Ergebnis als
+  `REVIEW_RESULT_WSB17-EXT.md` dorthin; bei APPROVED ohne kritische/hohe/mittlere Befunde
+  dürfen die Antworten gemäß Nutzerfreigabe §5 ausgeführt werden (Exporte bereit unter
+  `%LOCALAPPDATA%\AIDO\benchmark-import\`, je Manifest `approval` + `expected_hidden_total`
+  eintragen; Driver aus einem detached Worktree auf dem geprüften SHA). Alternativ neue
+  Codex-Runde ab 04.11. 17:56 (Auftrag `AIDO-Reviews\WSB17-CODEX_20261103\`, SHA anpassen).
+- **Zielanwendung:** vermutlich „Local Darts“ (`C:\Users\Darts\Projects\CustomDartSoftware`,
+  nur gelesen, nichts geändert); Pilotplan außerhalb Git:
+  `C:\Users\Darts\Projects\AIDO-Pilot\LOCAL_DARTS_PILOT_PLAN_20261103.md` (Nutzerentscheidungen offen).
+- **Worktrees:** `aobw-wv2` (eingefrorene Harness `a2eecd1`) bleibt für weitere Kampagnen;
+  `aw17c`/`aw17s`/`aw18` nach Paketbau entfernt (s. Record); keine Branches gelöscht.
+- **Bekannte Lücke:** `campaign blind` unterstützt worker-v2-Fassungen nicht → Blindpakete per
+  lokalem Hilfsskript (privat unter `%LOCALAPPDATA%\AIDO\benchmark-eval\`).
+
+---
+
 # Aktueller Arbeitsstand: WSB13–WSB16 behoben, minimaler Ausführungstreiber, Kampagnen vorbereitet (03.11.2026, Nacht)
 
 **Neue strategische Priorität (Nutzer, 03.11.2026):** AIDO nur noch so weit, wie es für den
