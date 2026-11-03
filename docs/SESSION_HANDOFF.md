@@ -1,3 +1,41 @@
+# Aktueller Arbeitsstand: WSB13–WSB16 behoben, minimaler Ausführungstreiber, Kampagnen vorbereitet (03.11.2026, Nacht)
+
+**Neue strategische Priorität (Nutzer, 03.11.2026):** AIDO nur noch so weit, wie es für den
+schnellsten sicheren Einsatz lokaler Coding-Modelle und die Zielanwendung nötig ist –
+[STRATEGIC_PRIORITY_2026-11-03.md](STRATEGIC_PRIORITY_2026-11-03.md).
+
+Branch `feat/windows-sandbox-pilot-20261030` (lokal, nicht gepusht). **Code `8b4b5b4`**, danach
+nur Doku. `main` = `fa22d4b` unverändert; keine Pushes, Merges, Branch-Löschungen.
+Gesamtnachweis: [WSB13_RECORD.md](evidence/wsb-pilot-20261030/wsb13/WSB13_RECORD.md).
+
+- **Korrekturen:** `3722f5a` WSB13-1…6 (externes Review WSB10-EXT); `3f0ee5e` WSB14-1…7;
+  `02038e6` WSB15-1…8; `d048898` WSB16-1; `8b4b5b4` SUB-1…4 – drei read-only Codex-Runden (WSB13-/14-/15-CODEX,
+  Nutzerfreigabe 03.11.), jeweils CHANGES_REQUESTED, nie kritisch/hoch; R3 bestätigte
+  WSB15-1…8 FIXED. **WSB16-1 und `d048898..8b4b5b4` nur durch Tests und eine Claude-Subagent-Prüfung (Sonnet;
+  SUB-1 medium, SUB-2…5 low, behoben/dokumentiert) geprüft – kein Codex, kein externes Review.**
+- **WSB13-2 bleibt teilweise offen:** blockierte native Aufrufe werden verlassen, nicht
+  abgebrochen; reale Blockierbarkeit ungemessen (Oplock-Probe vorbereitet). Kein harter
+  Timeout behauptet.
+- **Treiber** `benchmarks/ollama/aidobench/wsbdriver.py`, CLI `aidobench answers
+  plan|run|calibrate|reference-manifest|export|summary`; nur offline mit Fakes/synthetischen
+  Antworten getestet; Ergebnisse immer `guest_reported`/`provisional`/`accepted=false`.
+- **Kampagnen:** `worker-v2` mit Profil W und eingefrorener Fassung je Fall (`0b4ced5`);
+  `W2-M5` getrennt ausgewiesen; Referenz-Kalibrierung `docs/ollama/expected_hidden_totals_20261103.json`.
+  Vorbereitung + Startprozedur: [CAMPAIGN_PREP_20261103.md](ollama/CAMPAIGN_PREP_20261103.md).
+- **Tests** (Windows 11, `.venv` 3.13.16): Suite A `3722f5a` 1222/33/214, `0b4ced5`
+  1268/33/214, `8b4b5b4` 1288/33/214 (12:16 min) (passed/skipped/deselected; Lauf auf `02038e6`
+  zugunsten des Endstands abgebrochen); WSB-/Treiber-/Kampagnendateien 470 passed/3 skipped; Ruff/Format/`git diff --check` sauber;
+  Gegenproben: 12/18, 6/8, 13/13 neue Tests scheitern am jeweiligen Vorstand. Suite B nicht
+  ausgeführt (keine `loopback`/`git_transport`-Tests berührt).
+- **Freigaben nötig:** (1) Live-Plan [WSB13_LIVE_PLAN.md](evidence/wsb-pilot-20261030/wsb13/WSB13_LIVE_PLAN.md)
+  (Regression, Strg+C, Oplock-Probe, Referenz-Probelauf); (2) externes Review **WSB16-EXT**
+  (Paket `C:\Users\Darts\Projects\AIDO-Reviews\WSB16-EXT_20261103\`); (3) Export/Ausführung der
+  24 Altantworten; (4) Modellaufrufe (RTX-PC).
+- **Worktrees:** `C:\Users\Darts\Projects\aw13a` (Suite-A-Läufe) und `aw14c` (Codex) –
+  beide sowie aw13c nach den Läufen sauber entfernt (git worktree remove ohne --force; nur selbst erzeugte pytest-Temp-Ordner vorher gelöscht). Keine Sandbox-Starts, keine Modellaufrufe, keine Antwort ausgeführt.
+
+---
+
 # Aktueller Arbeitsstand: WSB10–WSB12 behoben, zwei Codex-Runden, Live-Validierung bestanden (02.11.2026, abends)
 
 Branch `feat/windows-sandbox-pilot-20261030` (lokal, nicht gepusht). **Code `3c13416`**,

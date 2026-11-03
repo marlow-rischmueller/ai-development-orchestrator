@@ -11,7 +11,8 @@ auf RTX-PC/DevShare. `main` = `fa22d4b` unverändert.
 | WSB10-EXT | extern (ChatGPT), Bericht `C:\Users\Darts\Projects\AIDO-Reviews\WSB10-EXT_20261102\REVIEW_RESULT_WSB10-EXT.md` | `4455537` (Code `3c13416`) | CHANGES_REQUESTED: WSB13-1…4 medium, -5 low, -6 info; `CONTEXT_COMPLETE: false` (WSB1–WSB7-Akten fehlen; keine unabhängigen Windows-/SMB-/Symlink-/Blockier-Nachweise) | `3722f5a` |
 | WSB13-CODEX | Codex, read-only, Worktree `aw13c` | `3722f5a` | CHANGES_REQUESTED: WSB14-1/2/3 medium, -4/5/6 low, -7 info; WSB13-1/4/6 FIXED, -2/3/5 PARTIALLY | `3f0ee5e` |
 | WSB14-CODEX | Codex, read-only, Worktree `aw14c` | `0b4ced5` | CHANGES_REQUESTED: WSB14-2…7 FIXED, -1 PARTIALLY; neu WSB15-1…4 medium (Inspector-Fenster, Neustart-Sperre, Infrastruktur als Fehlschlag, verlorene Stoppnachweise), -5…8 low; Treiber „not ready“ | `02038e6` |
-| WSB15-CODEX | Codex, read-only, nur WSB15-Korrekturen | `02038e6` | s. `codex-review-WSB15-CODEX-02038e6.md` (Nachtrag im Handoff) | – |
+| WSB15-CODEX | Codex, read-only, nur WSB15-Korrekturen | `02038e6` | CHANGES_REQUESTED: WSB15-1…8 FIXED; neu WSB16-1 medium (Oplock-Probe falsch-positiv) + `git diff --check` | `d048898` (nicht erneut von Codex geprüft) |
+| SUB | **Claude-Subagent** (Sonnet), kein Codex/extern | `02038e6..d048898` | SUB-1 medium (Doppelzählung in `summary`), SUB-2…5 low; WSB16-1 für `completed` geschlossen | `8b4b5b4` (SUB-5 dokumentiert) |
 
 Codex-Berichte liegen wörtlich in diesem Ordner. Alle Codex-Runden sind **interne
 Codex-Prüfungen**, kein externes Review und keine Freigabe zur Ausführung echter Antworten.
@@ -39,12 +40,14 @@ Codex-Prüfungen**, kein externes Review und keine Freigabe zur Ausführung echt
 - `3c13416`: 12 von 18 WSB13-Tests scheitern (6 prüfen vorhandenen Schutz/Rekorder).
 - `3722f5a`: 6 von 8 WSB14-Tests scheitern (2 Kontroll-/Rekordertests).
 - `0b4ced5`: 13 von 13 WSB15-Tests scheitern.
+- WSB16-1/SUB-Korrekturen: neue Tests, keine eigene Gegenprobe am Vorstand dokumentiert.
 
 ## Tests (Windows 11, `.venv` Python 3.13.16, Bash)
 
 - Suite A `3722f5a`: 1222 passed / 33 skipped / 214 deselected (12:06 min).
 - Suite A `0b4ced5`: 1268 passed / 33 skipped / 214 deselected (12:48 min).
-- Suite A `02038e6`: s. Handoff.
-- WSB-/Treiber-/Kampagnendateien auf `02038e6`: 466 passed / 3 skipped.
+- Suite A `02038e6`: abgebrochen (überholt durch den Endstand).
+- Suite A `8b4b5b4` (Code-Endstand): 1288 passed / 33 skipped / 214 deselected (12:16 min).
+- WSB-/Treiber-/Kampagnendateien auf `8b4b5b4`: 470 passed / 3 skipped.
 - Ruff, Format (`src tests`), `git diff --check`: sauber. Suite B nicht ausgeführt (keine
   `loopback`/`git_transport`-Tests berührt).
