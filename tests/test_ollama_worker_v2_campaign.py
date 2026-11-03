@@ -8,7 +8,10 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 from typing import Any
+
+import pytest
 
 import test_ollama_campaign as shared
 from aidobench import workerv2
@@ -88,3 +91,24 @@ def test_the_claim_binds_variant_and_prompt_hash(env: Any) -> None:
     for claim in claims:
         prompt = workerv2.render(TASKS[claim["task"]], claim["variant"])[0]
         assert claim["prompt_sha256"] == hashlib.sha256(prompt.encode("utf-8")).hexdigest()
+
+
+@pytest.mark.skipif(os.name != "nt", reason="the sandbox driver is Windows-only")
+def test_pending_worker_answers_export_to_a_valid_driver_manifest(env: Any, tmp_path) -> None:
+    from aidobench import wsbdriver
+
+    ollama = fake()
+    assert init(env, ollama, "w4") == 0
+    assert env.cli(ollama, "run", "--id", "w4", "--confirm-model-calls") == 0
+    folder = tmp_path / "import"
+    folder.mkdir()
+    data = wsbdriver.export_campaign(env.store(), "w4", folder)
+    manifest = data["manifest"]
+    assert data["skipped"] == [] and len(manifest["answers"]) == 4
+    assert manifest["approval"] is None
+    plan = wsbdriver.plan(manifest, folder)  # bytes and hashes check out, nothing started
+    assert plan["ok"]
+    assert {a["model"] for a in manifest["answers"]} == set(ollama.models)
+    assert all(len(a["model_digest"]) >= 12 for a in manifest["answers"])
+    with pytest.raises(FileExistsError):  # never overwritten
+        wsbdriver.export_campaign(env.store(), "w4", folder)

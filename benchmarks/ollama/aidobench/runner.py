@@ -480,6 +480,20 @@ def cmd_answers(args: argparse.Namespace) -> int:
             handle.write(_dump(data))
         print(_dump(data))
         return 0
+    if args.action == "export":  # reads the result store; copies answer bytes, runs nothing
+        if not (args.config and args.campaign and args.answers and args.manifest):
+            print("export needs --config, --campaign, --answers and --manifest", file=sys.stderr)
+            return 2
+        from aidobench.store import ResultStore, safe_rel
+
+        config = _config(args.config)
+        safe_rel(args.campaign)
+        store = ResultStore(config["results_root"], config["spool_root"])
+        data = wsbdriver.export_campaign(store, args.campaign, Path(args.answers))
+        with open(args.manifest, "x", encoding="utf-8") as handle:
+            handle.write(_dump(data["manifest"]))
+        print(_dump({"answers": len(data["manifest"]["answers"]), "skipped": data["skipped"]}))
+        return 0
     if not (args.manifest and args.answers):
         print("plan/run need --manifest and --answers", file=sys.stderr)
         return 2
@@ -711,7 +725,9 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--models", help="plan: comma-separated model tags in plan order")
     p.set_defaults(func=cmd_workerv2)
     p = sub.add_parser("answers", help="stored worker answers in Windows Sandbox (approval only)")
-    p.add_argument("action", choices=("plan", "run", "calibrate", "reference-manifest"))
+    p.add_argument("action", choices=("plan", "run", "calibrate", "reference-manifest", "export"))
+    p.add_argument("--config", help="export: aidobench.local.json (results root)")
+    p.add_argument("--campaign", help="export: campaign id whose worker answers are exported")
     p.add_argument("--tasks", help="reference-manifest: comma-separated worker task ids")
     p.add_argument("--manifest", help="answer manifest (schema 1)")
     p.add_argument("--answers", help="local import folder with the answer files")

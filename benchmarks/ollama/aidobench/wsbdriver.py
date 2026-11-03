@@ -654,6 +654,50 @@ def reference_manifest(folder: Path, task_ids: Sequence[str]) -> dict[str, Any]:
     return {"schema": SCHEMA, "approval": None, "answers": answers}
 
 
+def export_campaign(store: Any, campaign: str, folder: Path) -> dict[str, Any]:
+    """Worker answers of ``campaign`` that wait for the sandbox (``PENDING_SANDBOX``) as
+    answer files in a local import folder plus a manifest (``approval`` null). The bytes are
+    copied as stored - never parsed, never executed - and hashed; files are created new, never
+    overwritten. Reads the result store only (no model call)."""
+    folder = local_fixed_path(folder, "answer folder")
+    check_chain(folder)
+    answers = []
+    skipped: list[str] = []
+    base = f"campaigns/{campaign}/cases"
+    for model_dir in store.list_dirs(base):
+        for task_id in store.list_dirs(f"{base}/{model_dir}"):
+            rel = f"{base}/{model_dir}/{task_id}"
+            verdict = store.read_json(f"{rel}/verdict.json") or {}
+            claim = store.read_json(f"{rel}/claim.json") or {}
+            if verdict.get("role") != "worker" or verdict.get("status") != "PENDING_SANDBOX":
+                continue
+            data = store.read_bytes(f"{rel}/response.md")
+            if data is None or len(data) > MAX_ANSWER_BYTES:
+                skipped.append(f"{rel}: response missing or too large")
+                continue
+            digest = str(claim.get("digest") or verdict.get("digest") or "")
+            digest = digest.removeprefix("sha256:")
+            sha = hashlib.sha256(data).hexdigest()
+            name = f"{len(answers) + 1:03d}-{sha[:12]}-{task_id}.md"  # unique per export
+            with open(folder / name, "xb") as handle:
+                handle.write(data)
+            answers.append(
+                {
+                    "entry": f"{campaign}/{model_dir}/{task_id}",
+                    "campaign": campaign,
+                    "task_id": task_id,
+                    "model": str(claim.get("model") or verdict.get("model")),
+                    "model_digest": digest if re.fullmatch(r"[0-9a-f]{12,64}", digest) else "",
+                    "answer_file": name,
+                    "answer_sha256": sha,
+                }
+            )
+    return {
+        "manifest": {"schema": SCHEMA, "approval": None, "answers": answers},
+        "skipped": skipped,
+    }
+
+
 def load_json(path: Path) -> Any:
     check_chain(path)
     with os.fdopen(open_regular_nofollow(path), "rb") as handle:
