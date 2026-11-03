@@ -497,7 +497,11 @@ def cmd_answers(args: argparse.Namespace) -> int:
         config = _config(args.config)
         safe_rel(args.campaign)
         store = ResultStore(config["results_root"], config["spool_root"])
-        data = wsbdriver.export_campaign(store, args.campaign, Path(args.answers))
+        try:
+            data = wsbdriver.export_campaign(store, args.campaign, Path(args.answers))
+        except (wsbdriver.ManifestError, WsbError, OSError) as exc:
+            print(f"refusing: {type(exc).__name__}: {exc}", file=sys.stderr)
+            return 2
         with open(args.manifest, "x", encoding="utf-8") as handle:
             handle.write(_dump(data["manifest"]))
         print(_dump({"answers": len(data["manifest"]["answers"]), "skipped": data["skipped"]}))

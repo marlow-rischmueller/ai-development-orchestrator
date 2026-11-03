@@ -661,14 +661,18 @@ def export_campaign(store: Any, campaign: str, folder: Path) -> dict[str, Any]:
     overwritten. Reads the result store only (no model call)."""
     folder = local_fixed_path(folder, "answer folder")
     check_chain(folder)
-    answers = []
+    tasks = all_tasks()
+    found: list[tuple[dict[str, str], bytes]] = []
     skipped: list[str] = []
     base = f"campaigns/{campaign}/cases"
     for model_dir in store.list_dirs(base):
         for task_id in store.list_dirs(f"{base}/{model_dir}"):
             rel = f"{base}/{model_dir}/{task_id}"
-            verdict = store.read_json(f"{rel}/verdict.json") or {}
-            claim = store.read_json(f"{rel}/claim.json") or {}
+            verdict = store.read_json(f"{rel}/verdict.json")
+            claim = store.read_json(f"{rel}/claim.json")
+            if not isinstance(verdict, dict) or not isinstance(claim, dict):
+                skipped.append(f"{rel}: verdict or claim unreadable")
+                continue
             if verdict.get("role") != "worker" or verdict.get("status") != "PENDING_SANDBOX":
                 continue
             data = store.read_bytes(f"{rel}/response.md")
@@ -678,51 +682,70 @@ def export_campaign(store: Any, campaign: str, folder: Path) -> dict[str, Any]:
             digest = str(claim.get("digest") or verdict.get("digest") or "")
             digest = digest.removeprefix("sha256:")
             sha = hashlib.sha256(data).hexdigest()
-            name = f"{len(answers) + 1:03d}-{sha[:12]}-{task_id}.md"  # unique per export
-            with open(folder / name, "xb") as handle:
-                handle.write(data)
-            answers.append(
-                {
-                    "entry": f"{campaign}/{model_dir}/{task_id}",
-                    "campaign": campaign,
-                    "task_id": task_id,
-                    "model": str(claim.get("model") or verdict.get("model")),
-                    "model_digest": digest if re.fullmatch(r"[0-9a-f]{12,64}", digest) else "",
-                    "answer_file": name,
-                    "answer_sha256": sha,
-                }
-            )
-    return {
-        "manifest": {"schema": SCHEMA, "approval": None, "answers": answers},
-        "skipped": skipped,
-    }
+            entry = {
+                "entry": f"{campaign}/{model_dir}/{task_id}",
+                "campaign": campaign,
+                "task_id": task_id,
+                "model": str(claim.get("model") or verdict.get("model") or ""),
+                "model_digest": digest if re.fullmatch(r"[0-9a-f]{12,64}", digest) else "",
+                "answer_file": f"{len(found) + 1:03d}-{sha[:12]}-{task_id}.md",
+                "answer_sha256": sha,
+            }
+            try:  # each entry must pass the driver's own strict check (SUB-4)
+                load_manifest({"schema": SCHEMA, "answers": [entry]}, tasks)
+            except ManifestError as exc:
+                skipped.append(f"{rel}: {exc}")
+                continue
+            found.append((entry, data))
+    if not found:
+        raise ManifestError("no exportable PENDING_SANDBOX worker answers in this campaign")
+    manifest = {"schema": SCHEMA, "approval": None, "answers": [e for e, _ in found]}
+    load_manifest(manifest, tasks)  # also across entries (duplicates), before any file
+    taken = [e["answer_file"] for e, _ in found if os.path.lexists(folder / e["answer_file"])]
+    if taken:
+        raise ManifestError(f"answer files already exist (never overwritten): {taken[:3]}")
+    for entry, data in found:
+        with open(folder / entry["answer_file"], "xb") as handle:
+            handle.write(data)
+    return {"manifest": manifest, "skipped": skipped}
 
 
 def summary(records: list[dict[str, Any]], plans: Sequence[dict[str, Any]] = ()) -> dict:
     """Driver journal (+ frozen campaign plans for the wording) -> ``workerv2.summarize``.
 
-    One row per answer: ``passed`` from ``answer_done`` only when ``valid``; ``answer_unscored``
-    and implausible results count as unscored (None), never as a failure. The values stay
-    guest-reported and provisional."""
+    One row per answer key - its **last** terminal record after its last start (a retried
+    answer is never counted twice, SUB-1). ``passed`` only from ``answer_done`` with
+    ``valid is True`` and a boolean ``passed``; ``answer_unscored`` and implausible results
+    count as unscored (None), never as a failure. The values stay guest-reported and
+    provisional."""
     tasks = all_tasks()
-    started = {r["key"]: r for r in records if r.get("event") == "answer_start"}
+    started: dict[str, dict[str, Any]] = {}
+    final: dict[str, dict[str, Any]] = {}
+    for record in records:
+        key = record.get("key") if isinstance(record, dict) else None
+        if not isinstance(key, str):
+            continue
+        event = record.get("event")
+        if event == "answer_start":
+            started[key] = record
+            final.pop(key, None)  # a new attempt replaces any earlier outcome
+        elif event in ("answer_done", "answer_unscored") and key in started:
+            final[key] = record
     variants: dict[tuple[str, str, str], str] = {}
     for plan in plans:
         for model in plan.get("models") or []:
             for task_id, variant in (model.get("variants") or {}).items():
                 variants[(str(plan.get("campaign")), str(model.get("tag")), task_id)] = variant
     rows = []
-    for record in records:
-        event = record.get("event")
-        if event not in ("answer_done", "answer_unscored") or record.get("key") not in started:
-            continue
-        ref = started[record["key"]]
+    for key, record in final.items():
+        ref = started[key]
         task = tasks.get(str(ref.get("task_id")))
         if task is None:
             continue
         passed = None
-        if event == "answer_done" and record.get("valid") is True:
-            passed = bool((record.get("scored") or {}).get("passed"))
+        if record.get("event") == "answer_done" and record.get("valid") is True:
+            value = (record.get("scored") or {}).get("passed")
+            passed = value if isinstance(value, bool) else None
         rows.append(
             {
                 "model": ref.get("model"),

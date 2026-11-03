@@ -110,5 +110,24 @@ def test_pending_worker_answers_export_to_a_valid_driver_manifest(env: Any, tmp_
     assert plan["ok"]
     assert {a["model"] for a in manifest["answers"]} == set(ollama.models)
     assert all(len(a["model_digest"]) >= 12 for a in manifest["answers"])
-    with pytest.raises(FileExistsError):  # never overwritten
+    with pytest.raises(wsbdriver.ManifestError):  # never overwritten
         wsbdriver.export_campaign(env.store(), "w4", folder)
+
+
+@pytest.mark.skipif(os.name != "nt", reason="the sandbox driver is Windows-only")
+def test_export_refuses_cleanly_and_never_writes_a_partial_set(env: Any, tmp_path) -> None:
+    from aidobench import wsbdriver
+
+    ollama = fake()
+    assert init(env, ollama, "w5") == 0
+    assert env.cli(ollama, "run", "--id", "w5", "--confirm-model-calls") == 0
+    folder = tmp_path / "import"
+    folder.mkdir()
+    first = wsbdriver.export_campaign(env.store(), "w5", folder)["manifest"]["answers"][0]
+    before = sorted(p.name for p in folder.iterdir())
+    with pytest.raises(wsbdriver.ManifestError, match="already exist"):
+        wsbdriver.export_campaign(env.store(), "w5", folder)
+    assert sorted(p.name for p in folder.iterdir()) == before  # nothing new, nothing replaced
+    assert first["answer_file"] in before
+    with pytest.raises(wsbdriver.ManifestError, match="no exportable"):
+        wsbdriver.export_campaign(env.store(), "missing-campaign", tmp_path)

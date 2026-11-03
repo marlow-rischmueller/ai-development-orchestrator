@@ -574,3 +574,20 @@ def test_summary_counts_valid_results_and_keeps_unscored_apart(setup) -> None:
     plan = {"campaign": "c", "models": [{"tag": "m", "variants": {TASK: "goal"}}]}
     unscored = wsbdriver.summary(records, [plan])
     assert unscored["cells"][0]["unscored"] == 1 and unscored["cells"][0]["variant"] == "goal"
+
+
+def test_summary_counts_a_retried_answer_once(setup) -> None:
+    # SUB-1 (Claude-subagent review): unscored first, scored after --retry-unscored.
+    records = [
+        {"event": "answer_start", "key": "k", "task_id": TASK, "model": "m", "campaign": "c"},
+        {"event": "answer_unscored", "key": "k"},
+        {"event": "answer_start", "key": "k", "task_id": TASK, "model": "m", "campaign": "c"},
+        {"event": "answer_done", "key": "k", "valid": True, "scored": {"passed": True}},
+        {"event": "answer_done", "key": ["bad"]},  # malformed: ignored (SUB-3)
+        {"event": "answer_start"},
+    ]
+    cell = wsbdriver.summary(records)["cells"][0]
+    assert (cell["n"], cell["passed"], cell["unscored"]) == (1, 1, 0)
+    records[3]["scored"] = {}  # no boolean result: unscored, not failed (SUB-2)
+    cell = wsbdriver.summary(records)["cells"][0]
+    assert (cell["failed"], cell["unscored"]) == (0, 1)
