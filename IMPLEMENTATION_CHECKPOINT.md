@@ -11,10 +11,20 @@ Keine Code-Änderung; der Arbeitsstand unten (03.11.2026) gilt unverändert.
   (Commits in Branches enthalten) und Worktree `.worktrees/codex-sbv2` (Branch gepusht); alte
   ignorierte `.pytest-running-*.log` und `.pytest-failures.log`. Die Diagnose
   `tmp/sandbox-diagnosis/result.json` aus `codex-sbv2` liegt jetzt unter
-  `AIDO-Reviews\codex-sbv2-sandbox-diagnosis-20261030\`. Rest: `.worktrees/codex-sbv2/.pt`
-  ist für das Konto `darts` gesperrt (Sandbox-ACL) und bleibt vorerst liegen.
+  `AIDO-Umfeld\Reviews\codex-sbv2-sandbox-diagnosis-20261030\`. Rest: `.worktrees/codex-sbv2/.pt`
+  war für das Konto `darts` gesperrt (Sandbox-ACL); vom Nutzer als Administrator gelöscht.
 - Hinweise auf `aobw`/`aost`/`aohy`/`codex-sbv2` in älteren Abschnitten sind damit historisch.
   Keine Branches gelöscht; `aobw-wv2` und die Worktrees der stabilen Installation unverändert.
+- **Ordner zusammengelegt (Freigabe Nutzer):** AIDO-Nebenordner liegen jetzt gesammelt unter
+  `C:\Users\Darts\Projects\AIDO-Umfeld\`. Ältere Pfadangaben in diesem Dokument und in
+  Nachweisen sind historisch und so umzulesen:
+  `Projects\AIDO-Reviews` → `AIDO-Umfeld\Reviews`; `Projects\AIDO-Pilot` → `AIDO-Umfeld\Pilot`;
+  `Projects\AIDO-Status` → `AIDO-Umfeld\Status`; `Projects\aobw-wv2` → `AIDO-Umfeld\Worktrees\aobw-wv2`
+  (per `git worktree move`, weiterhin `a2eecd1`); `Projects\AIDO-GitHub-Demo`, `AIDO-GitHub-Demo-Home`,
+  `AIDO-Praxis-Test`, `AO-Testprojekt` → `AIDO-Umfeld\Testprojekte\…`. `AIDO-GitHub-Demo-Home`
+  enthält absolute Pfade in `aido.db` und ist damit nur noch Archiv. Leere Hülle `Projects\aw18` und
+  `.worktrees\` entfernt (gesperrter `.pt`-Rest vom Nutzer gelöscht). Das Repo `Projects\AIDO`
+  bleibt am Ort (venv, stabile Installation und Sitzungsdaten hängen am Pfad).
 
 ---
 
@@ -41,7 +51,7 @@ Live-Plan [WSB19_LIVE_PLAN.md](docs/evidence/wsb-pilot-20261030/wsb19/WSB19_LIVE
   jedem Neustart mit Admin-Konto (oder gesondert freizugebende Startaufgabe).
 - **47 Antworten vorbereitet** (nicht ausgeführt): `%LOCALAPPDATA%\AIDO\benchmark-import\run47-20261103\`,
   vollständig, keine Duplikate, 94 Sandbox-Läufe geplant.
-- **Externes Paket WSB19-EXT:** `C:\Users\Darts\Projects\AIDO-Reviews\WSB19-EXT_20261103\AIDO_review_WSB19-EXT_440f593.zip`, sha256 `abe7630411ec89b194d92bee1db49a8315ce956506edad73b82abb5cbf50168b`, REVIEWED_SHA `440f593` (Code `1c20fd2`), 849 Dateien, Manifest geprüft; Git-Bundle, Rohprotokolle, keine Modellantworten (Datenschutz-Scan: nur synthetische Test-Token); Ergebnis als `REVIEW_RESULT_WSB19-EXT.md` dorthin. WSB18-EXT bleibt als Nachweis des Vorstands erhalten.
+- **Externes Paket WSB19-EXT:** `C:\Users\Darts\Projects\AIDO-Umfeld\Reviews\WSB19-EXT_20261103\AIDO_review_WSB19-EXT_440f593.zip`, sha256 `abe7630411ec89b194d92bee1db49a8315ce956506edad73b82abb5cbf50168b`, REVIEWED_SHA `440f593` (Code `1c20fd2`), 849 Dateien, Manifest geprüft; Git-Bundle, Rohprotokolle, keine Modellantworten (Datenschutz-Scan: nur synthetische Test-Token); Ergebnis als `REVIEW_RESULT_WSB19-EXT.md` dorthin. WSB18-EXT bleibt als Nachweis des Vorstands erhalten.
 - **Gate für die 47 Antworten: geschlossen** – fehlend: (1) Freigabe + Einrichtung des VHDX,
   (2) unabhängiges Review (WSB19-EXT oder Codex ab 04.11. 17:56) ohne offene k/h/m-Befunde,
   (3) Live-Plan V0–V4 (14 Starts) auf dem geprüften SHA mit Volume.
