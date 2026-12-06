@@ -1,3 +1,23 @@
+# Nachtrag: Push und lokales Aufräumen (06.12.2026)
+
+Keine Code-Änderung; der Arbeitsstand unten (03.11.2026) gilt unverändert.
+
+- **Gepusht (Nutzer):** `feat/windows-sandbox-pilot-20261030` (`7d7832f`, mit Upstream) sowie die
+  enthaltenen Zwischen-Branches `docs/git-closeout-20261029`, `refactor/quality-phase1-20261029`,
+  `prep/ollama-phase2-20261029`, `feat/ollama-integration-20261029`,
+  `codex/sandbox-reviewer-v2-20261030`, `feat/ollama-local-workers-reviewers-20261030`
+  (geprüft: Remote-SHAs = lokale SHAs). `main` = `fa22d4b` unverändert.
+- **Entfernt (Freigabe Nutzer):** saubere detached Worktrees `C:\Users\Darts\aobw`, `aohy`, `aost`
+  (Commits in Branches enthalten) und Worktree `.worktrees/codex-sbv2` (Branch gepusht); alte
+  ignorierte `.pytest-running-*.log` und `.pytest-failures.log`. Die Diagnose
+  `tmp/sandbox-diagnosis/result.json` aus `codex-sbv2` liegt jetzt unter
+  `AIDO-Reviews\codex-sbv2-sandbox-diagnosis-20261030\`. Rest: `.worktrees/codex-sbv2/.pt`
+  ist für das Konto `darts` gesperrt (Sandbox-ACL) und bleibt vorerst liegen.
+- Hinweise auf `aobw`/`aost`/`aohy`/`codex-sbv2` in älteren Abschnitten sind damit historisch.
+  Keine Branches gelöscht; `aobw-wv2` und die Worktrees der stabilen Installation unverändert.
+
+---
+
 # Aktueller Arbeitsstand: Variante A (Ausgabe-VHDX) umgesetzt, Einrichtung wartet auf Freigabe (03.11.2026, spät)
 
 **Strategische Priorität (unverändert):** AIDO nur als Werkzeug; Ziel ist die schnellstmögliche
