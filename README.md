@@ -1,127 +1,98 @@
-# AIDO — AI Development Orchestrator
+# AIDO – AI Development Orchestrator
 
-Local-first orchestration of AI coding agents with the CLI subscription logins you already have
-(Claude Code with Claude Pro, Codex CLI with ChatGPT Plus). No API keys, no paid API calls.
+> Personal Project · Multi-Agent Orchestration · Human-in-the-Loop · Python, FastAPI, SQLite
 
-## Status
-Consolidated development version 0.2.0 on `main` (29 October 2026); no official release yet.
-Start new development branches from `main`. Current Git state, pending documentation integration
-and cleanup approval: [Git closeout](docs/GIT_CLOSEOUT.md). Latest handoff:
-[SESSION_HANDOFF.md](docs/SESSION_HANDOFF.md). Implemented and live-tested on Windows 11,
-with the commit-specific evidence and limitations recorded in the handoff:
+AIDO is an experimental prototype for orchestrating AI coding agents through structured implementation, testing, independent review and human approval workflows.
 
-- **Autonomous chain**: backlog with dependencies → worker → approved tests on the exact commit →
-  independent review of that commit → one consolidated correction per round (max 2, configurable
-  0–3) → SHA-bound gate → fast-forward of `aido/integration/<run>` → next ready task.
-- **Free roles**: worker, reviewer and planner can each be Claude Code or Codex; model and effort
-  dropdowns list only what the installed CLI reports for the account (or what AIDO verified);
-  same-provider reviews are allowed and labelled.
-- **Verified sandbox**: project code (tests, the worker's self-tests) runs in the Codex CLI's
-  Windows sandbox with an AIDO permission profile – no network, no personal files, writes only to
-  the checkout – proven by 12 probes before a run. See `docs/SECURITY.md`.
-- **Live agent sessions**: terminal-like live output, messages into a running Claude session,
-  notes for the next agent call, worker questions to the user.
-- **Planning from free text** (editable draft, then tasks) and **import** with templates,
-  preview, precise German errors, duplicate detection, all-or-nothing creation.
-- **German dashboard**: overview with "Meine Aufmerksamkeit erforderlich", Kanban board, agent
-  lanes, readable timeline (simple/technical), reports, Git view, settings with explanations.
-- **Git completion**: fast-forward into main or a target branch only after confirmation (or with
-  explicit project permission), safe clean-up of integrated AIDO branches.
-- **Efficiency**: corrections resume the worker session, reviewers get AIDO's test result and the
-  incremental diff, restricted tool sets, token usage per call and per completed task, Claude's
-  5-hour/weekly windows shown and used as exact reset times.
-- Limits → wait and continue, login problems → `needs_user`, pause/resume/stop, night window,
-  crash recovery via a scheduler lease, keep-awake while a run is active.
+**Status:** Experimental prototype. `main` contains the consolidated version; newer experiments live on development branches.
 
-Expansion phase 3 (historical branch `feat/phase3-autonomy`, now included in `main`):
+---
 
-- **Precautionary quota pause** (default 90 %) for Claude and Codex 5-hour/weekly windows with
-  automatic continuation after the reset; Codex usage read via `codex app-server` without a model
-  call; waiting plans resume by themselves.
-- **Independent verification**: mandatory extra checks and checks the reviewer may request, run
-  by AIDO on the exact commit (no extra model call); test output summaries.
-- **Optional GitHub**: push, one PR per run with evidence, guarded merge (atomic fast-forward of
-  the verified commit), opt-in automation – no model calls, the user's own `gh` login.
-- **Task quality hints** and **efficiency figures**; **verified checkpoints** with loss-free
-  restore; **day/night reports** and a privacy-friendly **project handoff**.
+## Motivation
 
-Evidence and limitations: `IMPLEMENTATION_CHECKPOINT.md`. Daily use: `docs/WINDOWS_ANLEITUNG.md`.
+AI coding agents can implement a well-described task, but someone still has to run the tests, obtain an independent review, return the findings and decide what is merged. AIDO explores how much of this loop can be automated while quality gates stay deterministic and the final decision stays with a human.
 
-## Requirements
-- Python 3.13 on Windows 11 (primary) or macOS, Git
-- For real runs: Claude Code CLI (`claude`, claude.ai login) and/or Codex CLI (`codex`, ChatGPT
-  login; also provides the sandbox). If `ANTHROPIC_API_KEY`, `OPENAI_API_KEY` or similar is set,
-  real runs are refused.
+---
 
-## Setup
+## Key Features
+
+- **Task workflow:** a backlog with dependencies, processed task by task through implementation, tests, review and integration
+- **Independent review:** tests and review refer to the exact commit; findings go back to the worker in a limited number of correction rounds
+- **Configurable roles:** worker, reviewer and planner can each be assigned to Claude Code or Codex CLI
+- **Isolated execution:** tests run from an allowlist inside a restricted Windows sandbox
+- **Human approval:** updating `main` requires confirmation or an explicit project permission
+- **Persistent state:** runs can be paused, resumed and recovered after a crash
+- **Local dashboard:** board, agent activity, reports and pending decisions in the browser
+
+---
+
+## How It Works
+
+![A task moves from the backlog to a worker agent, then to tests on the exact commit, then to an independent review. Findings lead to a bounded correction round. An approved commit passes a gate to the integration branch; updating main needs human approval.](docs/images/aido-workflow.svg)
+
+Scheduling, tests, gates and Git integration are ordinary code. Agent output is treated as untrusted input and never decides on its own whether a task has passed.
+
+### Experiments on development branches
+
+Not part of `main`:
+
+- **Local models via Ollama:** experimental use of self-hosted models as planner, worker or reviewer
+- **Windows Sandbox:** pilot for running untrusted agent output in a disposable virtual machine
+
+Both are available on [`feat/windows-sandbox-pilot-20261030`](https://github.com/marlow-rischmueller/ai-development-orchestrator/tree/feat/windows-sandbox-pilot-20261030).
+
+---
+
+## Repository Structure
+
+```
+├── src/aido/
+│   ├── engine/     # Scheduler, state machine, gates and correction rounds
+│   ├── agents/     # Adapters for the agent CLIs
+│   ├── sandbox/    # Sandbox profile and checks
+│   ├── git/        # Integration branches and optional GitHub step
+│   ├── storage/    # SQLite schema and migrations
+│   └── web/        # Dashboard and local API
+├── tests/          # Automated tests with mocked agents
+└── docs/           # Architecture, security, usage and project history
+```
+
+---
+
+## Technologies
+
+| Category | Tools |
+|---|---|
+| Backend | Python 3.13, FastAPI, Typer, SQLite |
+| Frontend | JavaScript, HTML, CSS (no framework) |
+| Agent integration | Claude Code CLI, Codex CLI |
+| Testing | pytest, Ruff |
+
+---
+
+## Setup & Usage
+
+Requires Python 3.13 and Git; developed and tested mainly on Windows 11.
 
 ```powershell
 py -3.13 -m venv .venv
 .venv\Scripts\python.exe -m pip install -e ".[dev]"
-.venv\Scripts\aido.exe doctor
-.venv\Scripts\aido.exe serve        # http://127.0.0.1:8000
+.venv\Scripts\aido.exe doctor    # check the environment, no model calls
+.venv\Scripts\aido.exe serve     # dashboard at http://127.0.0.1:8000
 ```
 
-macOS: `python3.13 -m venv .venv && source .venv/bin/activate && pip install -e '.[dev]'`.
-The sandbox is currently verified on Windows only; elsewhere choose "Ohne Isolation" for trusted
-projects.
+Real agent runs are disabled by default. They use the separately installed official CLIs with the user's own account, and each provider's current terms and usage policies apply. AIDO is a single-user tool for the local machine, and the dashboard is in German.
 
-## Commands
+---
 
-| Command | Purpose |
-|---|---|
-| `aido doctor` | checks Python, Git, Claude Code, Codex (version queries only, no model calls) |
-| `aido serve` | dashboard on the loopback address plus the background scheduler |
-| `aido scheduler` | scheduler only (e.g. Windows Task Scheduler) |
-| `aido sandbox-test` | for the worker agent: runs the prepared tests in the sandbox (no arguments) |
+## Documentation & Development
 
-## Configuration (`%APPDATA%\AIDO\config.yaml`, or `AIDO_HOME`)
+Further reading: [usage reference](docs/USAGE.md), [architecture](docs/ARCHITECTURE.md) and [security model](docs/SECURITY.md). Specifications and project history are partly in German.
 
-```yaml
-host: 127.0.0.1               # loopback only
-port: 8000
-allow_real_agent_calls: false # explicit opt-in for real Claude/Codex runs
-scheduler_enabled: true
-keep_awake: true              # keep Windows awake while a run is active
-test_commands:                # extra allowlisted test commands (argument lists, no shell)
-  my-tests: ["python", "-m", "pytest", "-q", "tests"]
-extra_models:                 # usable after "Verfügbarkeit testen"
-  claude-code: ["claude-opus-5-5"]
-sandbox_read_roots: []        # extra read-only folders for sandboxed tests
-```
+Development is specification-driven: requirements and acceptance criteria are written first, AI coding agents support the implementation, and changes are reviewed and tested before integration.
 
-Built-in test commands: `python-unittest`, `python-pytest`, `npm-test`. The web API cannot define
-command lines; projects select a command by id.
+---
 
-## API (JSON, loopback only, same-origin for writes)
+## License
 
-| Area | Endpoints |
-|---|---|
-| System | `/api/health`, `/api/doctor`, `/api/config`, `/api/scheduler`, `/api/quota`, `/api/power`, `/api/profiles`, `/api/templates/{name}` |
-| Models | `GET /api/catalog`, `POST /api/catalog/check` (one tiny real call) |
-| Sandbox | `GET /api/sandbox`, `POST /api/sandbox/verify` |
-| Projects | `GET/POST /api/projects`, `GET/PATCH /api/projects/{id}/settings` (versioned) |
-| Overview | `/api/projects/{id}/overview`, `/board`, `/attention`, `/timeline?run_id=&after=` |
-| Tasks | `GET/POST /api/projects/{id}/tasks`, `POST .../tasks/import/preview`, `POST .../tasks/import`, `GET/PATCH /api/tasks/{id}`, `POST /api/tasks/{id}/messages`, `/answer`, `/move`, `/requeue`, `/cancel` |
-| Runs | `GET/POST /api/projects/{id}/runs`, `GET /api/runs/{id}`, `POST /api/runs/{id}/pause\|resume\|stop-after-current\|stop\|close\|finalize`, `/events`, `/reviews`, `/report?format=json\|md` |
-| Agents | `/api/projects/{id}/agent-calls`, `/api/agent-calls/{id}/output?after=`, `/api/agent-calls/{id}/log` |
-| Plans | `POST/GET /api/projects/{id}/plans`, `GET /api/plans/{id}`, `/output`, `POST /preview`, `/apply`, `/discard`, `/cancel` |
-| Git | `GET /api/projects/{id}/git`, `POST /api/projects/{id}/git/cleanup` |
-
-Request rules: exactly one loopback `Host`; writes with an `Origin` only from the server's own
-origin; error texts are short and German, details go to the server log.
-
-## Development
-
-```bash
-pytest            # unit, API and engine tests; agent CLIs mocked, Git only in temp repos
-pip install -e ".[e2e]" && pytest tests/test_gui_e2e.py   # browser test with installed Edge
-ruff check . && ruff format --check src tests
-python scripts/live_correction_demo.py <empty dir>         # live: guaranteed correction round
-```
-
-## Documents
-Specifications: `docs/AIDO_Produktauftrag_und_technische_Spezifikation_2026-10-25.md`,
-`docs/AIDO_Anforderungen_Ausbauphase_2026-10-25.md`. Also `docs/ARCHITECTURE.md`,
-`docs/SECURITY.md`, `docs/WINDOWS_ANLEITUNG.md`, `IMPLEMENTATION_CHECKPOINT.md`. Claude Code
-follows `CLAUDE.md`.
+© 2026 Marlow Rischmueller. All rights reserved. The source code is published for viewing; see [LICENSE](LICENSE). Dependencies keep their own licenses; see [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).

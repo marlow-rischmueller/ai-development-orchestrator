@@ -1,0 +1,16 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 300" role="img" aria-labelledby="t d" font-family="IBM Plex Sans, Segoe UI, sans-serif">
+<title id="t">AIDO – task workflow</title>
+<desc id="d">A task moves from the backlog to a worker agent, then to tests on the exact commit in a sandbox, then to an independent review of that commit. Findings lead to a bounded correction round back to the worker. A commit that passes tests and review goes through a SHA-bound gate to the AIDO integration branch. Updating main or another target branch needs human approval.</desc>
+<style>.b{fill:#fff;stroke:#16181D;stroke-width:1.5}.h{fill:#EEF1FB;stroke:#2A41B8;stroke-width:1.5}.t{font-size:14px;fill:#16181D;text-anchor:middle}.s{font-size:11.5px;fill:#565B66;text-anchor:middle}.a{stroke:#16181D;stroke-width:1.5;fill:none;marker-end:url(#m)}.c{stroke:#B3261E;stroke-width:1.5;fill:none;stroke-dasharray:5 4;marker-end:url(#m2)}</style>
+<defs><marker id="m" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0L10,5L0,10z" fill="#16181D"/></marker><marker id="m2" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0L10,5L0,10z" fill="#B3261E"/></marker></defs>
+<rect class="b" x="10" y="100" width="120" height="70" rx="8"/><text class="t" x="70" y="130">Backlog</text><text class="s" x="70" y="150">tasks + dependencies</text>
+<rect class="b" x="165" y="100" width="130" height="70" rx="8"/><text class="t" x="230" y="130">Worker agent</text><text class="s" x="230" y="150">Claude Code or Codex</text>
+<rect class="b" x="330" y="100" width="140" height="70" rx="8"/><text class="t" x="400" y="125">Tests on the</text><text class="t" x="400" y="143">exact commit</text><text class="s" x="400" y="161">allowlisted · sandbox</text>
+<rect class="b" x="505" y="100" width="140" height="70" rx="8"/><text class="t" x="575" y="125">Independent</text><text class="t" x="575" y="143">review</text><text class="s" x="575" y="161">fresh read-only session</text>
+<rect class="b" x="680" y="100" width="120" height="70" rx="8"/><text class="t" x="740" y="130">SHA-bound gate</text><text class="s" x="740" y="150">→ integration branch</text>
+<rect class="h" x="830" y="100" width="120" height="70" rx="8"/><text class="t" x="890" y="130">Human approval</text><text class="s" x="890" y="150">update main</text>
+<path class="a" d="M130 135H163"/><path class="a" d="M295 135H328"/><path class="a" d="M470 135H503"/><path class="a" d="M645 135H678"/><path class="a" d="M800 135H828"/>
+<path class="c" d="M575 172V230H230V172"/><text class="s" x="402" y="250" style="fill:#B3261E">findings → one consolidated correction round (bounded, default max. 2)</text>
+<text class="s" x="480" y="40">Scheduling, tests, gates and Git integration are deterministic code – agent output never decides what runs next.</text>
+<text class="s" x="480" y="60">State in SQLite · crash recovery via scheduler lease · quota pauses · loopback-only dashboard</text>
+</svg>
